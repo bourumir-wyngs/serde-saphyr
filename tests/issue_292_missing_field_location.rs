@@ -131,3 +131,56 @@ fn outer_mapping_when_a_complete_inner_one_is_last() {
         (1, 1)
     );
 }
+
+// The start of a mapping that has ended must not outlive the parse that read it, or an
+// unrelated later error would be placed at a line of the previous document.
+#[track_caller]
+fn assert_no_leftover_location() {
+    let error = <Error as serde::de::Error>::missing_field("unrelated");
+    assert!(error.location().is_none(), "{error:?}");
+}
+
+#[test]
+fn completed_parse_does_not_supply_a_later_error_location() {
+    use std::collections::BTreeMap;
+
+    serde_saphyr::from_str::<BTreeMap<String, u32>>("\n\nanswer: 42\n").unwrap();
+    assert_no_leftover_location();
+}
+
+#[test]
+fn completed_nested_parse_does_not_supply_a_later_error_location() {
+    serde_saphyr::from_str::<Drawing>(
+        "name: x\nshape:\n  type: rectangle\n  width: 1\n  height: 2\n",
+    )
+    .unwrap();
+    assert_no_leftover_location();
+}
+
+#[test]
+fn completed_sequence_parse_does_not_supply_a_later_error_location() {
+    serde_saphyr::from_str::<Vec<Item>>("- name: a\n  platform: x\n").unwrap();
+    assert_no_leftover_location();
+}
+
+#[test]
+fn sequence_left_early_does_not_supply_a_later_error_location() {
+    // The tuple visitor stops after one element, before the sequence's end.
+    let _ = serde_saphyr::from_str::<(Item,)>("- name: a\n  platform: x\n- 2\n");
+    assert_no_leftover_location();
+}
+
+#[test]
+fn failed_parse_does_not_supply_a_later_error_location() {
+    let _ = missing_field_at::<Root>("item:\n  name: test\n");
+    assert_no_leftover_location();
+}
+
+#[test]
+fn later_parse_reports_its_own_mapping() {
+    serde_saphyr::from_str::<Shapes>(
+        "name: x\nitems:\n  - type: rectangle\n    width: 1\n    height: 2\n",
+    )
+    .unwrap();
+    assert_eq!(missing_field_at::<Item>("\n\nname: test\n"), (3, 1));
+}
