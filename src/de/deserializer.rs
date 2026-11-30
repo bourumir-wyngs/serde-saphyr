@@ -1973,10 +1973,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
 
         // Ensure Serde's structural errors (which have no natural span) get attributed to the
         // current container.
-        let missing_field_guard = MissingFieldLocationGuard::new(map_reference_location);
+        let _missing_field_guard = MissingFieldLocationGuard::new(map_reference_location);
         // A missing field itself is reported at this mapping's start, as serde_yaml does.
-        let _mapping_start_guard =
-            MappingStartGuard::new(map_location, missing_field_guard.is_nested());
+        let _mapping_start_guard = MappingStartGuard::new(map_location);
 
         #[cfg(any(feature = "garde", feature = "validator"))]
         if let Some(recorder) = self.garde.as_mut() {

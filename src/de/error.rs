@@ -802,40 +802,54 @@ thread_local! {
 // `deserialize_map` has returned, so its missing field is raised after the mapping ended,
 // when [`MAPPING_START`] already holds the enclosing mapping's start.
 //
-// Only a mapping nested in another container records itself here: that container clears the
-// slot when it reads on or ends. Nothing reads on after the outermost node of a document, so
-// a slot recorded there would outlive the parse and place an unrelated later error.
+// At the document root this remains available until the root Deserialize call returns.
 thread_local! {
     static ENDED_MAPPING_START: Cell<Option<Location>> = const { Cell::new(None) };
 }
 
-/// RAII guard for [`MAPPING_START`]. Saves the previous value on creation, restores it on drop.
-/// On drop a nested mapping also records its own start in [`ENDED_MAPPING_START`]; the
-/// outermost mapping clears that slot instead.
+/// Isolate Serde's error locations when a visitor starts another YAML document on this thread.
+pub(crate) struct DocumentLocationGuard {
+    fallback: Option<Location>,
+    mapping_start: Option<Location>,
+    ended_mapping_start: Option<Location>,
+}
+
+impl DocumentLocationGuard {
+    pub(crate) fn enter() -> Self {
+        Self {
+            fallback: MISSING_FIELD_FALLBACK.take(),
+            mapping_start: MAPPING_START.take(),
+            ended_mapping_start: ENDED_MAPPING_START.take(),
+        }
+    }
+}
+
+impl Drop for DocumentLocationGuard {
+    fn drop(&mut self) {
+        MISSING_FIELD_FALLBACK.set(self.fallback);
+        MAPPING_START.set(self.mapping_start);
+        ENDED_MAPPING_START.set(self.ended_mapping_start);
+    }
+}
+
+/// Restore the enclosing mapping on drop and retain this mapping's start for buffered visitors.
 pub(crate) struct MappingStartGuard {
     start: Location,
     prev: Option<Location>,
-    nested: bool,
 }
 
 impl MappingStartGuard {
-    /// `nested` tells whether the mapping sits inside another container of the same document.
-    pub(crate) fn new(start: Location, nested: bool) -> Self {
+    pub(crate) fn new(start: Location) -> Self {
         ENDED_MAPPING_START.with(|c| c.set(None));
         let prev = MAPPING_START.with(|c| c.replace(Some(start)));
-        Self {
-            start,
-            prev,
-            nested,
-        }
+        Self { start, prev }
     }
 }
 
 impl Drop for MappingStartGuard {
     fn drop(&mut self) {
         MAPPING_START.with(|c| c.set(self.prev));
-        let ended = self.nested.then_some(self.start);
-        ENDED_MAPPING_START.with(|c| c.set(ended));
+        ENDED_MAPPING_START.set(Some(self.start));
     }
 }
 
@@ -856,12 +870,6 @@ impl MissingFieldLocationGuard {
     pub(crate) fn new(location: Location) -> Self {
         let prev = MISSING_FIELD_FALLBACK.with(|c| c.replace(Some(location)));
         Self { prev }
-    }
-
-    /// Whether an enclosing container had already set a fallback, so this guard's node is
-    /// nested rather than the outermost node of a document.
-    pub(crate) fn is_nested(&self) -> bool {
-        self.prev.is_some()
     }
 
     /// Update the fallback location in place, reusing the existing guard's restore point.
