@@ -1872,7 +1872,11 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             garde,
             #[cfg(any(feature = "garde", feature = "validator"))]
             idx: 0,
-        })?;
+        });
+        // A visitor may stop before it reads the end, so the last element's ended mapping
+        // must not outlive the sequence.
+        clear_ended_mapping_start();
+        let result = result?;
         drain_remaining_sequence(self.ev)?;
         Ok(result)
     }
@@ -1970,9 +1974,10 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
 
         // Ensure Serde's structural errors (which have no natural span) get attributed to the
         // current container.
-        let _missing_field_guard = MissingFieldLocationGuard::new(map_reference_location);
+        let missing_field_guard = MissingFieldLocationGuard::new(map_reference_location);
         // A missing field itself is reported at this mapping's start, as serde_yaml does.
-        let _mapping_start_guard = MappingStartGuard::new(map_location);
+        let _mapping_start_guard =
+            MappingStartGuard::new(map_location, missing_field_guard.is_nested());
 
         #[cfg(any(feature = "garde", feature = "validator"))]
         if let Some(recorder) = self.garde.as_mut() {
