@@ -16,6 +16,7 @@ where
     P: Fn(&Error) -> bool,
 {
     let value_res = crate::anchor_store::with_document_scope(|| {
+        let _locations = super::error::DocumentLocationGuard::enter();
         crate::properties_redaction::with_interp_redaction_scope(|| f(src))
     });
     match value_res {

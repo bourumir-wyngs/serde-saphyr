@@ -184,3 +184,31 @@ fn later_parse_reports_its_own_mapping() {
     .unwrap();
     assert_eq!(missing_field_at::<Item>("\n\nname: test\n"), (3, 1));
 }
+
+#[test]
+fn internally_tagged_enum_at_document_root() {
+    assert_eq!(
+        missing_field_at::<Shape>("\n\ntype: rectangle\nwidth: 10\n"),
+        (3, 1)
+    );
+    assert_no_leftover_location();
+}
+
+#[test]
+fn parsing_another_document_preserves_the_outer_mapping_start() {
+    fn parse_inner_document() {
+        serde_saphyr::from_str::<Item>("\n\n\nname: test\nplatform: linux\n").unwrap();
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct Reentrant {
+        #[serde(default = "parse_inner_document")]
+        defaulted: (),
+        required: u32,
+    }
+
+    // Serde runs the default before it reports the missing required field.
+    assert_eq!(missing_field_at::<Reentrant>("\nother: 1\n"), (2, 1));
+    assert_no_leftover_location();
+}
