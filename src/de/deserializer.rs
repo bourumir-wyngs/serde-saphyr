@@ -47,8 +47,8 @@ use crate::location::Location;
 #[cfg(any(feature = "garde", feature = "validator"))]
 use crate::location::Locations;
 use crate::parse_scalars::{
-    is_signed_nan, maybe_not_string, parse_int_signed, parse_int_unsigned, parse_yaml11_bool,
-    parse_yaml12_bool, parse_yaml12_float, scalar_is_null, scalar_is_nullish,
+    NumericSyntax, is_signed_nan, maybe_not_string, parse_int_signed, parse_int_unsigned,
+    parse_yaml11_bool, parse_yaml12_bool, parse_yaml12_float, scalar_is_null, scalar_is_nullish,
     try_parse_float_incl_overflow, yaml_trim,
 };
 
@@ -433,6 +433,37 @@ impl<'de> ScalarView<'de> {
             Cow::Borrowed("")
         } else {
             self.effective
+        }
+    }
+}
+
+/// An integer resolved for a visitor that has not requested a specific Rust type.
+enum ParsedInteger {
+    Signed(i128),
+    Unsigned(u128),
+}
+
+impl ParsedInteger {
+    /// Parse trimmed `text` using `syntax`, returning an integer or an error at `location`.
+    fn parse(text: &str, location: Location, syntax: NumericSyntax) -> Result<Self, Error> {
+        if text.starts_with('-') {
+            parse_int_signed(text, "i128", location, syntax).map(Self::Signed)
+        } else {
+            parse_int_unsigned(text, "u128", location, syntax).map(Self::Unsigned)
+        }
+    }
+
+    /// Keep the 64-bit visitor for values it can represent.
+    fn visit<'de, V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        match self {
+            Self::Signed(value) => match i64::try_from(value) {
+                Ok(value) => visitor.visit_i64(value),
+                Err(_) => visitor.visit_i128(value),
+            },
+            Self::Unsigned(value) => match u64::try_from(value) {
+                Ok(value) => visitor.visit_u64(value),
+                Err(_) => visitor.visit_u128(value),
+            },
         }
     }
 }
@@ -971,11 +1002,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             SfTag::Bool => return visitor.visit_bool(self.parse_typed_bool(effective, location)?),
             SfTag::Int => {
                 let syntax = self.cfg.numeric_syntax();
-                if yaml_trim(effective).starts_with('-') {
-                    return visitor
-                        .visit_i64(parse_int_signed(effective, "i64", location, syntax)?);
-                }
-                return visitor.visit_u64(parse_int_unsigned(effective, "u64", location, syntax)?);
+                return ParsedInteger::parse(yaml_trim(effective), location, syntax)?.visit(visitor);
             }
             SfTag::Float | SfTag::Time | SfTag::Degrees | SfTag::Radians => {
                 self.validate_scalar_tag(tag, SfTag::Float, "floating point", location)?;
@@ -1032,18 +1059,8 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         // Parse the full integer range before trying a potentially lossy float
         // conversion. Keep 64-bit visitors for values that fit in that range.
         let syntax = self.cfg.numeric_syntax();
-        if t.starts_with('-') {
-            if let Ok(v) = parse_int_signed::<i128>(t, "i128", location, syntax) {
-                return match i64::try_from(v) {
-                    Ok(v) => visitor.visit_i64(v),
-                    Err(_) => visitor.visit_i128(v),
-                };
-            }
-        } else if let Ok(v) = parse_int_unsigned::<u128>(t, "u128", location, syntax) {
-            return match u64::try_from(v) {
-                Ok(v) => visitor.visit_u64(v),
-                Err(_) => visitor.visit_u128(v),
-            };
+        if let Ok(integer) = ParsedInteger::parse(t, location, syntax) {
+            return integer.visit(visitor);
         }
 
         // Try float per YAML 1.2 forms, treating an f64-overflowing literal (e.g.

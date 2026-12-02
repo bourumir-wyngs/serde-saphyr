@@ -30,11 +30,12 @@
 
 ### Fixed
 
-- Untyped deserialization now preserves integers beyond the 64-bit range
-  exactly through `i128` and `u128`, including accepted radix-prefixed,
-  underscored, and legacy-octal spellings. Visitors without 128-bit support
-  report an error for these values. Beyond the 128-bit range, plain decimals
-  retain their float fallback and the other integer spellings remain strings (#286).
+- Untyped deserialization preserves both implicitly resolved integers and explicit
+  `!!int` values exactly through `i128` and `u128`, including accepted radix-prefixed,
+  underscored, and legacy-octal spellings. Visitors without 128-bit support report
+  an error for values beyond their range. Beyond the 128-bit range, explicit
+  `!!int` reports an error. During implicit inference, plain decimals retain their
+  float fallback and the other integer spellings remain strings (#286).
 - Each newtype struct now counts toward `max_depth`, so self-nesting types
   report a depth-budget error before exhausting the stack. Depth breaches
   during newtype, alias, or merge deserialization appear in the budget report

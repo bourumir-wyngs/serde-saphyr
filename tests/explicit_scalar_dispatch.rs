@@ -153,8 +153,6 @@ fn strict_mode_rejects_explicit_legacy_boolean() {
 #[case::integer_tilde("!!int ~")]
 #[case::integer_missing("!!int")]
 #[case::integer_empty("!!int ''")]
-#[case::integer_out_of_range("!!int 18446744073709551616")]
-#[case::negative_integer_out_of_range("!!int '-9223372036854775809'")]
 #[case::quoted_integer_fraction("!!int '1.5'")]
 #[case::block_integer_fraction("!!int |\n  1.5\n")]
 #[case::integer_exponent("!!int '1e2'")]
