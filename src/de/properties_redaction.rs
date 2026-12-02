@@ -1,5 +1,5 @@
 #[cfg(feature = "properties")]
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 /// Property interpolation can resolve `${NAME}` placeholders into concrete values before the
 /// target type finishes deserializing. That is normally desirable for successful parsing, but it
@@ -27,9 +27,9 @@ use std::cell::RefCell;
 /// must be redacted back out of later error messages.
 ///
 /// Constructed from scalar deserialization code in `src/de/deserializer.rs` and then recorded into
-/// the current subtree scope by [`ScalarRedactionGuard`].
+/// the active subtree scopes by `record_scalar_redaction`.
 #[cfg_attr(not(feature = "properties"), allow(dead_code))]
-#[derive(Clone, Debug)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ScalarRedactionCtx {
     pub(crate) raw: String,
     pub(crate) effective: String,
@@ -38,35 +38,21 @@ pub(crate) struct ScalarRedactionCtx {
 #[cfg(feature = "properties")]
 /// Accumulates every interpolated scalar seen while one deserialize subtree is running.
 ///
-/// The active scope is filled by [`ScalarRedactionGuard`] each time a child interpolated
+/// The active scope is filled by [`record_scalar_redaction`] each time a child interpolated
 /// scalar is entered, and later read by the redaction helpers below when Serde formats a
 /// custom/dynamic error after child deserialization has already completed.
 #[derive(Default)]
 struct InterpRedactionScope {
-    pairs: Vec<ScalarRedactionCtx>,
+    // First-seen order breaks ties when different placeholders expand to the same value.
+    pairs: smallvec::SmallVec<[Rc<ScalarRedactionCtx>; 1]>,
+    // Scalar scopes commonly see just one pair. Index only the pairs after it.
+    subsequent: HashSet<Rc<ScalarRedactionCtx>>,
 }
 
 #[cfg(feature = "properties")]
 thread_local! {
     static INTERP_REDACTION: RefCell<Vec<InterpRedactionScope>> = const { RefCell::new(Vec::new()) };
 }
-
-/// Registers one interpolated scalar with the current subtree redaction scope.
-///
-/// Created by `with_scalar_redaction` in `src/de/deserializer.rs` around scalar and subtree
-/// deserialization boundaries so later container-level errors can still redact the resolved
-/// value back to the original interpolation expression.
-#[cfg(feature = "properties")]
-pub(crate) struct ScalarRedactionGuard {
-    ctx: Option<ScalarRedactionCtx>,
-}
-
-/// Registers one interpolated scalar with the current subtree redaction scope.
-///
-/// In non-`properties` builds there is no interpolation state to track, so this becomes a
-/// no-op guard with the same API for callers in `src/de/deserializer.rs`.
-#[cfg(not(feature = "properties"))]
-pub(crate) struct ScalarRedactionGuard;
 
 /// Opens one subtree-local interpolation redaction scope for the duration of a deserialize
 /// operation.
@@ -89,45 +75,24 @@ impl InterpRedactionScopeGuard {
     }
 }
 
+/// Share a pair across the active scopes. Each scope retains its first occurrence.
 #[cfg(feature = "properties")]
-impl ScalarRedactionGuard {
-    /// Records the current interpolated scalar in the active subtree scope, avoiding
-    /// duplicate `{ raw, effective }` pairs.
-    ///
-    /// Called by `with_scalar_redaction` in `src/de/deserializer.rs` whenever deserialization enters a
-    /// scalar or subtree that may later need error-message redaction.
-    pub(crate) fn new(ctx: ScalarRedactionCtx) -> Self {
-        INTERP_REDACTION.with(|cell| {
-            let mut stack = cell.borrow_mut();
-            for scope in stack.iter_mut() {
-                if !scope
-                    .pairs
-                    .iter()
-                    .any(|pair| pair.raw == ctx.raw && pair.effective == ctx.effective)
-                {
-                    scope.pairs.push(ctx.clone());
-                }
+pub(crate) fn record_scalar_redaction(ctx: ScalarRedactionCtx) {
+    INTERP_REDACTION.with(|cell| {
+        let ctx = Rc::new(ctx);
+        for scope in cell.borrow_mut().iter_mut() {
+            if let Some(first) = scope.pairs.first()
+                && (first == &ctx || !scope.subsequent.insert(Rc::clone(&ctx)))
+            {
+                continue;
             }
-        });
-        Self { ctx: Some(ctx) }
-    }
+            scope.pairs.push(Rc::clone(&ctx));
+        }
+    });
 }
 
 #[cfg(not(feature = "properties"))]
-impl ScalarRedactionGuard {
-    /// Keeps the redaction-guard call sites in `src/de/deserializer.rs` uniform when property
-    /// interpolation support is compiled out.
-    pub(crate) fn new(_: ScalarRedactionCtx) -> Self {
-        Self
-    }
-}
-
-#[cfg(feature = "properties")]
-impl Drop for ScalarRedactionGuard {
-    fn drop(&mut self) {
-        let _ = self.ctx.take();
-    }
-}
+pub(crate) fn record_scalar_redaction(_: ScalarRedactionCtx) {}
 
 #[cfg(feature = "properties")]
 impl Drop for InterpRedactionScopeGuard {
@@ -145,12 +110,13 @@ impl Drop for InterpRedactionScopeGuard {
 ///
 /// Called by `redact_custom_message`, `redact_dynamic_value`, `redact_dynamic_identifier`,
 /// and validation issue sanitization in `src/de/error.rs`.
-pub(crate) fn with_interp_redaction<T>(f: impl FnOnce(&[ScalarRedactionCtx]) -> T) -> T {
+pub(crate) fn with_interp_redaction<T>(f: impl FnOnce(&[Rc<ScalarRedactionCtx>]) -> T) -> T {
     INTERP_REDACTION.with(|cell| {
         let borrow = cell.borrow();
         let pairs = borrow
             .last()
-            .map_or(&[] as &[ScalarRedactionCtx], |scope| scope.pairs.as_slice());
+            .map(|scope| scope.pairs.as_slice())
+            .unwrap_or_default();
         f(pairs)
     })
 }
@@ -165,10 +131,10 @@ pub(crate) fn with_interp_redaction<T>(f: impl FnOnce(&[ScalarRedactionCtx]) -> 
 /// sanitization when they need to scrub text against all pairs collected for the current subtree.
 pub(crate) fn redact_with_ctxs(
     mut text: String,
-    ctxs: &[ScalarRedactionCtx],
+    ctxs: &[Rc<ScalarRedactionCtx>],
     fallback: &str,
 ) -> String {
-    let mut pairs: Vec<&ScalarRedactionCtx> = ctxs
+    let mut pairs: Vec<_> = ctxs
         .iter()
         .filter(|ctx| !ctx.effective.is_empty())
         .collect();

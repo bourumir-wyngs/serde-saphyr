@@ -730,9 +730,9 @@ impl ValidationIssue {
 #[cfg(all(feature = "properties", any(feature = "garde", feature = "validator")))]
 fn replace_known_effectives(
     mut text: String,
-    ctxs: &[crate::properties_redaction::ScalarRedactionCtx],
+    ctxs: &[std::rc::Rc<crate::properties_redaction::ScalarRedactionCtx>],
 ) -> String {
-    let mut pairs: Vec<&crate::properties_redaction::ScalarRedactionCtx> = ctxs
+    let mut pairs: Vec<_> = ctxs
         .iter()
         .filter(|ctx| !ctx.effective.is_empty())
         .collect();

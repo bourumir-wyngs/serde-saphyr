@@ -33,7 +33,7 @@ use super::path_map::PathRecorder;
 #[cfg(feature = "properties")]
 use super::properties::{interpolate_compose_style_with_limits, is_sole_unset_reference};
 use super::properties_redaction::{
-    ScalarRedactionCtx, ScalarRedactionGuard, with_interp_redaction_scope,
+    ScalarRedactionCtx, record_scalar_redaction, with_interp_redaction_scope,
 };
 use super::spanned_deser;
 use super::tagged_deser;
@@ -446,7 +446,9 @@ fn with_scalar_redaction<T>(
     ctx: Option<ScalarRedactionCtx>,
     f: impl FnOnce() -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let _guard = ctx.map(ScalarRedactionGuard::new);
+    if let Some(ctx) = ctx {
+        record_scalar_redaction(ctx);
+    }
     f()
 }
 
