@@ -382,7 +382,14 @@ pub(crate) fn is_controll_which_needs_escaping(ch: char) -> bool {
 
 /// Write the contents of a YAML double-quoted scalar, without surrounding quotes.
 pub(crate) fn escape_double_quoted(s: &str, out: &mut impl Write) -> fmt::Result {
-    for ch in s.chars() {
+    let mut start = 0;
+    for (index, ch) in s.char_indices() {
+        if !matches!(ch, '\\' | '"') && !is_controll_which_needs_escaping(ch) {
+            continue;
+        }
+        if start < index {
+            out.write_str(&s[start..index])?;
+        }
         match ch {
             '\\' => out.write_str("\\\\")?,
             '"' => out.write_str("\\\"")?,
@@ -402,14 +409,13 @@ pub(crate) fn escape_double_quoted(s: &str, out: &mut impl Write) -> fmt::Result
             '\u{0085}' => out.write_str("\\N")?,
             '\u{2028}' => out.write_str("\\L")?,
             '\u{2029}' => out.write_str("\\P")?,
-            c if (c as u32) <= 0xFF && (c.is_control() || (0x7F..=0x9F).contains(&(c as u32))) => {
-                write!(out, "\\x{:02X}", c as u32)?;
-            }
-            c if (c as u32) <= 0xFFFF && is_controll_which_needs_escaping(c) => {
-                write!(out, "\\u{:04X}", c as u32)?;
-            }
-            c => out.write_char(c)?,
+            c if (c as u32) <= 0xFF => write!(out, "\\x{:02X}", c as u32)?,
+            c => write!(out, "\\u{:04X}", c as u32)?,
         }
+        start = index + ch.len_utf8();
+    }
+    if start < s.len() {
+        out.write_str(&s[start..])?;
     }
 
     Ok(())
