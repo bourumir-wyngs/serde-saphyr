@@ -20,8 +20,9 @@ use super::events::{
 use super::key_nodes::{
     KeyFingerprint, KeyNode, PendingEntry, apply_duplicate_key_policy_to_entries,
     capture_node_with_integer_syntax, capture_simple_tagged_node_as_map_events,
-    is_empty_mapping_key_fingerprint, is_merge_key, pending_entries_from_live_events,
-    tag_name_key_event, tagged_enum_variant_name, validate_no_merge_keys_in_node_events,
+    capture_value_events, is_empty_mapping_key_fingerprint, is_merge_key,
+    pending_entries_from_live_events, tag_name_key_event, tagged_enum_variant_name,
+    validate_no_merge_keys_in_node_events,
 };
 use super::live_events::validate_node_tag_kind;
 #[cfg(feature = "properties")]
@@ -1905,7 +1906,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     // before recording its use site for replay.
                     let _ = ev.peek()?;
                     let reference_location = ev.reference_location();
-                    let value = capture_node_with_integer_syntax(ev, cfg.numeric_syntax())?;
+                    let value = capture_value_events(ev)?;
                     explicit_entries.push(PendingEntry {
                         key,
                         value,
@@ -1980,9 +1981,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             /// - `DuplicateKeyPolicy::FirstWins` to discard a later value.
             fn skip_one_node(&mut self) -> Result<(), Error> {
                 if self.cfg.merge_keys == MergeKeyPolicy::Error {
-                    let node =
-                        capture_node_with_integer_syntax(self.ev, self.cfg.numeric_syntax())?;
-                    return validate_no_merge_keys_in_node_events(node.events());
+                    let events = capture_value_events(self.ev)?;
+                    return validate_no_merge_keys_in_node_events(&events);
                 }
 
                 let mut depth; // assigned later
@@ -2017,9 +2017,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 Ok(())
             }
 
-            fn validate_skipped_node(&self, node: &KeyNode<'_>) -> Result<(), Error> {
+            fn validate_skipped_node(&self, events: &[Ev<'_>]) -> Result<(), Error> {
                 if self.cfg.merge_keys == MergeKeyPolicy::Error {
-                    validate_no_merge_keys_in_node_events(node.events())?;
+                    validate_no_merge_keys_in_node_events(events)?;
                 }
                 Ok(())
             }
@@ -2145,7 +2145,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     if let Some(entry) = self.pending.pop_front() {
                         let PendingEntry {
                             mut key,
-                            mut value,
+                            value,
                             reference_location,
                             field_comments,
                             value_separator_comments,
@@ -2181,7 +2181,6 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         #[cfg(any(feature = "garde", feature = "validator"))]
                         let key_path_segment = key.stringy_scalar_value().map(ToOwned::to_owned);
                         let events = key.take_events();
-                        let value_events = value.take_events();
                         let kemn = is_empty_mapping_key_fingerprint(&fingerprint);
                         let Some(key_seed) = seed.take() else {
                             return Err(Error::InternalSeedReusedForMapKey { location });
@@ -2204,7 +2203,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         self.pending_field_comments = field_comments;
                         self.pending_value_separator_comments = value_separator_comments;
                         self.pending_value_comments = value_comments;
-                        self.pending_value = Some(Box::new((value_events, reference_location)));
+                        self.pending_value = Some(Box::new((value, reference_location)));
 
                         #[cfg(any(feature = "garde", feature = "validator"))]
                         {
