@@ -208,10 +208,9 @@ macro_rules! validation_tests {
             #[test]
             fn aliased_interpolation_budget_error_ends_reader() {
                 let yaml = "&a $SET: ignored\nvalue: *a\n---\nvalue: ok\n";
-                let mut options = options();
-                // Allow the ignored field and alias redaction peek, then fail inside the alias.
-                options.budget =
-                    serde_saphyr::budget! { max_total_property_interpolation_work: 27 };
+                // The ignored field (2 × 7) and alias redaction peek (6) fit exactly.
+                // Replaying the alias needs 6 more units of work.
+                let options = work_options(20);
                 let mut reader = yaml.as_bytes();
                 let mut values = serde_saphyr::$read::<_, Checked>(&mut reader, options);
                 let error = values.next().unwrap().unwrap_err();

@@ -1,6 +1,11 @@
 # Changelog
 
-## 3.0.0-rc.1 Unreleased
+## 3.0.0-rc.2 Unreleased
+
+- Reuse the scalar interpolation result when deserializing untyped or ignored
+  values, characters, and scalar unit enum variants. Documents that previously
+  exceeded `max_total_property_interpolation_work` because these paths charged
+  twice for the same interpolation can now pass at the same limit.
 
 - Expose `Options::block_scalar_indent_at_least_one` (default `false`) to require
   at least one column of indentation for auto-detected block scalars, matching
