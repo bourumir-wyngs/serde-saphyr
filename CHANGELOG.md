@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.0.0-rc.2 Unreleased
+## 3.0.0-rc.2
 
 ### Breaking YAML changes
 
