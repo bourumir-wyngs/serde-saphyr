@@ -150,7 +150,7 @@ fn scalar_text(events: &[Ev<'_>]) -> Option<String> {
 fn pending_pair(entry: &PendingEntry<'_>) -> (String, String, Location) {
     (
         scalar_text(entry.key.events()).expect("scalar key"),
-        scalar_text(entry.value.events()).expect("scalar value"),
+        scalar_text(&entry.value).expect("scalar value"),
         entry.reference_location,
     )
 }

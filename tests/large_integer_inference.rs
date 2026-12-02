@@ -92,6 +92,14 @@ impl<'de> Deserialize<'de> for Scalar {
 #[case::binary("0b10000000000000000000000000000000000000000000000000000000000000001", Scalar::U128((1u128 << 64) + 1))]
 #[case::digit_separators("18_446_744_073_709_551_617", Scalar::U128((1u128 << 64) + 1))]
 #[case::uppercase_prefix("0X10000000000000001", Scalar::U128((1u128 << 64) + 1))]
+#[case::tagged_negative_zero("!!int -0", Scalar::I64(0))]
+#[case::tagged_u64_max("!!int 18446744073709551615", Scalar::U64(u64::MAX))]
+#[case::tagged_above_u64("!!int 18446744073709551616", Scalar::U128(1u128 << 64))]
+#[case::tagged_quoted("!!int '18446744073709551617'", Scalar::U128((1u128 << 64) + 1))]
+#[case::tagged_u128_max("!!int 340282366920938463463374607431768211455", Scalar::U128(u128::MAX))]
+#[case::tagged_i64_min("!!int -9223372036854775808", Scalar::I64(i64::MIN))]
+#[case::tagged_below_i64("!!int -0x8000000000000001", Scalar::I128(i128::from(i64::MIN) - 1))]
+#[case::tagged_i128_min("!!int -170141183460469231731687303715884105728", Scalar::I128(i128::MIN))]
 #[case::fraction("1.5", Scalar::F64(1.5))]
 #[case::exponent("1e20", Scalar::F64(1e20))]
 #[case::quoted("'18446744073709551617'", Scalar::String("18446744073709551617".into()))]
@@ -106,6 +114,17 @@ fn assert_inferred(yaml: &str, expected: Scalar, options: serde_saphyr::Options)
         serde_saphyr::from_reader_with_options(yaml.as_bytes(), options).unwrap();
     assert_eq!(from_str, expected);
     assert_eq!(from_reader, expected);
+}
+
+#[rstest]
+#[case::unsigned("!!int 340282366920938463463374607431768211456")]
+#[case::signed("!!int '-170141183460469231731687303715884105729'")]
+fn explicit_integer_overflow_is_an_error(#[case] yaml: &str) {
+    let error = serde_saphyr::from_str::<Scalar>(yaml).unwrap_err();
+    assert!(matches!(
+        error.without_snippet(),
+        serde_saphyr::Error::InvalidScalar { .. }
+    ));
 }
 
 #[rstest]
@@ -173,6 +192,8 @@ fn large_integers_survive_sequence_and_alias_replay() {
 #[test]
 fn consumers_without_large_integer_support_reject_instead_of_rounding() {
     for yaml in [
+        "!!int 18446744073709551616",
+        "!!int '-9223372036854775809'",
         "18446744073709551617",
         "-9223372036854775809",
         "0x10000000000000001",

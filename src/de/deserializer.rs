@@ -11,6 +11,8 @@ use super::commented_deser;
 use super::error::{
     Error, MappingStartGuard, MissingFieldLocationGuard, TransformReason, clear_ended_mapping_start,
 };
+#[cfg(feature = "properties")]
+use super::events::PropertyInterpolation;
 use super::events::{
     Ev, Events, RecordedEvents, ReplayEvents, attach_alias_locations_if_missing, eof_with_loc,
     with_deferred_recursive_aliases,
@@ -18,8 +20,9 @@ use super::events::{
 use super::key_nodes::{
     KeyFingerprint, KeyNode, PendingEntry, apply_duplicate_key_policy_to_entries,
     capture_node_with_integer_syntax, capture_simple_tagged_node_as_map_events,
-    is_empty_mapping_key_fingerprint, is_merge_key, pending_entries_from_live_events,
-    tag_name_key_event, tagged_enum_variant_name, validate_no_merge_keys_in_node_events,
+    capture_value_events, is_empty_mapping_key_fingerprint, is_merge_key,
+    pending_entries_from_live_events, tag_name_key_event, tagged_enum_variant_name,
+    validate_no_merge_keys_in_node_events,
 };
 use super::live_events::validate_node_tag_kind;
 #[cfg(feature = "properties")]
@@ -30,7 +33,7 @@ use super::path_map::PathRecorder;
 #[cfg(feature = "properties")]
 use super::properties::{interpolate_compose_style_with_limits, is_sole_unset_reference};
 use super::properties_redaction::{
-    ScalarRedactionCtx, ScalarRedactionGuard, with_interp_redaction_scope,
+    ScalarRedactionCtx, record_scalar_redaction, with_interp_redaction_scope,
 };
 use super::spanned_deser;
 use super::tagged_deser;
@@ -44,8 +47,8 @@ use crate::location::Location;
 #[cfg(any(feature = "garde", feature = "validator"))]
 use crate::location::Locations;
 use crate::parse_scalars::{
-    is_signed_nan, maybe_not_string, parse_int_signed, parse_int_unsigned, parse_yaml11_bool,
-    parse_yaml12_bool, parse_yaml12_float, scalar_is_null, scalar_is_nullish,
+    NumericSyntax, is_signed_nan, maybe_not_string, parse_int_signed, parse_int_unsigned,
+    parse_yaml11_bool, parse_yaml12_bool, parse_yaml12_float, scalar_is_null, scalar_is_nullish,
     try_parse_float_incl_overflow, yaml_trim,
 };
 
@@ -285,27 +288,139 @@ pub struct YamlDeserializer<'de, 'e> {
     pub(super) garde: Option<&'e mut PathRecorder>,
 }
 
-#[derive(Clone)]
 struct ScalarView<'de> {
-    raw: Cow<'de, str>,
+    /// Source spelling retained only when it differs from the effective value.
+    original: Option<Cow<'de, str>>,
     effective: Cow<'de, str>,
     tag: SfTag,
     style: ScalarStyle,
     location: Location,
-    interpolated: bool,
 }
 
-type EffectiveScalar<'de> = (Cow<'de, str>, SfTag, ScalarStyle, Location);
+#[cfg(feature = "properties")]
+impl PropertyInterpolation {
+    fn accepts_scalar(&self, tag: SfTag, style: ScalarStyle) -> bool {
+        tag != SfTag::Binary
+            && if self.syntax().is_docker_compose() {
+                tag.can_parse_into_string()
+            } else {
+                style.is_plain()
+            }
+    }
+
+    /// How an interpolated scalar is resolved under the Compose syntaxes.
+    ///
+    /// Compose parses YAML before interpolation. An expanded string stays a string even
+    /// when its contents look like null, a boolean, or a number. The non-specific tag
+    /// preserves this for generic visitors while still allowing explicitly requested
+    /// numeric types to parse the result.
+    ///
+    /// [`PropertySyntax::DockerComposeWithNulls`] instead tags a value that should be null
+    /// (see its docs) as `!!null`, so every target treats it exactly like a literal null.
+    /// Explicit and string-forcing tags are left alone by both modes.
+    fn compose_expansion_tag(&self, raw: &str, effective: &str, tag: SfTag) -> SfTag {
+        let syntax = self.syntax();
+        if !syntax.is_docker_compose() || !tag.can_parse_into_string() || tag.forces_string() {
+            return tag;
+        }
+        let becomes_null = syntax == PropertySyntax::DockerComposeWithNulls
+            && (matches!(effective, "~" | "null" | "Null" | "NULL")
+                || self
+                    .property_map()
+                    .is_some_and(|vars| is_sole_unset_reference(raw, vars, syntax)));
+        if becomes_null {
+            SfTag::Null
+        } else {
+            SfTag::NonSpecific
+        }
+    }
+
+    /// Expand properties after the caller has checked scalar interpolation eligibility.
+    fn expand<'s>(&self, value: Cow<'s, str>, location: Location) -> Result<Cow<'s, str>, Error> {
+        let Some(vars) = self.property_map() else {
+            return Ok(value);
+        };
+        let vars = vars.as_ref();
+        let syntax = self.syntax();
+
+        match interpolate_compose_style_with_limits(
+            value,
+            vars,
+            syntax,
+            self.max_expansion_depth(),
+            self.max_total_work(),
+            self.total_work(),
+        ) {
+            Ok(value) => Ok(value),
+            Err(crate::properties::PropertyError::Unresolved(name)) => {
+                Err(Error::UnresolvedProperty { name, location })
+            }
+            Err(crate::properties::PropertyError::InvalidName(name)) => {
+                Err(Error::InvalidPropertyName { name, location })
+            }
+            Err(crate::properties::PropertyError::RequiredButUnset { name, message }) => {
+                Err(Error::PropertyRequiredButUnset {
+                    name,
+                    message,
+                    location,
+                })
+            }
+            Err(crate::properties::PropertyError::RequiredButEmpty { name, message }) => {
+                Err(Error::PropertyRequiredButEmpty {
+                    name,
+                    message,
+                    location,
+                })
+            }
+            Err(crate::properties::PropertyError::ExpansionDepthLimitExceeded {
+                depth,
+                max_depth,
+            }) => {
+                let breach = BudgetBreach::PropertyExpansionDepth { depth, max_depth };
+                self.record_breach(breach.clone());
+                Err(budget_error(breach).with_location(location))
+            }
+            Err(crate::properties::PropertyError::ExpansionWorkLimitExceeded {
+                work,
+                max_work,
+            }) => {
+                let breach = BudgetBreach::PropertyInterpolationWork { work, max_work };
+                self.record_breach(breach.clone());
+                Err(budget_error(breach).with_location(location))
+            }
+        }
+    }
+}
 
 impl<'de> ScalarView<'de> {
+    fn new(effective: Cow<'de, str>, tag: SfTag, style: ScalarStyle, location: Location) -> Self {
+        Self {
+            original: None,
+            effective,
+            tag,
+            style,
+            location,
+        }
+    }
+
+    #[cfg(feature = "properties")]
+    fn with_expansion(mut self, expanded: String, properties: &PropertyInterpolation) -> Self {
+        let raw = std::mem::replace(&mut self.effective, Cow::Owned(expanded));
+        if raw != self.effective {
+            self.tag = properties.compose_expansion_tag(&raw, &self.effective, self.tag);
+            self.original = Some(raw);
+        }
+        self
+    }
+
     #[cfg(feature = "properties")]
     fn is_tagged_null(&self) -> bool {
         self.tag == SfTag::Null && crate::parse_scalars::is_null_spelling(&self.effective)
     }
 
     fn redaction_ctx(&self) -> Option<ScalarRedactionCtx> {
-        self.interpolated.then(|| ScalarRedactionCtx {
-            raw: self.raw.as_ref().to_owned(),
+        self.original.as_ref().map(|raw| ScalarRedactionCtx {
+            raw: raw.as_ref().to_owned(),
             effective: self.effective.as_ref().to_owned(),
         })
     }
@@ -314,7 +429,7 @@ impl<'de> ScalarView<'de> {
     /// recorded events used for null inference and mapping-key comparison.
     fn into_string_value(self, null_as_string: bool) -> Cow<'de, str> {
         // Omission is preserved in the scalar style, including through alias replay.
-        if null_as_string && !self.interpolated && self.style.is_omitted() {
+        if null_as_string && self.original.is_none() && self.style.is_omitted() {
             Cow::Borrowed("")
         } else {
             self.effective
@@ -322,11 +437,49 @@ impl<'de> ScalarView<'de> {
     }
 }
 
+/// An integer resolved for a visitor that has not requested a specific Rust type.
+enum ParsedInteger {
+    Signed(i128),
+    Unsigned(u128),
+}
+
+impl ParsedInteger {
+    /// Parse trimmed `text` using `syntax`, returning an integer or an error at `location`.
+    fn parse(text: &str, location: Location, syntax: NumericSyntax) -> Result<Self, Error> {
+        if text.starts_with('-') {
+            parse_int_signed(text, "i128", location, syntax).map(Self::Signed)
+        } else {
+            parse_int_unsigned(text, "u128", location, syntax).map(Self::Unsigned)
+        }
+    }
+
+    /// Keep the 64-bit visitor for values it can represent.
+    fn visit<'de, V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        match self {
+            Self::Signed(value) => match i64::try_from(value) {
+                Ok(value) => visitor.visit_i64(value),
+                Err(_) => visitor.visit_i128(value),
+            },
+            Self::Unsigned(value) => match u64::try_from(value) {
+                Ok(value) => visitor.visit_u64(value),
+                Err(_) => visitor.visit_u128(value),
+            },
+        }
+    }
+}
+
+fn decode_binary_string(value: &str, location: Location) -> Result<String, Error> {
+    let bytes = decode_base64_yaml(value).map_err(|err| err.with_location(location))?;
+    String::from_utf8(bytes).map_err(|_| Error::BinaryNotUtf8 { location })
+}
+
 fn with_scalar_redaction<T>(
     ctx: Option<ScalarRedactionCtx>,
     f: impl FnOnce() -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let _guard = ctx.map(ScalarRedactionGuard::new);
+    if let Some(ctx) = ctx {
+        record_scalar_redaction(ctx);
+    }
     f()
 }
 
@@ -399,27 +552,26 @@ pub(crate) fn with_root_redaction_unless_null<'de, 'e, T>(
 }
 
 struct EnumScalarId<'de> {
-    raw: Cow<'de, str>,
     effective: Cow<'de, str>,
-    interpolated: bool,
+    original: Option<Cow<'de, str>>,
     location: Location,
 }
 
 impl<'de> EnumScalarId<'de> {
     fn from_view(view: ScalarView<'de>) -> Self {
         Self {
-            raw: view.raw,
             effective: view.effective,
-            interpolated: view.interpolated,
+            original: view.original,
             location: view.location,
         }
     }
 
-    fn redaction_ctx(&self) -> Option<ScalarRedactionCtx> {
-        self.interpolated.then(|| ScalarRedactionCtx {
-            raw: self.raw.as_ref().to_owned(),
-            effective: self.effective.as_ref().to_owned(),
-        })
+    fn from_name(name: String, location: Location) -> Self {
+        Self {
+            effective: Cow::Owned(name),
+            original: None,
+            location,
+        }
     }
 }
 
@@ -445,7 +597,10 @@ impl<'de> de::Deserializer<'de> for EnumScalarId<'de> {
     where
         V: Visitor<'de>,
     {
-        let ctx = self.redaction_ctx();
+        let ctx = self.original.map(|raw| ScalarRedactionCtx {
+            raw: raw.into_owned(),
+            effective: self.effective.as_ref().to_owned(),
+        });
         let location = self.location;
         let effective = self.effective;
         with_scalar_redaction(ctx, move || match effective {
@@ -463,6 +618,68 @@ impl<'de> de::Deserializer<'de> for EnumScalarId<'de> {
 }
 
 impl<'de, 'e> YamlDeserializer<'de, 'e> {
+    /// Visit a string scalar, preserving the source borrow when available.
+    fn visit_string_scalar<V: Visitor<'de>>(
+        mut self,
+        visitor: V,
+        borrowed_target: bool,
+    ) -> Result<V::Value, Error> {
+        let view = self.take_scalar_view()?;
+        let location = view.location;
+        if !view.tag.forces_string() {
+            if view.tag == SfTag::Null
+                || (!self.cfg.null_as_string
+                    && view.original.is_none()
+                    && scalar_is_nullish(&view.effective, &view.style))
+            {
+                return Err(Error::NullIntoString { location });
+            }
+            if self.cfg.no_schema
+                && maybe_not_string(
+                    &view.effective,
+                    &view.style,
+                    self.cfg.strict_booleans,
+                    self.cfg.numeric_syntax(),
+                )
+            {
+                return Err(self.quoting_required_for_scalar(&view));
+            }
+        }
+
+        let binary = view.tag == SfTag::Binary && !self.cfg.ignore_binary_tag_for_string;
+        let interpolated = view.original.is_some();
+        let result = if binary {
+            visitor.visit_string(decode_binary_string(&view.effective, location)?)
+        } else {
+            if !(view.tag.can_parse_into_string() || view.tag == SfTag::Binary) {
+                return Err(Error::TaggedScalarCannotDeserializeIntoString { location });
+            }
+            let ctx = view.redaction_ctx();
+            match view.into_string_value(self.cfg.null_as_string) {
+                Cow::Borrowed(value) => return visitor.visit_borrowed_str(value),
+                Cow::Owned(value) => with_scalar_redaction(ctx, || visitor.visit_string(value)),
+            }
+        };
+        if borrowed_target {
+            result.map_err(|err: Error| {
+                if err.to_string().contains("expected a borrowed string") {
+                    let reason = if interpolated {
+                        TransformReason::VariableInterpolation
+                    } else if !binary && self.ev.input_for_borrowing().is_none() {
+                        TransformReason::InputNotBorrowable
+                    } else {
+                        TransformReason::ParserReturnedOwned
+                    };
+                    Error::cannot_borrow_transformed(reason).with_location(location)
+                } else {
+                    err
+                }
+            })
+        } else {
+            result
+        }
+    }
+
     /// Check whether an explicit tag is compatible with a scalar target.
     ///
     /// `tag` is the node's resolved tag, `expected` is the target's scalar tag,
@@ -522,8 +739,8 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
 
     fn quoting_required_for_scalar(&self, view: &ScalarView<'de>) -> Error {
         Error::quoting_required(
-            view.raw.as_ref(),
-            view.interpolated,
+            view.original.as_deref().unwrap_or(&view.effective),
+            view.original.is_some(),
             self.cfg.strict_booleans,
             self.cfg.numeric_syntax(),
         )
@@ -532,24 +749,8 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
 
     #[cfg(feature = "properties")]
     fn interpolation_possible(&self, tag: SfTag, style: ScalarStyle) -> bool {
-        if self.in_key || tag == SfTag::Binary {
-            return false;
-        }
-
         let properties = self.ev.property_interpolation();
-        if properties.property_map().is_none() {
-            return false;
-        }
-
-        match properties.syntax() {
-            syntax if syntax.is_docker_compose() => tag.can_parse_into_string(),
-            _ => style.is_plain(),
-        }
-    }
-
-    #[cfg(not(feature = "properties"))]
-    fn interpolation_possible(&self, _tag: SfTag, _style: ScalarStyle) -> bool {
-        false
+        !self.in_key && properties.property_map().is_some() && properties.accepts_scalar(tag, style)
     }
 
     #[cfg(feature = "properties")]
@@ -594,28 +795,6 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         }
     }
 
-    /// Consume the next scalar event and return `(value, tag, location)`.
-    ///
-    /// Returns:
-    /// - `Ok((String, Option<String>, Location))` on scalar,
-    /// - `Err(Error)` otherwise.
-    ///
-    /// Called by:
-    /// - Numeric/bool/char parsers and `take_string_scalar`.
-    fn take_scalar_event(&mut self) -> Result<(String, SfTag, Location), Error> {
-        let view = self.take_scalar_view()?;
-        Ok((view.effective.into_owned(), view.tag, view.location))
-    }
-
-    /// Consume the next scalar event and return it without allocating a new `String` (if possible).
-    ///
-    /// This keeps the scalar text in its existing `Cow` container, which is cheap to clone
-    /// and allows primitive parsers (bool/int/float/char) to work directly on `&str`.
-    fn take_scalar_cow_event(&mut self) -> Result<(Cow<'de, str>, SfTag, Location), Error> {
-        let view = self.take_scalar_view()?;
-        Ok((view.effective, view.tag, view.location))
-    }
-
     /// Read a numeric or boolean scalar, respecting its YAML tag and style.
     fn take_typed_scalar(
         &mut self,
@@ -642,7 +821,8 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         // Validate the source before interpolation: Compose uses a synthetic `!`
         // to keep expansions as strings for generic visitors, while plain source
         // scalars can still fill explicitly requested numeric and boolean types.
-        self.take_scalar_cow_event()
+        let view = self.take_scalar_view()?;
+        Ok((view.effective, view.tag, view.location))
     }
 
     fn take_scalar_view(&mut self) -> Result<ScalarView<'de>, Error> {
@@ -653,50 +833,38 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
                 style,
                 location,
                 ..
-            }) => self.scalar_view_from_parts(value, tag, style, location),
+            }) => {
+                let view = ScalarView::new(value, tag, style, location);
+                #[cfg(feature = "properties")]
+                if self.interpolation_possible(tag, style)
+                    && let Cow::Owned(expanded) =
+                        self.effective_scalar_value(Cow::Borrowed(&view.effective), location)?
+                {
+                    return Ok(view.with_expansion(expanded, self.ev.property_interpolation()));
+                }
+                Ok(view)
+            }
             Some(other) => Err(Error::unexpected("string scalar").with_location(other.location())),
             None => Err(eof_with_loc(self.ev)),
         }
     }
 
-    fn take_peeked_scalar_view(&mut self, view: ScalarView<'de>) -> Result<ScalarView<'de>, Error> {
-        match self.ev.next()? {
-            Some(Ev::Scalar { .. }) => Ok(view),
-            Some(other) => Err(Error::unexpected("string scalar").with_location(other.location())),
-            None => Err(eof_with_loc(self.ev)),
+    fn parse_typed_bool(&self, text: &str, location: Location) -> Result<bool, Error> {
+        if self.cfg.strict_booleans {
+            parse_yaml12_bool(text).ok_or(Error::InvalidBooleanStrict { location })
+        } else {
+            parse_yaml11_bool(text).ok_or(Error::InvalidScalar {
+                ty: "boolean",
+                location,
+            })
         }
-    }
-
-    /// Read a scalar as `String`, decoding `!!binary` into UTF-8 text if needed.
-    ///
-    /// Errors if the tag is incompatible with strings or if the binary payload
-    /// is not valid UTF-8.
-    fn take_string_scalar(&mut self) -> Result<String, Error> {
-        let (value, tag, location) = self.take_scalar_event()?;
-
-        // Special-case binary: decode base64 and require valid UTF-8.
-        if tag == SfTag::Binary && !self.cfg.ignore_binary_tag_for_string {
-            let data = decode_base64_yaml(&value).map_err(|err| err.with_location(location))?;
-            let text = String::from_utf8(data).map_err(|_| Error::BinaryNotUtf8 { location })?;
-            return Ok(text);
-        }
-
-        // For non-binary, ensure the tag allows string deserialization.
-        if !(tag.can_parse_into_string()
-            || self.cfg.ignore_binary_tag_for_string && tag == SfTag::Binary)
-        {
-            return Err(Error::TaggedScalarCannotDeserializeIntoString { location });
-        }
-
-        Ok(value)
     }
 
     /// Deliver a float to a typeless visitor, applying the configured non-finite policy.
     fn visit_typeless_float<V: Visitor<'de>>(
         &self,
         value: f64,
-        raw: String,
-        location: Location,
+        view: ScalarView<'de>,
         visitor: V,
     ) -> Result<V::Value, Error> {
         if value.is_finite() {
@@ -708,8 +876,8 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             // has the same behavior as Reject.
             NonFiniteFloatPolicy::Default | NonFiniteFloatPolicy::Reject => {
                 Err(Error::NonFiniteFloat {
-                    value: raw,
-                    location,
+                    value: view.original.unwrap_or(view.effective).into_owned(),
+                    location: view.location,
                 })
             }
             NonFiniteFloatPolicy::AsString => {
@@ -741,13 +909,6 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             Some(other) => Err(Error::unexpected("mapping start").with_location(other.location())),
             None => Err(eof_with_loc(self.ev)),
         }
-    }
-
-    fn peek_effective_scalar(&mut self) -> Result<Option<EffectiveScalar<'de>>, Error> {
-        let Some(view) = self.peek_scalar_view()? else {
-            return Ok(None);
-        };
-        Ok(Some((view.effective, view.tag, view.style, view.location)))
     }
 
     /// Check for a null scalar without consuming it.
@@ -783,206 +944,86 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         }
     }
 
-    fn peek_scalar_view(&mut self) -> Result<Option<ScalarView<'de>>, Error> {
-        let (value, tag, style, location) = match self.ev.peek()? {
+    /// Borrow the lookahead text for probes that leave the event in place.
+    fn peek_scalar_view(&mut self) -> Result<Option<ScalarView<'_>>, Error> {
+        // Lookahead borrows the event source. Keep a handle to its shared
+        // interpolation state so the scalar itself can stay borrowed.
+        #[cfg(feature = "properties")]
+        let properties = {
+            let properties = self.ev.property_interpolation();
+            (!self.in_key && properties.property_map().is_some()).then(|| properties.clone())
+        };
+        match self.ev.peek()? {
             Some(Ev::Scalar {
                 value,
                 tag,
                 style,
                 location,
                 ..
-            }) => (value.clone(), *tag, *style, *location),
-            _ => return Ok(None),
-        };
-
-        Ok(Some(
-            self.scalar_view_from_parts(value, tag, style, location)?,
-        ))
-    }
-
-    fn scalar_view_from_parts(
-        &self,
-        raw: Cow<'de, str>,
-        tag: SfTag,
-        style: ScalarStyle,
-        location: Location,
-    ) -> Result<ScalarView<'de>, Error> {
-        let can_interpolate = self.interpolation_possible(tag, style);
-        let effective = if can_interpolate {
-            self.effective_scalar_value(raw.clone(), location)?
-        } else {
-            raw.clone()
-        };
-        let interpolated = can_interpolate && raw.as_ref() != effective.as_ref();
-        #[cfg(feature = "properties")]
-        let tag = if interpolated {
-            self.compose_expansion_tag(&raw, &effective, tag)
-        } else {
-            tag
-        };
-        Ok(ScalarView {
-            raw,
-            effective,
-            tag,
-            style,
-            location,
-            interpolated,
-        })
-    }
-
-    /// How an interpolated scalar is resolved under the Compose syntaxes.
-    ///
-    /// Compose parses YAML before interpolation. An expanded string stays a string even
-    /// when its contents look like null, a boolean, or a number. The non-specific tag
-    /// preserves this for generic visitors while still allowing explicitly requested
-    /// numeric types to parse the result.
-    ///
-    /// [`PropertySyntax::DockerComposeWithNulls`] instead tags a value that should be null
-    /// (see its docs) as `!!null`, so every target treats it exactly like a literal null.
-    /// Explicit and string-forcing tags are left alone by both modes.
-    #[cfg(feature = "properties")]
-    fn compose_expansion_tag(&self, raw: &str, effective: &str, tag: SfTag) -> SfTag {
-        let properties = self.ev.property_interpolation();
-        let syntax = properties.syntax();
-        if !syntax.is_docker_compose() || !tag.can_parse_into_string() || tag.forces_string() {
-            return tag;
-        }
-        let becomes_null = syntax == PropertySyntax::DockerComposeWithNulls
-            && (matches!(effective, "~" | "null" | "Null" | "NULL")
-                || properties
-                    .property_map()
-                    .is_some_and(|vars| is_sole_unset_reference(raw, vars, syntax)));
-        if becomes_null {
-            SfTag::Null
-        } else {
-            SfTag::NonSpecific
-        }
-    }
-
-    /// Expand properties after the caller has checked scalar interpolation eligibility.
-    #[cfg(feature = "properties")]
-    fn effective_scalar_value(
-        &self,
-        value: Cow<'de, str>,
-        location: Location,
-    ) -> Result<Cow<'de, str>, Error> {
-        let properties = self.ev.property_interpolation();
-        let Some(vars) = properties.property_map() else {
-            return Ok(value);
-        };
-        let vars = vars.as_ref();
-        let syntax = properties.syntax();
-
-        match interpolate_compose_style_with_limits(
-            value,
-            vars,
-            syntax,
-            properties.max_expansion_depth(),
-            properties.max_total_work(),
-            properties.total_work(),
-        ) {
-            Ok(value) => Ok(value),
-            Err(crate::properties::PropertyError::Unresolved(name)) => {
-                Err(Error::UnresolvedProperty { name, location })
-            }
-            Err(crate::properties::PropertyError::InvalidName(name)) => {
-                Err(Error::InvalidPropertyName { name, location })
-            }
-            Err(crate::properties::PropertyError::RequiredButUnset { name, message }) => {
-                Err(Error::PropertyRequiredButUnset {
-                    name,
-                    message,
-                    location,
-                })
-            }
-            Err(crate::properties::PropertyError::RequiredButEmpty { name, message }) => {
-                Err(Error::PropertyRequiredButEmpty {
-                    name,
-                    message,
-                    location,
-                })
-            }
-            Err(crate::properties::PropertyError::ExpansionDepthLimitExceeded {
-                depth,
-                max_depth,
             }) => {
-                let breach = BudgetBreach::PropertyExpansionDepth { depth, max_depth };
-                properties.record_breach(breach.clone());
-                Err(budget_error(breach).with_location(location))
+                let view = ScalarView::new(Cow::Borrowed(value), *tag, *style, *location);
+                #[cfg(feature = "properties")]
+                if let Some(properties) = properties
+                    && properties.accepts_scalar(*tag, *style)
+                    && let Cow::Owned(expanded) =
+                        properties.expand(Cow::Borrowed(value), *location)?
+                {
+                    return Ok(Some(view.with_expansion(expanded, &properties)));
+                }
+                Ok(Some(view))
             }
-            Err(crate::properties::PropertyError::ExpansionWorkLimitExceeded {
-                work,
-                max_work,
-            }) => {
-                let breach = BudgetBreach::PropertyInterpolationWork { work, max_work };
-                properties.record_breach(breach.clone());
-                Err(budget_error(breach).with_location(location))
-            }
+            _ => Ok(None),
         }
     }
 
-    #[cfg(not(feature = "properties"))]
-    fn effective_scalar_value(
+    #[cfg(feature = "properties")]
+    fn effective_scalar_value<'s>(
         &self,
-        value: Cow<'de, str>,
-        _location: Location,
-    ) -> Result<Cow<'de, str>, Error> {
-        Ok(value)
+        value: Cow<'s, str>,
+        location: Location,
+    ) -> Result<Cow<'s, str>, Error> {
+        self.ev.property_interpolation().expand(value, location)
     }
 
-    /// Deserialize a scalar already identified by `peek_effective_scalar`.
-    ///
-    /// `scalar` carries the effective text, tag, style, and location; `visitor`
-    /// receives its inferred value. Returns the visitor result or a scalar error.
+    /// Consume one scalar and deliver its inferred value to the visitor.
     /// Keep scalar temporaries out of the recursive collection dispatch frame.
     #[inline(never)]
-    fn deserialize_any_scalar<V: Visitor<'de>>(
-        mut self,
-        scalar: EffectiveScalar<'de>,
-        visitor: V,
-    ) -> Result<V::Value, Error> {
-        let (value, tag, style, location) = scalar;
+    fn deserialize_any_scalar<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Error> {
+        let view = self.take_scalar_view()?;
+        let (tag, style, location) = (view.tag, view.style, view.location);
+        let effective = view.effective.as_ref();
+        if scalar_is_null(&tag, effective, &style) {
+            return visitor.visit_unit();
+        }
         // Explicit scalar types take precedence over implicit null and string inference,
         // including for quoted and block scalars buffered by Serde's flatten support.
         match tag {
-            // deserialize_unit refuses `!!null` whose text is not a null spelling.
-            SfTag::Null => return self.deserialize_unit(visitor),
-            SfTag::Bool => return self.deserialize_bool(visitor),
-            SfTag::Int if yaml_trim(&value).starts_with('-') => {
-                return self.deserialize_i64(visitor);
+            SfTag::Null => return Err(Error::UnexpectedValueForUnit { location }),
+            SfTag::Bool => return visitor.visit_bool(self.parse_typed_bool(effective, location)?),
+            SfTag::Int => {
+                let syntax = self.cfg.numeric_syntax();
+                return ParsedInteger::parse(yaml_trim(effective), location, syntax)?.visit(visitor);
             }
-            SfTag::Int => return self.deserialize_u64(visitor),
             SfTag::Float | SfTag::Time | SfTag::Degrees | SfTag::Radians => {
                 self.validate_scalar_tag(tag, SfTag::Float, "floating point", location)?;
-                let view = self.take_scalar_view()?;
                 let value = try_parse_float_incl_overflow(
-                    &view.effective,
-                    view.location,
-                    view.tag,
+                    effective,
+                    location,
+                    tag,
                     self.cfg.numeric_syntax(),
                 )?;
-                return self.visit_typeless_float(
-                    value,
-                    view.raw.into_owned(),
-                    view.location,
-                    visitor,
-                );
+                return self.visit_typeless_float(value, view, visitor);
             }
             _ => {}
         }
         let is_plain = style.is_plain();
-        // String tags (!!str and !) preserve null-like text (null, ~, empty).
-        if scalar_is_null(&tag, &value, &style) {
-            let _ = self.ev.next()?; // consume
-            return visitor.visit_unit();
-        }
         if !is_plain || !tag.can_parse_into_string() || tag == SfTag::Binary || tag.forces_string()
         {
             // For string-ish scalars, rely on the parser's own zero-copy capability:
             // if the scalar is returned as `Cow::Borrowed`, we can pass it through.
             // Otherwise we fall back to owning.
             if tag == SfTag::Binary && !self.cfg.ignore_binary_tag_for_string {
-                return visitor.visit_string(self.take_string_scalar()?);
+                return visitor.visit_string(decode_binary_string(effective, location)?);
             }
             if !(tag.can_parse_into_string()
                 || self.cfg.ignore_binary_tag_for_string && tag == SfTag::Binary)
@@ -990,33 +1031,26 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
                 return Err(Error::TaggedScalarCannotDeserializeIntoString { location });
             }
 
-            let (cow, _tag2, _location) = self.take_scalar_cow_event()?;
-            return match cow {
+            return match view.effective {
                 Cow::Borrowed(b) => visitor.visit_borrowed_str(b),
                 Cow::Owned(s) => visitor.visit_string(s),
             };
         }
 
-        // Consume the scalar and attempt typed parses in order: bool -> int -> float.
-        // Parse the effective value, but keep the raw source text for diagnostics.
-        let view = self.take_scalar_view()?;
-        let effective = view.effective;
-        let location = view.location;
-
         // Try booleans.
         if self.cfg.strict_booleans {
-            if let Some(b) = parse_yaml12_bool(&effective) {
+            if let Some(b) = parse_yaml12_bool(effective) {
                 return visitor.visit_bool(b);
             }
-        } else if let Some(b) = parse_yaml11_bool(&effective) {
+        } else if let Some(b) = parse_yaml11_bool(effective) {
             return visitor.visit_bool(b);
         }
 
-        let t = yaml_trim(&effective);
+        let t = yaml_trim(effective);
         // Preserve selected spellings before either numeric parser can consume
         // them. Explicit numeric tags have already dispatched above.
         if is_signed_nan(t) {
-            return match effective {
+            return match view.effective {
                 Cow::Borrowed(b) => visitor.visit_borrowed_str(b),
                 Cow::Owned(s) => visitor.visit_string(s),
             };
@@ -1025,18 +1059,8 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         // Parse the full integer range before trying a potentially lossy float
         // conversion. Keep 64-bit visitors for values that fit in that range.
         let syntax = self.cfg.numeric_syntax();
-        if t.starts_with('-') {
-            if let Ok(v) = parse_int_signed::<i128>(t, "i128", location, syntax) {
-                return match i64::try_from(v) {
-                    Ok(v) => visitor.visit_i64(v),
-                    Err(_) => visitor.visit_i128(v),
-                };
-            }
-        } else if let Ok(v) = parse_int_unsigned::<u128>(t, "u128", location, syntax) {
-            return match u64::try_from(v) {
-                Ok(v) => visitor.visit_u64(v),
-                Err(_) => visitor.visit_u128(v),
-            };
+        if let Ok(integer) = ParsedInteger::parse(t, location, syntax) {
+            return integer.visit(visitor);
         }
 
         // Try float per YAML 1.2 forms, treating an f64-overflowing literal (e.g.
@@ -1044,14 +1068,14 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         // Preserve integer-only spellings that missed the 128-bit visitor range
         // instead of reinterpreting them as floats.
         if !syntax.blocks_implicit_float_fallback(t)
-            && let Ok(v) = try_parse_float_incl_overflow(&effective, location, view.tag, syntax)
+            && let Ok(v) = try_parse_float_incl_overflow(effective, location, tag, syntax)
         {
-            return self.visit_typeless_float(v, view.raw.into_owned(), location, visitor);
+            return self.visit_typeless_float(v, view, visitor);
         }
 
         // Fallback: treat as string as-is, preserving zero-copy borrowing when the
         // parser handed us a slice of the original input.
-        match effective {
+        match view.effective {
             Cow::Borrowed(b) => visitor.visit_borrowed_str(b),
             Cow::Owned(s) => visitor.visit_string(s),
         }
@@ -1135,11 +1159,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             return YamlDeserializer::new(&mut replay, self.cfg).deserialize_map(visitor);
         }
 
-        if let Some(scalar) = self.peek_effective_scalar()? {
-            return self.deserialize_any_scalar(scalar, visitor);
-        }
-
         match self.ev.peek()? {
+            Some(Ev::Scalar { .. }) => self.deserialize_any_scalar(visitor),
             Some(Ev::SeqStart { .. }) => self.deserialize_seq(visitor),
             Some(Ev::MapStart { .. }) => self.deserialize_map(visitor),
             Some(Ev::RecursiveAlias { location, .. }) => {
@@ -1161,9 +1182,6 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             Some(Ev::Taken { location }) => {
                 Err(Error::unexpected("consumed event").with_location(*location))
             }
-            Some(Ev::Scalar { location, .. }) => {
-                Err(Error::unexpected("scalar").with_location(*location))
-            }
         }
     }
 
@@ -1173,16 +1191,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// Flow: scalar text → `Visitor::visit_bool`.
     fn deserialize_bool<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
         let (s, _tag, location) = self.take_typed_scalar(SfTag::Bool, "boolean")?;
-        let s = s.as_ref();
-        let b: bool = if self.cfg.strict_booleans {
-            parse_yaml12_bool(s).ok_or(Error::InvalidBooleanStrict { location })?
-        } else {
-            parse_yaml11_bool(s).ok_or(Error::InvalidScalar {
-                ty: "boolean",
-                location,
-            })?
-        };
-        visitor.visit_bool(b)
+        visitor.visit_bool(self.parse_typed_bool(&s, location)?)
     }
 
     /// Parse a signed 8-bit integer.
@@ -1268,15 +1277,13 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// - In `no_schema` mode, plain scalars that look like non-strings (numbers, bools, etc.)
     ///   must be quoted; this check uses scalar style to avoid flagging quoted scalars.
     fn deserialize_char<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        // Mirror deserialize_string pre-checks to leverage tag/style and maybe_not_string.
-        if let Some(view) = self.peek_scalar_view()?
-            && !view.tag.forces_string()
-        {
-            // Reject YAML null for char (allow quoted values like "null").
+        let view = self.take_scalar_view()?;
+        let location = view.location;
+        if !view.tag.forces_string() {
             if view.tag == SfTag::Null || scalar_is_nullish(&view.effective, &view.style) {
-                let (_value, _tag, location) = self.take_scalar_event()?;
                 return Err(Error::InvalidCharNull { location });
-            } else if self.cfg.no_schema
+            }
+            if self.cfg.no_schema
                 && maybe_not_string(
                     &view.effective,
                     &view.style,
@@ -1284,16 +1291,12 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     self.cfg.numeric_syntax(),
                 )
             {
-                // Require quoting for ambiguous plain scalars in no_schema mode.
-                let view = self.take_scalar_view()?;
                 return Err(self.quoting_required_for_scalar(&view));
             }
         }
 
-        // Now consume the scalar and validate it contains exactly one Unicode scalar value.
-        let (s, tag, location) = self.take_scalar_cow_event()?;
-        self.validate_scalar_tag(tag, SfTag::String, "char", location)?;
-        let mut it = s.as_ref().chars();
+        self.validate_scalar_tag(view.tag, SfTag::String, "char", location)?;
+        let mut it = view.effective.chars();
         match (it.next(), it.next()) {
             (Some(c), None) => visitor.visit_char(c),
             _ => Err(Error::InvalidCharNotSingleScalar { location }),
@@ -1312,93 +1315,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// If borrowing is not possible, this method falls back to `Visitor::visit_string`.
     /// When the target type requires `&str`, that fallback produces a helpful error suggesting
     /// `String` or `Cow<str>`, with a [`TransformReason`] describing why borrowing was impossible.
-    fn deserialize_str<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        let view = match self.peek_scalar_view()? {
-            Some(view) => {
-                // Plain null-like text requires opt-in for string targets; explicit
-                // null tags remain errors. An interpolated "" stays a string.
-                if (view.tag == SfTag::Null
-                    || (!self.cfg.null_as_string
-                        && !view.interpolated
-                        && scalar_is_nullish(&view.effective, &view.style)))
-                    && !view.tag.forces_string()
-                {
-                    let loc = view.location;
-                    let _ = self.ev.next()?;
-                    return Err(Error::NullIntoString { location: loc });
-                } else if self.cfg.no_schema
-                    && maybe_not_string(
-                        &view.effective,
-                        &view.style,
-                        self.cfg.strict_booleans,
-                        self.cfg.numeric_syntax(),
-                    )
-                    && !view.tag.forces_string()
-                {
-                    let view = self.take_scalar_view()?;
-                    return Err(self.quoting_required_for_scalar(&view));
-                }
-
-                if view.tag == SfTag::Binary && !self.cfg.ignore_binary_tag_for_string {
-                    let res: Result<V::Value, Self::Error> =
-                        visitor.visit_string(self.take_string_scalar()?);
-                    return match res {
-                        Ok(v) => Ok(v),
-                        Err(err) if err.to_string().contains("expected a borrowed string") => Err(
-                            Error::cannot_borrow_transformed(TransformReason::ParserReturnedOwned)
-                                .with_location(view.location),
-                        ),
-                        Err(err) => Err(err),
-                    };
-                }
-                if !(view.tag.can_parse_into_string()
-                    || self.cfg.ignore_binary_tag_for_string && view.tag == SfTag::Binary)
-                {
-                    return Err(Error::TaggedScalarCannotDeserializeIntoString {
-                        location: view.location,
-                    });
-                }
-
-                view
-            }
-            // Not a scalar: report what was found (or EOF), as `deserialize_string` does.
-            None => {
-                return Err(self
-                    .take_scalar_view()
-                    .err()
-                    .unwrap_or_else(|| eof_with_loc(self.ev)));
-            }
-        };
-
-        let location = view.location;
-        let redaction_ctx = view.redaction_ctx();
-        let cannot_borrow_reason = if view.interpolated {
-            TransformReason::VariableInterpolation
-        } else if self.ev.input_for_borrowing().is_none() {
-            TransformReason::InputNotBorrowable
-        } else {
-            TransformReason::ParserReturnedOwned
-        };
-
-        let view = self.take_peeked_scalar_view(view)?;
-        let value = view.into_string_value(self.cfg.null_as_string);
-        if let Cow::Borrowed(b) = value {
-            return visitor.visit_borrowed_str(b);
-        }
-
-        let res: Result<V::Value, Self::Error> =
-            with_scalar_redaction(redaction_ctx, || visitor.visit_string(value.into_owned()));
-        match res {
-            Ok(v) => Ok(v),
-            Err(err) => {
-                let msg = err.to_string();
-                if msg.contains("expected a borrowed string") {
-                    return Err(Error::cannot_borrow_transformed(cannot_borrow_reason)
-                        .with_location(location));
-                }
-                Err(err)
-            }
-        }
+    fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.visit_string_scalar(visitor, true)
     }
 
     /// Deserialize an owned string (with `!!binary` UTF-8 support).
@@ -1410,58 +1328,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// - Quoted "null" and quoted empty strings are treated as normal strings and allowed.
     ///
     /// **From/To:** scalar text (or base64-decoded bytes) → `Visitor::visit_string`.
-    fn deserialize_string<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        // Apply the same null policy as borrowed string deserialization.
-        let view = if let Some(view) = self.peek_scalar_view()? {
-            // Plain null-like text requires opt-in; explicit null tags remain errors.
-            // A ${...} deliberately substituted to "" is a legitimate string.
-            if (view.tag == SfTag::Null
-                || (!self.cfg.null_as_string
-                    && !view.interpolated
-                    && scalar_is_nullish(&view.effective, &view.style)))
-                && !view.tag.forces_string()
-            {
-                // Consume the scalar to anchor the error at the correct location.
-                let (_value, _tag, location) = self.take_scalar_event()?;
-                return Err(Error::NullIntoString { location });
-            } else if self.cfg.no_schema
-                && maybe_not_string(
-                    &view.effective,
-                    &view.style,
-                    self.cfg.strict_booleans,
-                    self.cfg.numeric_syntax(),
-                )
-                && !view.tag.forces_string()
-            {
-                // Consume the scalar to anchor the error at the correct location.
-                let view = self.take_scalar_view()?;
-                return Err(self.quoting_required_for_scalar(&view));
-            }
-            if view.tag == SfTag::Binary && !self.cfg.ignore_binary_tag_for_string {
-                return visitor.visit_string(self.take_string_scalar()?);
-            }
-            if !(view.tag.can_parse_into_string()
-                || self.cfg.ignore_binary_tag_for_string && view.tag == SfTag::Binary)
-            {
-                return Err(Error::TaggedScalarCannotDeserializeIntoString {
-                    location: view.location,
-                });
-            }
-
-            view
-        } else {
-            // Let take_string_scalar handle the error if it's not a scalar
-            return visitor.visit_string(self.take_string_scalar()?);
-        };
-
-        let redaction_ctx = view.redaction_ctx();
-        let view = self.take_peeked_scalar_view(view)?;
-        match view.into_string_value(self.cfg.null_as_string) {
-            Cow::Borrowed(b) => {
-                with_scalar_redaction(redaction_ctx, || visitor.visit_borrowed_str(b))
-            }
-            Cow::Owned(s) => with_scalar_redaction(redaction_ctx, || visitor.visit_string(s)),
-        }
+    fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        self.visit_string_scalar(visitor, false)
     }
 
     /// Deserialize bytes either from `!!binary` or from a sequence of integers (0..=255).
@@ -1470,8 +1338,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// - Tagged scalar → base64-decoded `Vec<u8>` into `Visitor::visit_byte_buf`.
     /// - Sequence of integers → packed into `Vec<u8>` and visited.
     fn deserialize_bytes<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        if let Some((_value, tag, _style, location)) = self.peek_effective_scalar()? {
-            if tag == SfTag::Binary {
+        if let Some(view) = self.peek_scalar_view()? {
+            let location = view.location;
+            if view.tag == SfTag::Binary {
                 let (value, data_location) = match self.ev.next()? {
                     Some(Ev::Scalar {
                         value, location, ..
@@ -1573,8 +1442,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             Some(_) => return visitor.visit_some(self),
         }
 
-        if let Some((value, tag, style, _location)) = self.peek_effective_scalar()?
-            && scalar_is_null(&tag, &value, &style)
+        if let Some(view) = self.peek_scalar_view()?
+            && scalar_is_null(&view.tag, &view.effective, &view.style)
         {
             let _ = self.ev.next()?; // consume the scalar
             visitor.visit_none()
@@ -1591,8 +1460,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// **Accepted YAML forms:** end-of-input, container end, or a null-like
     /// scalar in plain style (`""`, `~`, `null`).
     fn deserialize_unit<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        if let Some((value, tag, style, _location)) = self.peek_effective_scalar()?
-            && scalar_is_null(&tag, &value, &style)
+        if let Some(view) = self.peek_scalar_view()?
+            && scalar_is_null(&view.tag, &view.effective, &view.style)
         {
             let _ = self.ev.next()?; // consume the scalar
             return visitor.visit_unit();
@@ -1718,7 +1587,10 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 std::iter::empty::<()>(),
             ));
         }
-        if let Some((_, SfTag::Binary, _, _)) = self.peek_effective_scalar()? {
+        if self
+            .peek_scalar_view()?
+            .is_some_and(|view| view.tag == SfTag::Binary)
+        {
             let (scalar, data_location) = match self.ev.next()? {
                 Some(Ev::Scalar {
                     value, location, ..
@@ -2053,7 +1925,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     // before recording its use site for replay.
                     let _ = ev.peek()?;
                     let reference_location = ev.reference_location();
-                    let value = capture_node_with_integer_syntax(ev, cfg.numeric_syntax())?;
+                    let value = capture_value_events(ev)?;
                     explicit_entries.push(PendingEntry {
                         key,
                         value,
@@ -2128,9 +2000,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             /// - `DuplicateKeyPolicy::FirstWins` to discard a later value.
             fn skip_one_node(&mut self) -> Result<(), Error> {
                 if self.cfg.merge_keys == MergeKeyPolicy::Error {
-                    let node =
-                        capture_node_with_integer_syntax(self.ev, self.cfg.numeric_syntax())?;
-                    return validate_no_merge_keys_in_node_events(node.events());
+                    let events = capture_value_events(self.ev)?;
+                    return validate_no_merge_keys_in_node_events(&events);
                 }
 
                 let mut depth; // assigned later
@@ -2165,9 +2036,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 Ok(())
             }
 
-            fn validate_skipped_node(&self, node: &KeyNode<'_>) -> Result<(), Error> {
+            fn validate_skipped_node(&self, events: &[Ev<'_>]) -> Result<(), Error> {
                 if self.cfg.merge_keys == MergeKeyPolicy::Error {
-                    validate_no_merge_keys_in_node_events(node.events())?;
+                    validate_no_merge_keys_in_node_events(events)?;
                 }
                 Ok(())
             }
@@ -2293,7 +2164,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     if let Some(entry) = self.pending.pop_front() {
                         let PendingEntry {
                             mut key,
-                            mut value,
+                            value,
                             reference_location,
                             field_comments,
                             value_separator_comments,
@@ -2329,7 +2200,6 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         #[cfg(any(feature = "garde", feature = "validator"))]
                         let key_path_segment = key.stringy_scalar_value().map(ToOwned::to_owned);
                         let events = key.take_events();
-                        let value_events = value.take_events();
                         let kemn = is_empty_mapping_key_fingerprint(&fingerprint);
                         let Some(key_seed) = seed.take() else {
                             return Err(Error::InternalSeedReusedForMapKey { location });
@@ -2352,7 +2222,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         self.pending_field_comments = field_comments;
                         self.pending_value_separator_comments = value_separator_comments;
                         self.pending_value_comments = value_comments;
-                        self.pending_value = Some(Box::new((value_events, reference_location)));
+                        self.pending_value = Some(Box::new((value, reference_location)));
 
                         #[cfg(any(feature = "garde", feature = "validator"))]
                         {
@@ -2793,67 +2663,54 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
 
         let mut tagged_enum = None;
 
-        let peeked_ev = self.ev.peek()?.cloned();
-        let mode = match peeked_ev {
+        let mode = match self.ev.peek()? {
             Some(Ev::RecursiveAlias { location, .. }) => {
-                return Err(Error::RecursiveReferencesRequireWeakTypes { location });
+                return Err(Error::RecursiveReferencesRequireWeakTypes {
+                    location: *location,
+                });
             }
             Some(Ev::Scalar {
                 tag,
-                style,
-                value: _,
                 raw_tag,
                 location,
                 ..
             }) => {
-                if let Some(tag_name) = tagged_enum_variant_name(&raw_tag, &tag, variants) {
-                    tagged_enum = Some((tag_name, location));
-                }
-                // Resolve the variant before interpreting the payload's tag or spelling.
-                // The selected variant determines the payload type, including
-                // no_schema checks and supported robotics conversions.
-                if let Some((ref tag_name, tag_loc)) = tagged_enum
-                    && variants.contains(&tag_name.as_str())
-                {
-                    let variant_name = EnumScalarId {
-                        raw: Cow::Owned(tag_name.clone()),
-                        effective: Cow::Owned(tag_name.clone()),
-                        interpolated: false,
-                        location: tag_loc,
-                    };
-                    // Consume the scalar and re-emit it without the tag for payload deserialization.
-                    let origin = self.ev.node_origin();
-                    let Some(mut ev) = self.ev.next()? else {
-                        return Err(eof_with_loc(self.ev));
-                    };
-                    ev.strip_node_tag();
-                    let replay = RecordedEvents::from_event(ev, origin);
-                    tagged_enum = None; // prevent mismatch check
-                    Mode::TaggedNewtype(variant_name, replay)
-                } else {
-                    let Some(view) = self.peek_scalar_view()? else {
-                        return Err(eof_with_loc(self.ev));
-                    };
-                    self.validate_scalar_tag(
-                        view.tag,
-                        SfTag::String,
-                        "enum variant",
-                        view.location,
-                    )?;
-                    if self.cfg.no_schema
-                        && !view.tag.forces_string()
-                        && maybe_not_string(
-                            &view.effective,
-                            &style,
-                            self.cfg.strict_booleans,
-                            self.cfg.numeric_syntax(),
-                        )
-                    {
-                        let view = self.take_scalar_view()?;
-                        return Err(self.quoting_required_for_scalar(&view));
+                let location = *location;
+                // Resolve the variant before interpreting its payload's tag or spelling.
+                let tag_name = tagged_enum_variant_name(raw_tag, tag, variants);
+                match tag_name {
+                    Some(tag_name) if variants.contains(&tag_name.as_str()) => {
+                        // Consume the scalar and re-emit it without the tag for payload deserialization.
+                        let origin = self.ev.node_origin();
+                        let Some(mut ev) = self.ev.next()? else {
+                            return Err(eof_with_loc(self.ev));
+                        };
+                        ev.strip_node_tag();
+                        let replay = RecordedEvents::from_event(ev, origin);
+                        Mode::TaggedNewtype(EnumScalarId::from_name(tag_name, location), replay)
                     }
-                    let view = self.take_scalar_view()?;
-                    Mode::Unit(EnumScalarId::from_view(view))
+                    other => {
+                        tagged_enum = other.map(|name| (name, location));
+                        let view = self.take_scalar_view()?;
+                        self.validate_scalar_tag(
+                            view.tag,
+                            SfTag::String,
+                            "enum variant",
+                            view.location,
+                        )?;
+                        if self.cfg.no_schema
+                            && !view.tag.forces_string()
+                            && maybe_not_string(
+                                &view.effective,
+                                &view.style,
+                                self.cfg.strict_booleans,
+                                self.cfg.numeric_syntax(),
+                            )
+                        {
+                            return Err(self.quoting_required_for_scalar(&view));
+                        }
+                        Mode::Unit(EnumScalarId::from_view(view))
+                    }
                 }
             }
             Some(Ev::MapStart {
@@ -2862,7 +2719,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 location,
                 ..
             }) => {
-                let tag_name = tagged_enum_variant_name(&raw_tag, &tag, variants);
+                let location = *location;
+                let tag_name = tagged_enum_variant_name(raw_tag, tag, variants);
                 if let Some(tag_name) = tag_name
                     && variants.contains(&tag_name.as_str())
                 {
@@ -2870,12 +2728,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     return visitor.visit_enum(EA {
                         ev: self.ev,
                         cfg: self.cfg,
-                        variant: EnumScalarId {
-                            raw: Cow::Owned(tag_name.clone()),
-                            effective: Cow::Owned(tag_name),
-                            interpolated: false,
-                            location,
-                        },
+                        variant: EnumScalarId::from_name(tag_name, location),
                         map_mode: false,
                         tagged_payload: true,
                     });
@@ -2884,7 +2737,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 self.expect_map_start()?;
                 let mut key_de = YamlDeserializer::new(&mut *self.ev, self.cfg);
                 key_de.in_key = true;
-                if let Some(view) = key_de.peek_scalar_view()? {
+                if matches!(key_de.ev.peek()?, Some(Ev::Scalar { .. })) {
+                    let view = key_de.take_scalar_view()?;
                     key_de.validate_scalar_tag(
                         view.tag,
                         SfTag::String,
@@ -2894,17 +2748,15 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     if self.cfg.no_schema
                         && !view.tag.forces_string()
                         && maybe_not_string(
-                            &view.raw,
+                            &view.effective,
                             &view.style,
                             self.cfg.strict_booleans,
                             self.cfg.numeric_syntax(),
                         )
                     {
-                        let view = key_de.take_scalar_view()?;
                         return Err(key_de.quoting_required_for_scalar(&view));
                     }
-                    let view = key_de.take_scalar_view()?;
-                    Mode::Map(view.raw.into_owned(), view.location)
+                    Mode::Map(view.effective.into_owned(), view.location)
                 } else {
                     match self.ev.next()? {
                         Some(other) => {
@@ -2922,7 +2774,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 location,
                 ..
             }) => {
-                if let Some(tag_name) = tagged_enum_variant_name(&raw_tag, &tag, variants)
+                let location = *location;
+                if let Some(tag_name) = tagged_enum_variant_name(raw_tag, tag, variants)
                     && variants.contains(&tag_name.as_str())
                 {
                     // Consume the SeqStart, collect all events until SeqEnd, replay as untagged sequence
@@ -2974,12 +2827,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     return visitor.visit_enum(TaggedEA {
                         replay,
                         cfg: self.cfg,
-                        variant: EnumScalarId {
-                            raw: Cow::Owned(tag_name.clone()),
-                            effective: Cow::Owned(tag_name),
-                            interpolated: false,
-                            location: start_loc,
-                        },
+                        variant: EnumScalarId::from_name(tag_name, start_loc),
                     });
                 }
                 if let Some(event) = self.ev.peek()? {
@@ -2988,13 +2836,17 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 return Err(Error::ExternallyTaggedEnumExpectedScalarOrMapping { location });
             }
             Some(Ev::SeqEnd { location }) => {
-                return Err(Error::UnexpectedSequenceEnd { location });
+                return Err(Error::UnexpectedSequenceEnd {
+                    location: *location,
+                });
             }
             Some(Ev::MapEnd { location }) => {
-                return Err(Error::UnexpectedMappingEnd { location });
+                return Err(Error::UnexpectedMappingEnd {
+                    location: *location,
+                });
             }
             Some(Ev::Taken { location }) => {
-                return Err(Error::unexpected("consumed event").with_location(location));
+                return Err(Error::unexpected("consumed event").with_location(*location));
             }
             None => return Err(eof_with_loc(self.ev)),
         };
@@ -3229,12 +3081,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             Mode::Map(variant, variant_location) => EA {
                 ev: self.ev,
                 cfg: self.cfg,
-                variant: EnumScalarId {
-                    raw: Cow::Owned(variant.clone()),
-                    effective: Cow::Owned(variant),
-                    interpolated: false,
-                    location: variant_location,
-                },
+                variant: EnumScalarId::from_name(variant, variant_location),
                 map_mode: true,
                 tagged_payload: false,
             },

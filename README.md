@@ -174,13 +174,16 @@ and `!!float` tags reject them. This includes optional `+` or `-` signs. Upperca
 hexadecimal digits remain valid with a lowercase prefix, such as `0xFF`. Binary
 notation (`0b101`) remains a supported extension to the YAML 1.2 Core schema.
 
-Implicit inference uses `i64` for negative integers and `u64` for non-negative
-integers when they fit, then `i128` or `u128` for larger values. This preserves
-accepted decimal, radix-prefixed, underscored, and enabled legacy-octal integers
-exactly. Visitors without support for these larger integers, including
-`serde_json::Value` without `arbitrary_precision`, return an error. Radix-prefixed,
-underscored, and legacy-octal integers beyond the 128-bit range remain strings;
-plain decimal integers beyond that range retain their floating-point fallback.
+When deserializing an untyped value, implicitly resolved integers and explicit
+`!!int` values use the same Serde visitors. Integers with a minus sign use
+`i64` when they fit and `i128` otherwise. Other integers use `u64` or `u128`.
+This preserves accepted decimal, radix-prefixed, underscored, and enabled
+legacy-octal integers exactly within the supported range. Visitors without
+support for 128-bit integers, including `serde_json::Value` without
+`arbitrary_precision`, report an error when a value requires that width.
+Beyond the 128-bit range, explicit `!!int` reports an error. During implicit
+inference, plain decimals retain their floating-point fallback and radix-prefixed,
+underscored, and legacy-octal integers remain strings.
 Direct float targets and explicit `!!float` tags can convert integers within the
 shared `i128`/`u128` parsing range, with possible rounding.
 

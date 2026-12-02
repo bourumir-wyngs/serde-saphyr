@@ -3,7 +3,7 @@ use crate::de::AliasLimits;
 use granit_parser::{Options as ParserOptions, Parser};
 
 #[cfg(feature = "include")]
-use std::rc::Rc;
+use std::borrow::Cow;
 
 use granit_parser::StrInput;
 
@@ -68,14 +68,10 @@ pub(crate) fn create_parser_from_str<'a>(
     if let Some(r) = resolver {
         stack.set_resolver(r);
     }
-    let snippet = crate::include_stack::SnippetFrame {
-        name: "<input>".to_string(),
-        text: Rc::from(input),
-    };
     stack.push_str_parser_with_snippet(
         Parser::with_options(StrInput::new(input), parser_options),
         "<input>".to_string(),
-        Some(&snippet),
+        Some(Cow::Borrowed(input)),
         crate::Location::UNKNOWN,
     );
     stack
@@ -96,11 +92,11 @@ mod tests {
 
     #[test]
     fn create_parser_from_str_borrows_root_text_for_snippets() {
-        let input = "root: 1";
+        let input = String::from("root: 1");
         let budget = crate::Budget::default();
         let parser_options = crate::Options::default().parser_options();
         let stack = create_parser_from_str(
-            input,
+            &input,
             std::rc::Rc::new(std::cell::Cell::new(0)),
             &budget,
             AliasLimits::default(),
@@ -112,7 +108,9 @@ mod tests {
             .resolved_sources
             .get(&1)
             .expect("root source recorded");
-        let text = root.text.as_ref().expect("root text recorded");
-        assert_eq!(text.as_ref(), input);
+        assert!(matches!(
+            root.text.as_ref(),
+            Some(Cow::Borrowed(text)) if std::ptr::eq(*text, input.as_str())
+        ));
     }
 }

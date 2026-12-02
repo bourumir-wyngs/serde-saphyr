@@ -220,11 +220,9 @@ where
     for<'de, 'e> F: FnOnce(crate::Deserializer<'de, 'e>) -> Result<Out, Error>,
     R: std::io::Read,
 {
-    let with_snippet = options.with_snippet;
-    let crop_radius = options.crop_radius;
     let cfg = Cfg::from_options(&options);
-    let (snippet_ctx, ring_handle) = ReaderSnippetContext::new(reader, with_snippet, crop_radius);
-    let mut src = LiveEvents::from_reader(ring_handle, options, EnforcingPolicy::AllContent);
+    let (mut src, snippet_ctx) =
+        ReaderSnippetContext::from_reader(reader, options, EnforcingPolicy::AllContent);
 
     let wrap_err = |e, src: &LiveEvents<'_>| snippet_ctx.attach_snippet(e, src);
 

@@ -506,7 +506,7 @@ pub(crate) trait Events<'de> {
     /// Implementations may fill lookahead while doing this. The default is empty
     /// for replay buffers that do not carry presentation metadata. If a caller
     /// needs comments for a captured node, it must take them from the live stream
-    /// before calling `capture_node` and carry them separately.
+    /// before capturing a node and carry them separately.
     fn take_leading_comments_for_next_node(&mut self) -> Result<Vec<Cow<'de, str>>, Error> {
         Ok(Vec::new())
     }

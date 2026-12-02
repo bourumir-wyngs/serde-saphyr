@@ -11,7 +11,7 @@ use super::error::Error;
 use super::events::PropertyInterpolation;
 use super::events::{
     Ev, Events, NodeOrigin, RecordedEvents, ReplayEvents, attach_alias_locations_if_missing,
-    with_deferred_recursive_aliases,
+    eof_with_loc, with_deferred_recursive_aliases,
 };
 use super::options::{DuplicateKeyPolicy, MergeKeyPolicy};
 use super::tags::SfTag;
@@ -172,7 +172,7 @@ pub(super) fn is_empty_mapping_key_fingerprint(fingerprint: &KeyFingerprint<'_>)
     )
 }
 
-/// `from_slice_multiple` captured YAML node used to buffer keys/values and process merge keys.
+/// Captured mapping key used for comparison and replay.
 ///
 /// Fields:
 /// - `fingerprint`: canonical representation for duplicate detection.
@@ -299,7 +299,7 @@ impl<'a> KeyNode<'a> {
 /// - Merge (`<<`) processing and by scanning the current mapping fields.
 pub(super) struct PendingEntry<'a> {
     pub(super) key: KeyNode<'a>,
-    pub(super) value: KeyNode<'a>,
+    pub(super) value: RecordedEvents<'a>,
     /// Where the key/value pair is referenced/used in YAML.
     ///
     /// For merge-derived entries, this is the `<<` entry location.
@@ -316,30 +316,58 @@ pub(super) struct PendingEntry<'a> {
     pub(super) value_comments: Vec<Cow<'a, str>>,
 }
 
-/// Capture a complete node (scalar/sequence/mapping) from an `Events` source,
-/// returning both a fingerprint (for duplicate checks) and a replayable buffer.
-/// This is recursive function.
-///
-/// This records only `Ev` values. Since `Ev` does not carry comments, callers
-/// must claim comment hooks before capture when comments should survive later
-/// replay.
-///
-/// Arguments:
-/// - `ev`: event source supporting lookahead and consumption.
-///
-/// Returns:
-/// - `Ok(KeyNode)` describing the captured subtree.
-/// - `Err(Error)` on structural errors or EOF.
-///
-/// Called by:
-/// - Mapping deserialization to stage keys and values, and by merge processing.
+/// Record one value in source order, retaining each event's origin for replay.
+pub(super) fn capture_value_events<'a>(
+    ev: &mut dyn Events<'a>,
+) -> Result<RecordedEvents<'a>, Error> {
+    enum Next {
+        SequenceItem,
+        MapKey,
+        MapValue,
+    }
+
+    with_deferred_recursive_aliases(ev, |ev| {
+        let mut events = RecordedEvents::new();
+        let mut stack = smallvec::SmallVec::<[Next; 8]>::new();
+        loop {
+            // Filling lookahead can enter or leave an alias replay frame.
+            let _ = ev.peek()?;
+            let origin = ev.node_origin();
+            let event = ev.next()?.ok_or_else(|| eof_with_loc(ev))?;
+            let opened = match event {
+                Ev::Scalar { .. } | Ev::RecursiveAlias { .. } => None,
+                Ev::SeqStart { .. } => Some(Next::SequenceItem),
+                Ev::MapStart { .. } => Some(Next::MapKey),
+                Ev::SeqEnd { .. } if matches!(stack.pop(), Some(Next::SequenceItem)) => None,
+                Ev::MapEnd { .. } if matches!(stack.pop(), Some(Next::MapKey)) => None,
+                Ev::SeqEnd { location } | Ev::MapEnd { location } => {
+                    return Err(Error::UnexpectedContainerEndWhileReadingKeyNode { location });
+                }
+                Ev::Taken { location } => {
+                    return Err(Error::unexpected("consumed event").with_location(location));
+                }
+            };
+            events.push(event, origin);
+            if let Some(container) = opened {
+                stack.push(container);
+            } else {
+                match stack.last_mut() {
+                    Some(next @ Next::MapKey) => *next = Next::MapValue,
+                    Some(next @ Next::MapValue) => *next = Next::MapKey,
+                    Some(Next::SequenceItem) => {}
+                    None => return Ok(events),
+                }
+            }
+        }
+    })
+}
+
+#[cfg(test)]
 pub(super) fn capture_node<'a>(ev: &mut dyn Events<'a>) -> Result<KeyNode<'a>, Error> {
     capture_node_with_integer_syntax(ev, NumericSyntax::default())
 }
 
-/// Capture a node using the configured integer syntax for key comparisons.
-/// `ev` supplies events and `syntax` controls integer parsing. Return the captured
-/// node or a structural error, as for [`capture_node`].
+/// Capture a mapping key and compute its fingerprint using the configured integer syntax.
 pub(super) fn capture_node_with_integer_syntax<'a>(
     ev: &mut dyn Events<'a>,
     syntax: NumericSyntax,
@@ -605,8 +633,7 @@ pub(super) fn capture_simple_tagged_node_as_map_events<'a>(
         return Ok(None);
     };
 
-    let mut payload_node = capture_node(ev)?;
-    let mut payload_events = payload_node.take_events();
+    let mut payload_events = capture_value_events(ev)?;
     strip_root_tag_for_externally_tagged_payload(&mut payload_events);
 
     Ok(Some(externally_tagged_payload_as_map_events(
@@ -742,7 +769,7 @@ pub(super) fn apply_duplicate_key_policy_to_entries(
         }
 
         if matches!(merge_keys, MergeKeyPolicy::Error) {
-            validate_no_merge_keys_in_node_events(entry.value.events())?;
+            validate_no_merge_keys_in_node_events(&entry.value)?;
         }
     }
 
@@ -801,17 +828,16 @@ pub(super) fn pending_entries_from_events<'a>(
                         let _ = replay.next()?;
                         break;
                     }
-                    Some(_) => {
+                    Some(event) => {
+                        let location = event.location();
                         // Preserve per-element use-site location. If the element comes from alias
                         // replay (`*m1`), its events are definition-site, but `referenced` should
                         // point at the alias token.
-                        let _ = replay.peek()?;
                         let element_ref_loc = replay.reference_location();
-                        let mut element =
-                            capture_node_with_integer_syntax(&mut replay, cfg.numeric_syntax())?;
+                        let element = capture_value_events(&mut replay)?;
                         batches.push(pending_entries_from_events(
-                            element.take_events(),
-                            element.location(),
+                            element,
+                            location,
                             element_ref_loc,
                             cfg,
                             #[cfg(feature = "properties")]
@@ -874,11 +900,11 @@ pub(super) fn pending_entries_from_live_events<'a>(
         Some(Ev::Scalar { location, .. }) => Err(Error::MergeValueNotMapOrSeqOfMaps {
             location: *location,
         }),
-        Some(Ev::MapStart { .. }) => {
-            let mut node = capture_node_with_integer_syntax(ev, cfg.numeric_syntax())?;
+        Some(Ev::MapStart { location, .. }) => {
+            let location = *location;
             pending_entries_from_events(
-                node.take_events(),
-                node.location(),
+                capture_value_events(ev)?,
+                location,
                 merge_reference_location,
                 cfg,
                 #[cfg(feature = "properties")]
@@ -894,14 +920,13 @@ pub(super) fn pending_entries_from_live_events<'a>(
                         let _ = ev.next()?;
                         break;
                     }
-                    Some(_) => {
-                        let _ = ev.peek()?;
+                    Some(event) => {
+                        let location = event.location();
                         let element_ref_loc = ev.reference_location();
-                        let mut element =
-                            capture_node_with_integer_syntax(ev, cfg.numeric_syntax())?;
+                        let element = capture_value_events(ev)?;
                         batches.push(pending_entries_from_events(
-                            element.take_events(),
-                            element.location(),
+                            element,
+                            location,
                             element_ref_loc,
                             cfg,
                             #[cfg(feature = "properties")]
@@ -985,7 +1010,7 @@ pub(super) fn collect_entries_from_map<'a>(
                 let field_comments = key_comments;
                 let value_separator_comments = ev.take_separator_comments_before_mapping_value()?;
                 let value_comments = ev.take_leading_comments_for_next_node()?;
-                let value = capture_node_with_integer_syntax(ev, cfg.numeric_syntax())?;
+                let value = capture_value_events(ev)?;
                 fields.push(PendingEntry {
                     key,
                     value,

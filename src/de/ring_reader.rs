@@ -1,3 +1,4 @@
+use super::buffered_input::read_chunk;
 use std::cell::RefCell;
 use std::io::{self, Read};
 use std::rc::Rc;
@@ -373,15 +374,8 @@ impl<R: Read> Read for RingReader<R> {
         }
 
         // No read-ahead pending: read exactly what the consumer asks for.
-        let n = self.inner.read(buf)?;
-        if n == 0 {
-            return Ok(0);
-        }
-
-        let Some(chunk) = buf.get(..n) else {
-            return Ok(0); // defensive: should be impossible
-        };
-
+        let chunk = read_chunk(&mut self.inner, buf)?;
+        let n = chunk.len();
         let abs_start = self.returned_total; // stash empty => next_inner_offset == returned_total
         self.push_ring_bytes(chunk, abs_start);
 
@@ -652,6 +646,25 @@ mod tests {
         assert_eq!(rr.offset(), 0);
         assert_eq!(rr.read_ahead_len(), 0);
         assert_eq!(rr.inner().bytes_read(), 0);
+    }
+
+    #[test]
+    fn from_reader_rejects_overreported_counts_with_or_without_snippets() {
+        for (with_snippet, crop_radius) in [(true, 10), (false, 10), (true, 0)] {
+            for prefix in [b"".as_slice(), b"42\n...\n".as_slice()] {
+                let options = crate::Options {
+                    with_snippet,
+                    crop_radius,
+                    ..crate::Options::default()
+                };
+                let reader = prefix.chain(OverreportingReader);
+                let error = crate::from_reader_with_options::<_, u32>(reader, options).unwrap_err();
+                assert!(matches!(
+                    error.without_snippet(),
+                    crate::Error::IOError { cause } if cause.kind() == io::ErrorKind::InvalidData
+                ));
+            }
+        }
     }
 
     #[test]

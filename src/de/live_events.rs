@@ -286,7 +286,10 @@ impl<'input> GranitParser<'input> {
     }
 
     #[cfg(feature = "include")]
-    fn recorded_source_chain(&self, source_id: u32) -> Vec<&crate::include_stack::RecordedSource> {
+    fn recorded_source_chain(
+        &self,
+        source_id: u32,
+    ) -> Vec<&crate::include_stack::RecordedSource<'input>> {
         match self {
             GranitParser::StringParser(parser) => parser.recorded_source_chain(source_id),
             GranitParser::StreamParser(parser) => parser.recorded_source_chain(source_id),
@@ -1469,18 +1472,12 @@ impl<'a> LiveEvents<'a> {
     /// Clears injected replay buffers, recorded anchors, current recording frames,
     /// and alias-expansion counters. Does not modify global parser state.
     fn reset_document_state(&mut self) {
-        // Clear injected replay buffers and recording stack but keep capacity.
+        // Keep the allocations for reuse as the next document grows.
         self.inject.clear();
         self.rec_stack.clear();
         self.tag_context.clear();
-
-        // Anchors are per-document. Instead of dropping the whole vec (which frees
-        // capacity and may cause re-allocation in the next document), keep the
-        // allocation and just clear the entries.
-        self.anchors.fill(None);
-
-        // Reset per-anchor expansion counters without dropping capacity.
-        self.per_anchor_expansions.fill(0);
+        self.anchors.clear();
+        self.per_anchor_expansions.clear();
 
         self.total_replayed_events = 0;
         #[cfg(feature = "comments")]
@@ -1835,7 +1832,7 @@ impl LiveEvents<'_> {
     pub(crate) fn recorded_source_chain(
         &self,
         source_id: u32,
-    ) -> Vec<&crate::include_stack::RecordedSource> {
+    ) -> Vec<&crate::include_stack::RecordedSource<'_>> {
         self.parser.recorded_source_chain(source_id)
     }
 
