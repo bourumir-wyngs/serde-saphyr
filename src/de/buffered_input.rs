@@ -23,6 +23,26 @@ pub type ReaderInput<'a> = FallibleBufferedInput<ChunkedChars<DynBufReader<'a>>>
 
 pub(crate) type ReaderInputBytesRead = Rc<Cell<usize>>;
 
+/// Read into `buf` and return the bytes supplied, rejecting a count that exceeds its length.
+pub(super) fn read_chunk<'a>(reader: &mut impl Read, buf: &'a mut [u8]) -> io::Result<&'a [u8]> {
+    let count = reader.read(buf)?;
+    buf.get(..count).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "reader returned more bytes than the supplied buffer can hold",
+        )
+    })
+}
+
+/// Validate byte counts before the BOM detector or transcoder uses them.
+struct CheckedReader<R>(R);
+
+impl<R: Read> Read for CheckedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        Ok(read_chunk(&mut self.0, buf)?.len())
+    }
+}
+
 pub struct ChunkedChars<R: Read> {
     /// Optional hard cap on total decoded UTF-8 bytes yielded by this iterator.
     max_bytes: Option<usize>,
@@ -167,7 +187,7 @@ pub fn buffered_input_from_reader_with_limit_shared<'a, R: Read + 'a>(
     let decoder = DecodeReaderBytesBuilder::new()
         .encoding(None) // None = sniff BOM / use heuristics; set Some(encoding) to force
         .bom_override(true)
-        .build(reader);
+        .build(CheckedReader(reader));
 
     let br = BufReader::new(Box::new(decoder) as DynReader<'a>);
     let char_iter = ChunkedChars::new(br, max_bytes, bytes_read);

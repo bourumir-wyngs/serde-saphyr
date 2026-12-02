@@ -92,11 +92,11 @@ mod tests {
 
     #[test]
     fn create_parser_from_str_borrows_root_text_for_snippets() {
-        let input = "root: 1";
+        let input = String::from("root: 1");
         let budget = crate::Budget::default();
         let parser_options = crate::Options::default().parser_options();
         let stack = create_parser_from_str(
-            input,
+            &input,
             std::rc::Rc::new(std::cell::Cell::new(0)),
             &budget,
             AliasLimits::default(),
@@ -108,7 +108,9 @@ mod tests {
             .resolved_sources
             .get(&1)
             .expect("root source recorded");
-        let text = root.text.as_ref().expect("root text recorded");
-        assert_eq!(text.as_ref(), input);
+        assert!(matches!(
+            root.text.as_ref(),
+            Some(Cow::Borrowed(text)) if std::ptr::eq(*text, input.as_str())
+        ));
     }
 }
