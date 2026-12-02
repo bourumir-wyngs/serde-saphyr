@@ -183,37 +183,53 @@ impl<'a> StrSnippetContext<'a> {
 }
 
 #[cfg(feature = "deserialize")]
-pub(crate) struct ReaderSnippetContext<R> {
-    shared_ring: ring_reader::SharedRingReader<R>,
-    with_snippet: bool,
-    crop_radius: usize,
+pub(crate) enum ReaderSnippetContext<R> {
+    Disabled,
+    Enabled {
+        shared_ring: ring_reader::SharedRingReader<R>,
+        crop_radius: usize,
+    },
 }
 
 #[cfg(feature = "deserialize")]
 impl<R: Read> ReaderSnippetContext<R> {
-    pub(crate) fn new(
+    pub(crate) fn from_reader<'a>(
         reader: R,
-        with_snippet: bool,
-        crop_radius: usize,
-    ) -> (Self, ring_reader::SharedRingReaderHandle<R>) {
+        options: Options,
+        scope: EnforcingPolicy,
+    ) -> (LiveEvents<'a>, Self)
+    where
+        R: 'a,
+    {
+        let crop_radius = options.crop_radius;
+        if !options.with_snippet || crop_radius == 0 {
+            return (
+                LiveEvents::from_reader(reader, options, scope),
+                Self::Disabled,
+            );
+        }
+
         let shared_ring = ring_reader::SharedRingReader::new(reader);
         let ring_handle = ring_reader::SharedRingReaderHandle::new(&shared_ring);
         (
-            Self {
+            LiveEvents::from_reader(ring_handle, options, scope),
+            Self::Enabled {
                 shared_ring,
-                with_snippet,
                 crop_radius,
             },
-            ring_handle,
         )
     }
 
     pub(crate) fn attach_snippet(&self, err: Error, src: &LiveEvents<'_>) -> Error {
-        if !self.with_snippet || self.crop_radius == 0 {
+        let Self::Enabled {
+            shared_ring,
+            crop_radius,
+        } = self
+        else {
             return err;
-        }
+        };
 
-        match self.shared_ring.get_recent() {
+        match shared_ring.get_recent() {
             Ok(snapshot) => {
                 let text = String::from_utf8_lossy(&snapshot.bytes);
                 let root = RootFragment {
@@ -226,8 +242,8 @@ impl<R: Read> ReaderSnippetContext<R> {
                     Some(&root),
                     text.as_ref(),
                     src,
-                    self.with_snippet,
-                    self.crop_radius,
+                    true,
+                    *crop_radius,
                 )
             }
             Err(_) => err,

@@ -315,9 +315,8 @@ where
     F: FnOnce(&T, &PathMap) -> Result<(), Error>,
 {
     let cfg = crate::de::Cfg::from_options(&options);
-    let (snippet_ctx, ring_handle) =
-        ReaderSnippetContext::new(reader, options.with_snippet, options.crop_radius);
-    let mut src = LiveEvents::from_reader(ring_handle, options, EnforcingPolicy::AllContent);
+    let (mut src, snippet_ctx) =
+        ReaderSnippetContext::from_reader(reader, options, EnforcingPolicy::AllContent);
 
     let mut recorder = crate::path_map::PathRecorder::new();
     let wrap_err = |e, src: &LiveEvents<'_>| snippet_ctx.attach_snippet(e, src);
@@ -476,9 +475,8 @@ where
     }
 
     let cfg = crate::de::Cfg::from_options(&options);
-    let (snippet_ctx, ring_handle) =
-        ReaderSnippetContext::new(reader, options.with_snippet, options.crop_radius);
-    let src = LiveEvents::from_reader(ring_handle, options, EnforcingPolicy::PerDocument);
+    let (src, snippet_ctx) =
+        ReaderSnippetContext::from_reader(reader, options, EnforcingPolicy::PerDocument);
 
     ReadValidatedIter::<R, T, F> {
         snippet_ctx,
