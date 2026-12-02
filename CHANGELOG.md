@@ -2,39 +2,68 @@
 
 ## 3.0.0-rc.2 Unreleased
 
+### Breaking YAML changes
+
+- Quoted and block scalars without an explicit type tag, and scalars tagged with
+  standalone `!`, are strings. Integer, float, and boolean fields now reject
+  them. For a numeric field, change `depth: "16"` to `depth: 16` or
+  `depth: !!int "16"` (#284).
+- Unit structs now require YAML null. A mapping, even `{}`, produces
+  `UnexpectedValueForUnit` (#294).
+- An explicit `!!null` requires an empty scalar, `~`, `null`, `Null`, or `NULL`.
+  Quoted spellings such as `!!null "Null"` work, and property interpolation is
+  applied before checking the spelling. For `!!null foo`, unit and untyped
+  targets report an error, `Option<T>` passes the scalar to `T`, and
+  multi-document readers retain the document (#295, #297).
+
+### Added
+
+- Enable `Options::local_tags_as_maps` to preserve local tags in
+  `deserialize_any`. For example, a generic value reads `!Add 5` as
+  `{"Add": 5}`. Tag names follow the usual map-key rules, and comments stay with
+  their tagged payload or sibling. The option defaults to `false` (#289).
+- Enable `Options::block_scalar_indent_at_least_one` to require at least one
+  column of indentation for auto-detected block scalar content, matching
+  libyaml. A column-zero line after a top-level `|` or `>` then ends the scalar.
+  The option defaults to `false` and applies to included YAML as well. It uses
+  the indentation support in `granit-parser` `3.0.0-rc2`.
+
+### Fixed
+
+- Untyped deserialization now preserves integers beyond the 64-bit range
+  exactly through `i128` and `u128`, including accepted radix-prefixed,
+  underscored, and legacy-octal spellings. Visitors without 128-bit support
+  report an error for these values. Beyond the 128-bit range, plain decimals
+  retain their float fallback and the other integer spellings remain strings (#286).
+- Each newtype struct now counts toward `max_depth`, so self-nesting types
+  report a depth-budget error before exhausting the stack. Depth breaches
+  during newtype, alias, or merge deserialization appear in the budget report
+  and stop the reader at the offending document (#282).
+- Missing-field errors point to the first key in a block mapping or the opening
+  `{` in a flow mapping. This also works for buffered enums at the document
+  root and when a Serde visitor starts another YAML parse (#296, #299).
+- Cropped error snippets report the column in the original source, including
+  when multibyte characters precede the error (#285).
+- Unknown-field and unknown-variant errors use Serde’s wording for the expected
+  names, including when the list is empty (#291, #293).
+
+### Performance improvements
+
 - Reuse the scalar interpolation result when deserializing untyped or ignored
   values, characters, and scalar unit enum variants. Documents that previously
   exceeded `max_total_property_interpolation_work` because these paths charged
   twice for the same interpolation can now pass at the same limit.
 
-- Expose `Options::block_scalar_indent_at_least_one` (default `false`) to require
-  at least one column of indentation for auto-detected block scalars, matching
-  libyaml. A column-0 line after a top-level `|` or `>` then ends the scalar and
-  is scanned as the next token. Applies to included YAML as well.
+## 3.0.0-rc.1
 
 ### Breaking YAML changes
 
-This prerelease changes scalar and tag interpretation, optional tagged values,
-mapping-key identity, document filtering, and tagged unit output. These are behavioral
+This prerelease changes tag interpretation, optional tagged values, mapping-key
+identity, document filtering, and tagged unit output. These are behavioral
 incompatibilities even when existing Rust code compiles. The corrected semantics
 are the defaults; no legacy alias mode is provided. See
 [YAML changes in 3.0.0](README.md#yaml-changes-in-300) for all migration details.
 
-- Reject quoted and block scalars without an explicit type tag, and scalars tagged
-  with standalone `!`, for integer, float, and boolean targets (#284). These scalars
-  are strings even when a Rust field requests another type. Remove the quotes or
-  use a matching standard tag such as `!!int "16"`, `!!float "1.5"`, or
-  `!!bool "true"`. This behavior is always enabled; no compatibility option is provided.
-- Read a unit struct only from null, as serde_yaml does (#292). A mapping, including
-  `{}`, now reports `UnexpectedValueForUnit` like any other non-null value; null, `~`,
-  an empty value, and `!!null` still read. No compatibility option is provided.
-- Require a YAML 1.2 core null spelling (empty, `~`, `null`, `Null`, or `NULL`) for a
-  `!!null`-tagged scalar, including quoted spellings such as `!!null "Null"` (#292).
-  As in serde_yaml, a unit target rejects `!!null foo`. Unit and untyped targets report
-  `UnexpectedValueForUnit`, `Option<T>` passes the scalar to `T`, and multi-document APIs
-  retain the document for deserialization. When property interpolation applies, the
-  expanded text determines whether an explicitly tagged scalar is null.
-  No compatibility option is provided.
 - Emit matching local tags on unit enum variants without a redundant `null`
   payload, including through optional and tagged wrappers. Existing explicit
   null payloads remain readable; actual variant fields retain their payload
@@ -100,40 +129,19 @@ are the defaults; no legacy alias mode is provided. See
 
 ### Fixed
 
-- Report a missing field at the start of the mapping it is missing from, as serde_yaml
-  does: the first key of a block mapping, or the `{` of a flow mapping (#292). Before,
-  the error was placed at the last key read.
-- Render the expected names in unknown field and unknown variant errors as serde
-  does: `` expected `a` ``, `` expected `a` or `b` ``, `` expected one of `a`, `b`, `c` ``,
-  and "there are no fields" / "there are no variants" when the list is empty.
-  Before, the names were unquoted and an empty list rendered as "expected one of ".
 - Retain the scalar text in `QuotingRequired` diagnostics for overflowing floats,
   legacy integer separators, and robotics expressions under the active options.
-- Infer accepted integers exactly through `i128`/`u128` during implicit inference,
-  retaining the 64-bit visitors for smaller values (#286). This includes radix,
-  underscore-separated, and enabled legacy-octal spellings. Visitors without
-  128-bit support reject larger values instead of receiving rounded floats or
-  strings. Beyond the `i128`/`u128` range, radix-prefixed, underscored, and
-  legacy-octal integers remain strings; plain decimals retain their float fallback.
+- Preserve radix-prefixed, underscored, and legacy-octal integers outside the
+  `i64`/`u64` visitor range as strings during implicit inference, including untagged
+  enums and flattened fields. Plain decimal integers retain their float fallback.
 - Reject finite robotics results that overflow when converted to `f32`, while
   preserving explicitly non-finite values and expression results.
 - Keep scalar parsing temporaries out of recursive collection dispatch so deeply
   nested mappings report the configured depth-budget error without overflowing
   the Windows test-thread stack.
-- Charge each newtype struct one level of `max_depth`. A newtype reads no YAML
-  event, so a self-nesting type such as `struct Chain(Option<Box<Chain>>)` re-entered
-  the same node until the stack overflowed; it now reports the depth-budget error.
-  Documents that nest newtypes more deeply than `max_depth` now fail the same way.
-- Record depth-budget breaches found during deserialization (newtype structs,
-  alias expansion, merged nodes) in the budget report. Like parser-level budget
-  breaches, they now end the `read` iterators instead of recovering at the next
-  document.
 
 ### Added
 
-- Added `Options::local_tags_as_maps` to read a node with a local tag as a
-  single-entry map in `deserialize_any`. The resolved tag name without the
-  leading `!` is the key, and the tagged node is the value (#287).
 - Added `Options::lowercase_radix_prefixes_only` (default: `false`) to require
   lowercase integer radix prefixes (`0x`, `0o`, `0b`) in the shared integer parser
   ([#266](https://github.com/bourumir-wyngs/serde-saphyr/issues/266),
