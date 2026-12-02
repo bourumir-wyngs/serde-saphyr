@@ -96,10 +96,16 @@ impl<'de> Deserialize<'de> for Scalar {
 #[case::tagged_u64_max("!!int 18446744073709551615", Scalar::U64(u64::MAX))]
 #[case::tagged_above_u64("!!int 18446744073709551616", Scalar::U128(1u128 << 64))]
 #[case::tagged_quoted("!!int '18446744073709551617'", Scalar::U128((1u128 << 64) + 1))]
-#[case::tagged_u128_max("!!int 340282366920938463463374607431768211455", Scalar::U128(u128::MAX))]
+#[case::tagged_u128_max(
+    "!!int 340282366920938463463374607431768211455",
+    Scalar::U128(u128::MAX)
+)]
 #[case::tagged_i64_min("!!int -9223372036854775808", Scalar::I64(i64::MIN))]
 #[case::tagged_below_i64("!!int -0x8000000000000001", Scalar::I128(i128::from(i64::MIN) - 1))]
-#[case::tagged_i128_min("!!int -170141183460469231731687303715884105728", Scalar::I128(i128::MIN))]
+#[case::tagged_i128_min(
+    "!!int -170141183460469231731687303715884105728",
+    Scalar::I128(i128::MIN)
+)]
 #[case::fraction("1.5", Scalar::F64(1.5))]
 #[case::exponent("1e20", Scalar::F64(1e20))]
 #[case::quoted("'18446744073709551617'", Scalar::String("18446744073709551617".into()))]

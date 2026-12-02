@@ -1002,7 +1002,8 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             SfTag::Bool => return visitor.visit_bool(self.parse_typed_bool(effective, location)?),
             SfTag::Int => {
                 let syntax = self.cfg.numeric_syntax();
-                return ParsedInteger::parse(yaml_trim(effective), location, syntax)?.visit(visitor);
+                return ParsedInteger::parse(yaml_trim(effective), location, syntax)?
+                    .visit(visitor);
             }
             SfTag::Float | SfTag::Time | SfTag::Degrees | SfTag::Radians => {
                 self.validate_scalar_tag(tag, SfTag::Float, "floating point", location)?;
