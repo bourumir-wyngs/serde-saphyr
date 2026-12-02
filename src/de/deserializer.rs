@@ -920,12 +920,10 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             Some(Ev::Scalar {
                 value, tag, style, ..
             }) => {
-                if scalar_is_null(tag, value, style) {
-                    return Ok(true);
-                }
+                let is_null = scalar_is_null(tag, value, style);
 
                 #[cfg(feature = "properties")]
-                {
+                if !is_null {
                     let (tag, style) = (*tag, *style);
                     let syntax = self.ev.property_interpolation().syntax();
                     if (tag == SfTag::Null || syntax == PropertySyntax::DockerComposeWithNulls)
@@ -938,7 +936,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
                     }
                 }
 
-                Ok(false)
+                Ok(is_null)
             }
             _ => Ok(false),
         }
