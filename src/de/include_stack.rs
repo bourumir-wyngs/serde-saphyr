@@ -8,24 +8,21 @@ use granit_parser::{
     Event, Options as ParserOptions, Parser, ParserStack as GranitParserStack, ReplayParser,
     ScanError, SourceId, Span, StrInput,
 };
+#[cfg(test)]
+use std::rc::Rc;
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     io::Cursor,
     ops::RangeInclusive,
-    rc::Rc,
 };
 
 type InnerStack<'input> = GranitParserStack<'input, core::iter::Empty<char>, ReaderInput<'input>>;
-#[derive(Clone, Debug)]
-pub(crate) struct SnippetFrame {
-    pub(crate) name: String,
-    pub(crate) text: Rc<str>,
-}
-#[derive(Clone, Debug)]
-pub(crate) struct RecordedSource {
+#[derive(Debug)]
+pub(crate) struct RecordedSource<'input> {
     pub(crate) parent_source_id: Option<u32>,
     pub(crate) name: String,
-    pub(crate) text: Option<Rc<str>>,
+    pub(crate) text: Option<Cow<'input, str>>,
     pub(crate) include_location: crate::Location,
 }
 /// A parser stack that supports serde-saphyr includes.
@@ -43,7 +40,7 @@ pub struct ParserStack<'input> {
     active_ids: Vec<(usize, String)>,
     next_source_id: u32,
     current_source_id: u32,
-    pub(crate) resolved_sources: HashMap<u32, RecordedSource>,
+    pub(crate) resolved_sources: HashMap<u32, RecordedSource<'input>>,
 }
 impl<'input> ParserStack<'input> {
     #[cfg(test)]
@@ -110,7 +107,7 @@ impl<'input> ParserStack<'input> {
     fn register_source(
         &mut self,
         name: &str,
-        snippet: Option<&SnippetFrame>,
+        text: Option<Cow<'input, str>>,
         include_location: crate::Location,
     ) -> SourceId {
         let source_id = self.next_source_id;
@@ -122,8 +119,8 @@ impl<'input> ParserStack<'input> {
         self.current_source_id = source_id;
         let recorded = RecordedSource {
             parent_source_id,
-            name: snippet.map_or_else(|| name.to_owned(), |snippet| snippet.name.clone()),
-            text: snippet.map(|snippet| Rc::clone(&snippet.text)),
+            name: name.to_owned(),
+            text,
             include_location,
         };
         self.resolved_sources.insert(source_id, recorded);
@@ -133,10 +130,10 @@ impl<'input> ParserStack<'input> {
         &mut self,
         parser: Parser<'input, StrInput<'input>>,
         name: String,
-        snippet: Option<&SnippetFrame>,
+        text: Option<Cow<'input, str>>,
         include_location: crate::Location,
     ) {
-        let source_id = self.register_source(&name, snippet, include_location);
+        let source_id = self.register_source(&name, text, include_location);
         self.inner
             .push_str_parser_with_source_id(parser, name, source_id);
     }
@@ -144,10 +141,10 @@ impl<'input> ParserStack<'input> {
         &mut self,
         parser: Parser<'input, ReaderInput<'input>>,
         name: String,
-        snippet: Option<&SnippetFrame>,
+        text: Option<Cow<'input, str>>,
         include_location: crate::Location,
     ) {
-        let source_id = self.register_source(&name, snippet, include_location);
+        let source_id = self.register_source(&name, text, include_location);
         self.inner
             .push_custom_parser_with_source_id(parser, name, source_id);
     }
@@ -155,17 +152,17 @@ impl<'input> ParserStack<'input> {
         &mut self,
         parser: ReplayParser<'input>,
         name: String,
-        snippet: Option<&SnippetFrame>,
+        text: Option<Cow<'input, str>>,
         include_location: crate::Location,
     ) {
-        let source_id = self.register_source(&name, snippet, include_location);
+        let source_id = self.register_source(&name, text, include_location);
         self.inner
             .push_replay_parser_with_source_id(parser, name, source_id);
     }
     pub fn current_source_id(&self) -> u32 {
         self.current_source_id
     }
-    pub(crate) fn recorded_source_chain(&self, source_id: u32) -> Vec<&RecordedSource> {
+    pub(crate) fn recorded_source_chain(&self, source_id: u32) -> Vec<&RecordedSource<'input>> {
         let mut chain = Vec::new();
         let mut current = self.resolved_sources.get(&source_id);
         while let Some(source) = current {
@@ -273,18 +270,14 @@ impl<'input> ParserStack<'input> {
                 if s.trim().is_empty() {
                     s = "~".to_string();
                 }
-                let snippet = SnippetFrame {
-                    name: name.clone(),
-                    text: Rc::from(s),
-                };
-                let cursor = Cursor::new(snippet.text.as_ref().as_bytes().to_vec());
+                let cursor = Cursor::new(s.as_bytes().to_vec());
                 let input = buffered_input_from_reader_with_limit_shared(
                     cursor,
                     self.budget.max_reader_input_bytes,
                     self.reader_bytes_read.clone(),
                 );
                 let parser = Parser::with_options(input, self.parser_options.clone());
-                self.push_stream_parser_with_snippet(parser, name, Some(&snippet), location);
+                self.push_stream_parser_with_snippet(parser, name, Some(Cow::Owned(s)), location);
             }
             InputSource::Reader(r) => {
                 let input = buffered_input_from_reader_with_limit_shared(
@@ -315,10 +308,6 @@ impl<'input> ParserStack<'input> {
                 if text.trim().is_empty() {
                     text = "~".to_string();
                 }
-                let snippet = SnippetFrame {
-                    name: name.clone(),
-                    text: Rc::from(text.as_str()),
-                };
                 let events = collect_anchor_events_with_parser_options_and_state(
                     &text,
                     &anchor,
@@ -350,7 +339,7 @@ impl<'input> ParserStack<'input> {
                 self.push_replay_parser_with_snippet(
                     ReplayParser::new(events.events, events.anchor_offset),
                     name,
-                    Some(&snippet),
+                    Some(Cow::Owned(text)),
                     location,
                 );
             }

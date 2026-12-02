@@ -3,7 +3,7 @@ use crate::de::AliasLimits;
 use granit_parser::{Options as ParserOptions, Parser};
 
 #[cfg(feature = "include")]
-use std::rc::Rc;
+use std::borrow::Cow;
 
 use granit_parser::StrInput;
 
@@ -68,14 +68,10 @@ pub(crate) fn create_parser_from_str<'a>(
     if let Some(r) = resolver {
         stack.set_resolver(r);
     }
-    let snippet = crate::include_stack::SnippetFrame {
-        name: "<input>".to_string(),
-        text: Rc::from(input),
-    };
     stack.push_str_parser_with_snippet(
         Parser::with_options(StrInput::new(input), parser_options),
         "<input>".to_string(),
-        Some(&snippet),
+        Some(Cow::Borrowed(input)),
         crate::Location::UNKNOWN,
     );
     stack

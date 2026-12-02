@@ -286,7 +286,10 @@ impl<'input> GranitParser<'input> {
     }
 
     #[cfg(feature = "include")]
-    fn recorded_source_chain(&self, source_id: u32) -> Vec<&crate::include_stack::RecordedSource> {
+    fn recorded_source_chain(
+        &self,
+        source_id: u32,
+    ) -> Vec<&crate::include_stack::RecordedSource<'input>> {
         match self {
             GranitParser::StringParser(parser) => parser.recorded_source_chain(source_id),
             GranitParser::StreamParser(parser) => parser.recorded_source_chain(source_id),
@@ -1829,7 +1832,7 @@ impl LiveEvents<'_> {
     pub(crate) fn recorded_source_chain(
         &self,
         source_id: u32,
-    ) -> Vec<&crate::include_stack::RecordedSource> {
+    ) -> Vec<&crate::include_stack::RecordedSource<'_>> {
         self.parser.recorded_source_chain(source_id)
     }
 

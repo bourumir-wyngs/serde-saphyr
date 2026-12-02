@@ -260,7 +260,7 @@ fn with_recorded_source_snippets(
     err: Error,
     root: Option<&RootFragment<'_>>,
     input: &str,
-    chain: &[&crate::include_stack::RecordedSource],
+    chain: &[&crate::include_stack::RecordedSource<'_>],
     crop_radius: usize,
 ) -> Error {
     let Some(current) = chain.first() else {
@@ -279,7 +279,7 @@ fn with_include_site_snippets(
     mut err: Error,
     root: Option<&RootFragment<'_>>,
     input: &str,
-    chain: &[&crate::include_stack::RecordedSource],
+    chain: &[&crate::include_stack::RecordedSource<'_>],
     crop_radius: usize,
 ) -> Error {
     for window in chain.windows(2) {
