@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::fmt;
+use std::ops::Range;
 
 use annotate_snippets::{
     AnnotationKind, Group, Level, Renderer, Snippet as AnnotateSnippet, renderer::DecorStyle,
@@ -553,7 +554,7 @@ mod tests {
             msg: "at eof",
         }
         .to_string();
-        assert!(labeled.contains("^ at eof"));
+        assert!(labeled.contains("2 |\n  | ^ at eof"), "{labeled}");
     }
 
     #[test]
@@ -769,36 +770,43 @@ impl<'a> Snippet<'a> {
         let title = &[Group::with_title(
             level.clone().primary_title(format!("{loc_prefix}: {msg}")),
         )];
-        let report = &[Group::with_level(level).element(
-            AnnotateSnippet::source(&window_text)
-                .line_start(start_line)
-                .fold(false)
-                .annotation(
-                    AnnotationKind::Primary
-                        .span(local_start..local_end)
-                        .label(label.as_ref()),
-                ),
-        )];
-
-        // Prefer rustc-like caret markers and avoid ANSI colors in `Display` output.
-        // This keeps error strings stable (e.g. for tests) and avoids emitting escape
-        // sequences when the output is not a TTY.
-        let renderer = Renderer::plain().decor_style(DecorStyle::Ascii);
         // A snippet path makes annotate-snippets derive the origin column from the
         // cropped span. Write the original location separately, leaving the rebased
         // span solely responsible for caret placement in the pathless snippet.
-        writeln!(f, "{}", renderer.render(title))?;
+        writeln!(f, "{}", SNIPPET_RENDERER.render(title))?;
         writeln!(
             f,
             "{:>gutter_width$}--> {source_path}:{}:{}",
             "", displayed_location.line, displayed_location.column,
         )?;
-        write!(f, "{}", renderer.render(report))
+        f.write_str(&render_snippet_body(
+            level,
+            &window_text,
+            start_line,
+            local_start..local_end,
+            label.as_ref(),
+        ))
     }
 }
 
-/// Like [`fmt_snippet_window_or_fallback`], but renders against a text fragment whose line
-/// numbering may be offset.
+// Keep Display output free of ANSI escapes and use rustc-like caret markers.
+const SNIPPET_RENDERER: Renderer = Renderer::plain().decor_style(DecorStyle::Ascii);
+
+fn render_snippet_body(
+    level: Level,
+    text: &str,
+    start_line: usize,
+    span: Range<usize>,
+    label: &str,
+) -> String {
+    let snippet = AnnotateSnippet::source(text)
+        .line_start(start_line)
+        .fold(false)
+        .annotation(AnnotationKind::Primary.span(span).label(label));
+    SNIPPET_RENDERER.render(&[Group::with_level(level).element(snippet)])
+}
+
+/// Render the anchor definition in a separate window without a title or path.
 pub(crate) fn fmt_snippet_window_offset_or_fallback(
     f: &mut fmt::Formatter<'_>,
     location: &Location,
@@ -808,15 +816,50 @@ pub(crate) fn fmt_snippet_window_offset_or_fallback(
     crop_radius: usize,
     line_offset: u64,
 ) -> fmt::Result {
-    fmt_snippet_window_with_mapping_or_fallback(
-        f,
-        location,
-        text,
-        LineMapping::Offset { start_line },
-        msg,
+    let mapping = LineMapping::Offset { start_line };
+    let msg = sanitize_message_text(Cow::Borrowed(msg));
+
+    if location == &Location::UNKNOWN {
+        return Ok(());
+    }
+
+    let Ok(window) = resolve_render_window(text, location, mapping) else {
+        return Ok(());
+    };
+
+    let (mut window_text, local_start, local_end) = crop_window_text(
+        window.rows.window_text,
+        window.rows.window_start_row,
+        window.rows.relative_row,
+        window.error_col,
         crop_radius,
-        line_offset,
-    )
+        window.local_start,
+        window.local_end,
+    );
+
+    let line_offset = (display_location(*location, line_offset).line - location.line) as usize;
+    let gutter_width = window.rows.max_display_row(line_offset).to_string().len();
+    // The renderer treats the final newline as a terminator. Give the implicit
+    // empty EOF row its own terminator so it can carry an annotation or context.
+    if window.rows.window_end_row == window.rows.total_lines && window_text.ends_with('\n') {
+        window_text.push('\n');
+    }
+    let start_line = window
+        .rows
+        .window_start_absolute_row
+        .saturating_add(line_offset);
+    writeln!(
+        f,
+        "{}",
+        render_snippet_body(
+            Level::NOTE,
+            &window_text,
+            start_line,
+            local_start..local_end,
+            msg.as_ref(),
+        )
+    )?;
+    writeln!(f, "{}", snippet_window_frame_prefix(gutter_width))
 }
 
 pub(crate) fn snippet_window_frame_prefix_offset(
@@ -838,110 +881,6 @@ pub(crate) fn snippet_window_frame_prefix_offset(
 
 fn snippet_window_frame_prefix(gutter_width: usize) -> String {
     format!("{:>gutter_width$} |", "")
-}
-
-fn fmt_snippet_window_with_mapping_or_fallback(
-    f: &mut fmt::Formatter<'_>,
-    location: &Location,
-    text: &str,
-    mapping: LineMapping,
-    msg: &str,
-    crop_radius: usize,
-    line_offset: u64,
-) -> fmt::Result {
-    let msg = sanitize_message_text(Cow::Borrowed(msg));
-
-    if location == &Location::UNKNOWN {
-        return Ok(());
-    }
-
-    let Ok(window) = resolve_render_window(text, location, mapping) else {
-        return Ok(());
-    };
-
-    let (window_text, local_start, _local_end) = crop_window_text(
-        window.rows.window_text,
-        window.rows.window_start_row,
-        window.rows.relative_row,
-        window.error_col,
-        crop_radius,
-        window.local_start,
-        window.local_end,
-    );
-
-    let line_offset = (display_location(*location, line_offset).line - location.line) as usize;
-    let gutter_width = window.rows.max_display_row(line_offset).to_string().len();
-    let empty_gutter = snippet_window_frame_prefix(gutter_width);
-    writeln!(f, "{empty_gutter}")?;
-
-    let mut cur_row = window.rows.window_start_row;
-    for line in window_text.split_inclusive('\n') {
-        let mut line = line;
-        if let Some(stripped) = line.strip_suffix('\n') {
-            line = stripped;
-        }
-        if let Some(stripped) = line.strip_suffix('\r') {
-            line = stripped;
-        }
-
-        let display_row = window
-            .rows
-            .window_start_absolute_row
-            .saturating_add(cur_row)
-            .saturating_sub(window.rows.window_start_row)
-            .saturating_add(line_offset);
-        writeln!(f, "{display_row:>gutter_width$} | {line}")?;
-
-        if cur_row == window.rows.relative_row {
-            let line_byte_start = window_text[..local_start].rfind('\n').map_or(0, |i| i + 1);
-            let caret_chars = window_text[line_byte_start..local_start].chars().count();
-            if msg.is_empty() {
-                writeln!(f, "{empty_gutter} {space:>caret_chars$}^", space = "")?;
-            } else {
-                writeln!(
-                    f,
-                    "{empty_gutter} {space:>caret_chars$}^ {msg}",
-                    space = "",
-                    msg = msg
-                )?;
-            }
-        }
-
-        cur_row += 1;
-        if cur_row > window.rows.window_end_row {
-            break;
-        }
-    }
-
-    if window.rows.window_end_row == window.rows.total_lines
-        && window_text.ends_with('\n')
-        && cur_row <= window.rows.window_end_row
-    {
-        let display_row = window
-            .rows
-            .window_start_absolute_row
-            .saturating_add(cur_row)
-            .saturating_sub(window.rows.window_start_row)
-            .saturating_add(line_offset);
-        writeln!(f, "{display_row:>gutter_width$} |")?;
-
-        if cur_row == window.rows.relative_row {
-            let line_byte_start = window_text[..local_start].rfind('\n').map_or(0, |i| i + 1);
-            let caret_chars = window_text[line_byte_start..local_start].chars().count();
-            if msg.is_empty() {
-                writeln!(f, "{empty_gutter} {space:>caret_chars$}^", space = "")?;
-            } else {
-                writeln!(
-                    f,
-                    "{empty_gutter} {space:>caret_chars$}^ {msg}",
-                    space = "",
-                    msg = msg
-                )?;
-            }
-        }
-    }
-
-    writeln!(f, "{empty_gutter}")
 }
 
 /// Print a message optionally suffixed with a localized location suffix.

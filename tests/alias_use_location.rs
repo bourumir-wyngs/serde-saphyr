@@ -61,6 +61,19 @@ fn plain_aliases_distinguish_use_definition_and_failure_locations() {
     }
 }
 
+#[rstest::rstest]
+#[case("\u{754c}", "  |        ^ defined here")]
+#[case("e\u{0301}", "  |       ^ defined here")]
+fn definition_caret_aligns_with_anchored_scalar(#[case] key: &str, #[case] expected_marker: &str) {
+    let yaml = format!("{key}: &n eighty\nport: *n\n");
+    // The definition points at the first 'e' of the anchored scalar.
+    let expected = format!("1 | {key}: &n eighty\n{expected_marker}");
+    for reader in [false, true] {
+        let rendered = parse(&yaml, reader, true).to_string();
+        assert!(rendered.contains(&expected), "{rendered}");
+    }
+}
+
 struct Labels;
 
 impl Localizer for Labels {
