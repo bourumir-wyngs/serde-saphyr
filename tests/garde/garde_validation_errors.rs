@@ -847,7 +847,7 @@ fn validation_issues_in_sibling_files_show_their_own_include_sites() {
             let notes: Vec<_> = issue.related().unwrap().collect();
             assert_eq!(notes.len(), 1);
             assert_eq!(notes[0].to_string(), "included from here");
-            assert_miette_label(notes[0], "<input>", None, &format!("{field}.yaml"));
+            assert_miette_label(notes[0], "root.yaml", None, &format!("{field}.yaml"));
         }
     }
 }
@@ -959,7 +959,7 @@ fn garde_multidoc_validation_in_included_file_renders_included_snippet() {
         let issue = document.related().unwrap().next().unwrap();
         assert_miette_label(issue, "child.yaml", Some("the value is used here"), "\"\"");
         let site = issue.related().unwrap().next().unwrap();
-        assert_miette_label(site, "<input>", None, "child.yaml");
+        assert_miette_label(site, "root.yaml", None, "child.yaml");
     }
 }
 
