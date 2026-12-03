@@ -3,7 +3,8 @@ use std::fmt;
 use std::ops::Range;
 
 use annotate_snippets::{
-    AnnotationKind, Group, Level, Renderer, Snippet as AnnotateSnippet, renderer::DecorStyle,
+    Annotation, AnnotationKind, Group, Level, Renderer, Snippet as AnnotateSnippet,
+    renderer::DecorStyle,
 };
 
 use crate::Location;
@@ -61,6 +62,19 @@ struct SnippetRenderWindow<'a> {
     error_col: usize,
     local_start: usize,
     local_end: usize,
+}
+
+/// The definition's own stored row retains its original prefix even when other
+/// rows in the alias window were horizontally cropped at storage time.
+pub(crate) struct DefinitionLine<'a> {
+    pub(crate) location: Location,
+    pub(crate) text: &'a str,
+}
+
+struct CroppedWindow {
+    text: String,
+    primary: Range<usize>,
+    definition: Option<Range<usize>>,
 }
 
 fn resolve_window_rows<'a>(
@@ -625,18 +639,16 @@ mod tests {
 
     #[test]
     fn crop_and_coordinate_helpers_cover_empty_crlf_and_eof_edges() {
-        assert_eq!(
-            crop_window_text("abc", 1, 1, 1, 0, 0, 1),
-            ("abc".into(), 0, 1)
-        );
-
-        let (normalized, start, end) = crop_window_text("abc\r\n", 1, 1, 4, 0, 3, 3);
-        assert_eq!(normalized, "abc\n");
-        assert_eq!((start, end), (3, 3));
-
-        let (trailing, start, end) = crop_window_text("abc\n", 1, 2, 1, 2, 4, 4);
-        assert_eq!(trailing, "abc\n");
-        assert_eq!((start, end), (4, 4));
+        for (text, location, radius, expected, span) in [
+            ("abc", Location::new(1, 1), 0, "abc", 0..1),
+            ("abc\r\n", Location::new(1, 4), 0, "abc\n", 3..3),
+            ("abc\n", Location::new(2, 1), 2, "abc\n", 4..4),
+        ] {
+            let window = resolve_render_window(text, &location, LineMapping::Identity).unwrap();
+            let cropped = crop_window_text(&window, radius, None);
+            assert_eq!(cropped.text, expected);
+            assert_eq!(cropped.primary, span);
+        }
 
         assert_eq!(crop_line_by_cols("", 2, 3).0, "");
         assert_eq!(col_to_byte_offset_in_line("abc", 0), None);
@@ -714,30 +726,33 @@ impl<'a> Snippet<'a> {
         msg: &str,
         location: &Location,
     ) -> fmt::Result {
-        self.fmt_or_fallback_with_label(f, level, l10n, Some(msg), msg, location)
+        self.fmt_annotated(f, level, l10n, Some(msg), (location, msg), None)
+            .map(|_| ())
     }
 
-    pub(crate) fn fmt_or_fallback_with_label(
+    /// Returns whether the definition was visible and rendered in the primary window.
+    pub(crate) fn fmt_annotated(
         self,
         f: &mut fmt::Formatter<'_>,
         level: Level,
         l10n: &dyn Localizer,
         title_message: Option<&str>,
-        label: &str,
-        location: &Location,
-    ) -> fmt::Result {
+        primary: (&Location, &str),
+        definition: Option<DefinitionLine<'_>>,
+    ) -> Result<bool, fmt::Error> {
+        let (location, label) = primary;
         let title_message = title_message.map(|msg| sanitize_message_text(Cow::Borrowed(msg)));
         let label = sanitize_message_text(Cow::Borrowed(label));
         let source_path = sanitize_message_text(Cow::Borrowed(self.source.path));
 
         let fallback = title_message.as_deref().unwrap_or(&label);
         if location == &Location::UNKNOWN {
-            return f.write_str(fallback);
+            return f.write_str(fallback).map(|_| false);
         }
 
         let displayed_location = display_location(*location, self.line_offset);
         let Ok(window) = resolve_render_window(self.source.text, location, self.mapping) else {
-            return fmt_with_location(f, l10n, fallback, &displayed_location);
+            return fmt_with_location(f, l10n, fallback, &displayed_location).map(|_| false);
         };
 
         // Horizontal cropping (by character columns) for very long lines.
@@ -745,16 +760,13 @@ impl<'a> Snippet<'a> {
         // so context lines remain aligned where possible.
         // Very short context lines that would otherwise crop to empty are left intact to
         // preserve useful context.
-        let (window_text, local_start, local_end) = crop_window_text(
-            window.rows.window_text,
-            window.rows.window_start_row,
-            window.rows.relative_row,
-            window.error_col,
-            self.crop_radius,
-            window.local_start,
-            window.local_end,
-        );
-
+        let cropped = crop_window_text(&window, self.crop_radius, definition);
+        let combined = cropped.definition.is_some();
+        let context = cropped.definition.map(|span| {
+            AnnotationKind::Context
+                .span(span)
+                .label(sanitize_message_text(l10n.defined_window()))
+        });
         let line_offset = (displayed_location.line - location.line) as usize;
 
         let start_line = window
@@ -763,7 +775,7 @@ impl<'a> Snippet<'a> {
             .saturating_add(line_offset);
         // Match the renderer's gutter width; a trailing newline does not add a source line.
         let gutter_width = start_line
-            .saturating_add(window_text.lines().count().saturating_sub(1))
+            .saturating_add(cropped.text.lines().count().saturating_sub(1))
             .to_string()
             .len();
         if let Some(msg) = title_message {
@@ -783,11 +795,13 @@ impl<'a> Snippet<'a> {
         )?;
         f.write_str(&render_snippet_body(
             level,
-            &window_text,
+            &cropped.text,
             start_line,
-            local_start..local_end,
+            cropped.primary,
             label.as_ref(),
-        ))
+            context,
+        ))?;
+        Ok(combined)
     }
 }
 
@@ -800,11 +814,13 @@ fn render_snippet_body(
     start_line: usize,
     span: Range<usize>,
     label: &str,
+    context: Option<Annotation<'_>>,
 ) -> String {
     let snippet = AnnotateSnippet::source(text)
         .line_start(start_line)
         .fold(false)
-        .annotation(AnnotationKind::Primary.span(span).label(label));
+        .annotation(AnnotationKind::Primary.span(span).label(label))
+        .annotations(context);
     SNIPPET_RENDERER.render(&[Group::with_level(level).element(snippet)])
 }
 
@@ -829,22 +845,14 @@ pub(crate) fn fmt_snippet_window_offset_or_fallback(
         return Ok(());
     };
 
-    let (mut window_text, local_start, local_end) = crop_window_text(
-        window.rows.window_text,
-        window.rows.window_start_row,
-        window.rows.relative_row,
-        window.error_col,
-        crop_radius,
-        window.local_start,
-        window.local_end,
-    );
+    let mut cropped = crop_window_text(&window, crop_radius, None);
 
     let line_offset = (display_location(*location, line_offset).line - location.line) as usize;
     let gutter_width = window.rows.max_display_row(line_offset).to_string().len();
     // The renderer treats the final newline as a terminator. Give the implicit
     // empty EOF row its own terminator so it can carry an annotation or context.
-    if window.rows.window_end_row == window.rows.total_lines && window_text.ends_with('\n') {
-        window_text.push('\n');
+    if window.rows.window_end_row == window.rows.total_lines && cropped.text.ends_with('\n') {
+        cropped.text.push('\n');
     }
     let start_line = window
         .rows
@@ -855,10 +863,11 @@ pub(crate) fn fmt_snippet_window_offset_or_fallback(
         "{}",
         render_snippet_body(
             Level::NOTE,
-            &window_text,
+            &cropped.text,
             start_line,
-            local_start..local_end,
+            cropped.primary,
             msg.as_ref(),
+            None,
         )
     )?;
     writeln!(f, "{}", snippet_window_frame_prefix(gutter_width))
@@ -1016,29 +1025,45 @@ fn visit_window_lines(
 ///   reported error column so that context remains vertically aligned where possible.
 ///   Very short context lines that would otherwise crop to empty are left intact to preserve
 ///   useful context.
-/// - Rebases the primary annotation span (`local_start..local_end`) to the new, cropped text.
+/// - Rebases the primary span and any visible definition to byte offsets in the cropped text.
 /// - Strips a trailing `\r` from each line (CRLF normalization) to avoid column skew and
 ///   terminal rendering issues.
 fn crop_window_text(
-    window_text: &str,
-    window_start_row: usize,
-    error_row: usize,
-    error_col: usize,
+    window: &SnippetRenderWindow<'_>,
     crop_radius: usize,
-    local_start: usize,
-    local_end: usize,
-) -> (String, usize, usize) {
-    // Fast path: no horizontal cropping, no CRs, and no other unsafe control chars.
-    if crop_radius == 0
+    definition: Option<DefinitionLine<'_>>,
+) -> CroppedWindow {
+    let rows = &window.rows;
+    let window_text = rows.window_text;
+    let error_row = rows.relative_row;
+    let local_start = window.local_start;
+    let local_end = window.local_end;
+    if definition.is_none()
+        && crop_radius == 0
         && !window_text.as_bytes().contains(&b'\r')
         && is_terminal_snippet_clean(window_text)
     {
-        return (window_text.to_owned(), local_start, local_end);
+        return CroppedWindow {
+            text: window_text.to_owned(),
+            primary: local_start..local_end,
+            definition: None,
+        };
     }
 
     let do_crop = crop_radius != 0;
-    let left_col = error_col.saturating_sub(crop_radius).max(1);
-    let right_col = error_col.saturating_add(crop_radius);
+    let left_col = window.error_col.saturating_sub(crop_radius).max(1);
+    let right_col = window.error_col.saturating_add(crop_radius);
+    let definition = definition.and_then(|def| {
+        let row = (def.location.line as usize).checked_sub(rows.window_start_absolute_row)?;
+        let column = def.location.column as usize;
+        if row > rows.window_end_row - rows.window_start_row
+            || (do_crop && !(left_col..=right_col).contains(&column))
+        {
+            return None;
+        }
+        Some((rows.window_start_row + row, def.text, column))
+    });
+    let mut definition_span = None;
 
     let mut out = String::with_capacity(window_text.len().min(4096));
     let mut new_local_start = local_start;
@@ -1046,8 +1071,16 @@ fn crop_window_text(
     let mut rebased = false;
 
     // Iterate over lines while preserving '\n' endings (and normalizing away '\r').
-    let row = visit_window_lines(window_text, window_start_row, |window_line| {
-        let line = window_line.line;
+    let row = visit_window_lines(window_text, rows.window_start_row, |window_line| {
+        let definition = definition
+            .as_ref()
+            .filter(|(row, _, _)| *row == window_line.row);
+        // Each region preserves the original prefix of its own annotated row.
+        // Use that row when context was independently cropped at storage time.
+        let line = match definition {
+            Some((_, text, _)) if window_line.row != error_row => text,
+            _ => window_line.line,
+        };
         let line_start_old = window_line.line_start_old;
         let line_start_new = out.len();
 
@@ -1063,6 +1096,14 @@ fn crop_window_text(
             )
         };
 
+        if let Some((_, _, column)) = definition {
+            definition_span = col_to_byte_offset_in_line(line, *column).and_then(|byte| {
+                let width = line[byte..].chars().next()?.len_utf8();
+                let start =
+                    line_start_new + crop.prefix_bytes + byte.checked_sub(crop.start_byte)?;
+                Some(start..start + width)
+            });
+        }
         out.push_str(&rendered_line);
         if window_line.had_nl {
             out.push('\n');
@@ -1120,7 +1161,11 @@ fn crop_window_text(
     // Before returning:
     let out = sanitize_terminal_snippet_preserve_len(out);
 
-    (out, new_local_start, new_local_end)
+    CroppedWindow {
+        text: out,
+        primary: new_local_start..new_local_end,
+        definition: definition_span,
+    }
 }
 
 /// Cropping metadata for a single rendered line.

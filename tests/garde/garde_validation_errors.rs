@@ -874,12 +874,8 @@ fn multidoc_validation_anchor_origin_renders_defined_here() {
         "expected alias use-site label, got: {rendered}"
     );
     assert!(
-        rendered.contains("This value comes indirectly from the anchor at line 4 column 7:"),
-        "expected anchor origin note, got: {rendered}"
-    );
-    assert!(
-        rendered.contains("line 4 column 7"),
-        "expected anchor definition location from second document, got: {rendered}"
+        rendered.contains("4 | a: &A \"x\"\n  |       - defined here"),
+        "{rendered}"
     );
 }
 

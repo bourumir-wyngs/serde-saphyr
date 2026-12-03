@@ -448,14 +448,15 @@ impl CroppedRegion {
         let l10n = options.formatter.localizer();
         write!(f, "\n\n")?;
         self.snippet(crop_radius, options)
-            .fmt_or_fallback_with_label(
+            .fmt_annotated(
                 f,
                 Level::NOTE,
                 l10n,
                 None,
-                &l10n.included_from_here(),
-                &self.location,
+                (&self.location, &l10n.included_from_here()),
+                None,
             )
+            .map(|_| ())
     }
 
     fn covers_exact_source(&self, location: &Location) -> bool {
@@ -2264,6 +2265,72 @@ fn writeln_anchor_intro(
     }
 }
 
+fn fmt_alias_windows(
+    f: &mut fmt::Formatter<'_>,
+    options: RenderOptions<'_>,
+    crop_radius: usize,
+    msg: &str,
+    locations: Locations,
+    used: Option<&CroppedRegion>,
+    defined: Option<&CroppedRegion>,
+) -> fmt::Result {
+    let l10n = options.formatter.localizer();
+    let use_loc = locations.reference_location;
+    let def_loc = locations.defined_location;
+    if let Some(used) = used {
+        let definition = defined.and_then(|region| {
+            if use_loc.source_id() != def_loc.source_id()
+                || used.source_name != region.source_name
+                || used.location != use_loc
+                || region.location != def_loc
+            {
+                return None;
+            }
+            let row = (def_loc.line as usize).checked_sub(region.start_line)?;
+            Some(crate::de_snippet::DefinitionLine {
+                location: def_loc,
+                text: region.text.lines().nth(row)?,
+            })
+        });
+        let combined = used.snippet(crop_radius, options).fmt_annotated(
+            f,
+            Level::ERROR,
+            l10n,
+            Some(msg),
+            (&use_loc, &l10n.value_used_here()),
+            definition,
+        )?;
+        if combined {
+            return Ok(());
+        }
+    } else {
+        fmt_with_location(
+            f,
+            l10n,
+            msg,
+            &display_location(use_loc, options.line_offset),
+        )?;
+    }
+    writeln!(f)?;
+    if let Some(region) = defined {
+        writeln_anchor_intro(f, l10n, def_loc, region, options.line_offset)?;
+        fmt_snippet_window_offset_or_fallback(
+            f,
+            &def_loc,
+            &region.text,
+            region.start_line,
+            &l10n.defined_window(),
+            crop_radius,
+            options.line_offset,
+        )
+    } else {
+        let location = display_location(def_loc, options.line_offset);
+        let intro = sanitize_message_text(Cow::Owned(l10n.value_comes_from_the_anchor(location)));
+        writeln!(f, "{intro}")?;
+        fmt_with_location(f, l10n, &l10n.defined_window(), &location)
+    }
+}
+
 struct RenderDisplay<'a> {
     err: &'a Error,
     options: RenderOptions<'a>,
@@ -2399,7 +2466,7 @@ fn fmt_error_rendered(
                 return Ok(());
             };
 
-            // Dual-location rendering: show both the reference and the definition window.
+            // Distinct alias locations can share a window when both markers are visible.
             let dual_locations = error.locations().filter(|locs| {
                 locs.reference_location != Location::UNKNOWN
                     && locs.defined_location != Location::UNKNOWN
@@ -2410,32 +2477,14 @@ fn fmt_error_rendered(
             let failing_location = distinct_alias_error_location(error);
 
             if let Some(locs) = dual_locations {
-                let ref_loc = locs.reference_location;
-                let def_loc = locs.defined_location;
-
-                let used_region = pick_cropped_region(regions, &ref_loc).unwrap_or(region);
-                let label = l10n.value_used_here();
-                let ctx = used_region.snippet(*crop_radius, options);
-                ctx.fmt_or_fallback_with_label(
+                fmt_alias_windows(
                     f,
-                    Level::ERROR,
-                    l10n,
-                    Some(msg.as_ref()),
-                    label.as_ref(),
-                    &ref_loc,
-                )?;
-
-                let def_region = pick_cropped_region(regions, &def_loc).unwrap_or(region);
-                writeln!(f)?;
-                writeln_anchor_intro(f, l10n, def_loc, def_region, options.line_offset)?;
-                fmt_snippet_window_offset_or_fallback(
-                    f,
-                    &def_loc,
-                    def_region.text.as_str(),
-                    def_region.start_line,
-                    l10n.defined_window().as_ref(),
+                    options,
                     *crop_radius,
-                    options.line_offset,
+                    &msg,
+                    locs,
+                    pick_cropped_region(regions, &locs.reference_location),
+                    pick_cropped_region(regions, &locs.defined_location),
                 )?;
             } else {
                 // Single location rendering.
@@ -2564,47 +2613,23 @@ fn fmt_validation_error_with_snippets_offset(
                 }
             }
             (r, d) => {
-                let label = l10n.value_used_here();
-                let invalid_here = l10n.invalid_here(&base_msg);
-                if let Some(region) = pick_cropped_region(regions, &r) {
-                    rendered_regions.push(std::ptr::from_ref(region));
-                    let ctx = region.snippet(crop_radius, options);
-                    ctx.fmt_or_fallback_with_label(
-                        f,
-                        Level::ERROR,
-                        l10n,
-                        Some(&invalid_here),
-                        label.as_ref(),
-                        &r,
-                    )?;
-                } else {
-                    fmt_with_location(f, l10n, &invalid_here, &display_location(r, line_offset))?;
-                }
-                writeln!(f)?;
-                if let Some(region) = pick_cropped_region(regions, &d) {
-                    writeln_anchor_intro(f, l10n, d, region, line_offset)?;
-                    rendered_regions.push(std::ptr::from_ref(region));
-                    crate::de_snippet::fmt_snippet_window_offset_or_fallback(
-                        f,
-                        &d,
-                        region.text.as_str(),
-                        region.start_line,
-                        l10n.defined_window().as_ref(),
-                        crop_radius,
-                        line_offset,
-                    )?;
-                } else {
-                    let anchor_intro = sanitize_message_text(Cow::Owned(
-                        l10n.value_comes_from_the_anchor(display_location(d, line_offset)),
-                    ));
-                    writeln!(f, "{anchor_intro}")?;
-                    fmt_with_location(
-                        f,
-                        l10n,
-                        l10n.defined_window().as_ref(),
-                        &display_location(d, line_offset),
-                    )?;
-                }
+                let used = pick_cropped_region(regions, &r);
+                let defined = pick_cropped_region(regions, &d);
+                rendered_regions.extend(
+                    [used, defined]
+                        .into_iter()
+                        .flatten()
+                        .map(std::ptr::from_ref),
+                );
+                fmt_alias_windows(
+                    f,
+                    options,
+                    crop_radius,
+                    &l10n.invalid_here(&base_msg),
+                    locs,
+                    used,
+                    defined,
+                )?;
             }
         }
 
@@ -3625,6 +3650,37 @@ mod tests {
         let outer = inner.with_snippet_offset_named(text, start_line, "<input>", radius);
         let rendered = outer.render_with_options(RenderOptions::new(&Custom));
         assert!(rendered.contains("CUSTOM: original"));
+    }
+
+    #[test]
+    #[allow(deprecated)] // Construct an alias error with distinct source IDs.
+    fn nearby_alias_locations_in_different_sources_keep_separate_windows() {
+        let used = Location::new(2, 7).with_source_id(1);
+        let defined = Location::new(1, 10).with_source_id(2);
+        let error = Error::WithSnippet {
+            regions: vec![
+                CroppedRegion::new("other: 1\nport: *n\n", "config.yaml", 1, 3, used),
+                CroppedRegion::new("name: &n eighty\n", "config.yaml", 1, 2, defined),
+            ],
+            crop_radius: 64,
+            error: Box::new(Error::AliasError {
+                msg: String::new(),
+                error: Box::new(Error::msg("invalid u16")),
+                locations: Locations {
+                    reference_location: used,
+                    defined_location: defined,
+                },
+            }),
+        };
+        let rendered = error.render();
+        assert!(
+            rendered.contains("1 | other: 1\n2 | port: *n\n  |       ^ the value is used here"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("1 | name: &n eighty\n  |          ^ defined here"),
+            "{rendered}"
+        );
     }
 
     #[test]

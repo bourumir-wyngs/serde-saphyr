@@ -351,7 +351,7 @@ fn spanned_inside_untagged_enum_succeeds_with_unknown_location() {
 }
 
 #[test]
-fn alias_error_renders_two_snippet_windows_when_reference_and_defined_locations_differ() {
+fn nearby_alias_error_renders_both_markers_in_one_window() {
     #[derive(Debug, Deserialize)]
     #[allow(dead_code)]
     struct Config {
@@ -368,35 +368,10 @@ fn alias_error_renders_two_snippet_windows_when_reference_and_defined_locations_
         .expect_err("type mismatch at alias usage site should error");
     let rendered = err.to_string();
 
-    // Dual-snippet rendering:
-    // - primary window: alias usage site
-    // - secondary window: anchor definition site
-    assert!(
-        rendered.contains("the value is used here"),
-        "expected primary snippet label for alias usage site, got:\n{rendered}"
-    );
-    assert!(
-        rendered.contains("defined here"),
-        "expected secondary snippet label for anchor definition site, got:\n{rendered}"
-    );
-
-    // The output should include BOTH relevant source lines.
-    assert!(
-        rendered.contains("count: &val 42"),
-        "expected rendered output to include anchor definition line, got:\n{rendered}"
-    );
-    assert!(
-        rendered.contains("flag: *val"),
-        "expected rendered output to include alias usage line, got:\n{rendered}"
-    );
-
-    // Heuristic: each snippet window has a caret marker.
-    // (We don't assert exact formatting to keep the test robust across renderer tweaks.)
-    let caret_count = rendered.matches('^').count();
-    assert!(
-        caret_count >= 2,
-        "expected at least two caret markers (two snippet windows), got {caret_count}:\n{rendered}"
-    );
+    assert_eq!(rendered.matches("count: &val 42").count(), 1, "{rendered}");
+    assert_eq!(rendered.matches("flag: *val").count(), 1, "{rendered}");
+    assert!(rendered.contains("- defined here"), "{rendered}");
+    assert!(rendered.contains("^ the value is used here"), "{rendered}");
 }
 
 #[cfg(feature = "include")]
@@ -460,7 +435,7 @@ fn alias_error_in_include_uses_source_name_for_dual_snippet_header() {
 
 #[cfg(feature = "garde")]
 #[test]
-fn garde_validation_error_renders_two_snippet_windows_when_value_is_anchored_and_aliased() {
+fn nearby_garde_alias_error_renders_both_markers_in_one_window() {
     use garde::Validate;
 
     #[derive(Debug, Deserialize, Validate)]
@@ -481,27 +456,12 @@ fn garde_validation_error_renders_two_snippet_windows_when_value_is_anchored_and
         .expect_err("validation error expected");
     let rendered = err.to_string();
 
-    assert!(
-        rendered.contains("the value is used here"),
-        "expected primary snippet label for alias usage site, got:\n{rendered}"
+    assert_eq!(rendered.matches("name: &short").count(), 1, "{rendered}");
+    assert_eq!(
+        rendered.matches("nickname: *short").count(),
+        1,
+        "{rendered}"
     );
-    assert!(
-        rendered.contains("defined here"),
-        "expected secondary snippet label for anchor definition site, got:\n{rendered}"
-    );
-
-    assert!(
-        rendered.contains("nickname: *short"),
-        "expected rendered output to include alias usage line, got:\n{rendered}"
-    );
-    assert!(
-        rendered.contains("name: &short"),
-        "expected rendered output to include anchor definition line, got:\n{rendered}"
-    );
-
-    let caret_count = rendered.matches('^').count();
-    assert!(
-        caret_count >= 2,
-        "expected at least two caret markers (two snippet windows), got {caret_count}:\n{rendered}"
-    );
+    assert!(rendered.contains("- defined here"), "{rendered}");
+    assert!(rendered.contains("^ the value is used here"), "{rendered}");
 }

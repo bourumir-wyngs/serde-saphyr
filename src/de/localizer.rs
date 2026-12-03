@@ -251,7 +251,7 @@ pub trait Localizer {
         Cow::Borrowed("the value is used here")
     }
 
-    /// Label used for the secondary snippet window that points at the anchor definition.
+    /// Label for the anchor definition in a shared or separate snippet window.
     /// Also used for validation definitions and definition-only locations in miette.
     ///
     /// For the separate anchor-definition label in miette alias diagnostics, also override

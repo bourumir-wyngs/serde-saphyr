@@ -93,7 +93,11 @@ fn alias_use_definition_and_failing_value_all_receive_the_offset() {
             "invalid u16 at line 10001, column 9 (defined at line 10001, column 3) (used at line 10002, column 7)"
         );
         let rendered = render(&error, SnippetMode::Auto);
-        for location in [":10001:9", "anchor at line 10001 column 3", ":10002:7"] {
+        for location in [
+            ":10001:9",
+            "10001 |   port: eighty\n      |   - defined here",
+            ":10002:7",
+        ] {
             assert!(
                 rendered.contains(location),
                 "missing {location}: {rendered}"
