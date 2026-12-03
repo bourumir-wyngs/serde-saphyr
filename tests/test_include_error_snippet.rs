@@ -161,7 +161,7 @@ fn assert_separate_definition_before_include(error: serde_saphyr::Error) {
     let (before_include, include) = rendered
         .split_once(" --> <input>:1:17")
         .unwrap_or_else(|| panic!("{rendered}"));
-    assert!(before_include.ends_with("  |\n\n"), "{rendered}");
+    assert!(before_include.ends_with("3 | # gap\n  |\n\n"), "{rendered}");
     assert!(include.contains("^ included from here"), "{rendered}");
 }
 

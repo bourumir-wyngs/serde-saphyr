@@ -7,8 +7,9 @@
 Deserialization and validation errors now mark the alias use and anchor
 definition with labeled carets (`^`) in one excerpt when both are visible. A
 definition outside the displayed rows or columns, or in another source, gets a
-separate excerpt. For a definition in a streamed include, the diagnostic shows
-the filename, line, and column even when the source text is unavailable.
+separate excerpt. When an alias refers to a definition in another file and that
+file was streamed, the native renderer shows its filename, line, and column
+even when the source text is unavailable.
 Definition markers also align correctly after wide characters and combining marks.
 
 Here `port` expects a `u16`, but `*n` supplies the string `eighty`. The key

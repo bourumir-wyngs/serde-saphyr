@@ -874,19 +874,19 @@ pub(crate) fn fmt_snippet_window_offset_or_fallback(
         .rows
         .window_start_absolute_row
         .saturating_add(line_offset);
-    writeln!(
-        f,
-        "{}",
-        render_snippet_body(
-            Level::NOTE,
-            &cropped.text,
-            start_line,
-            cropped.primary,
-            msg.as_ref(),
-            None,
-        )
-    )?;
-    write!(f, "{}", snippet_window_frame_prefix(gutter_width))
+    let body = render_snippet_body(
+        Level::NOTE,
+        &cropped.text,
+        start_line,
+        cropped.primary,
+        msg.as_ref(),
+        None,
+    );
+    f.write_str(&body)?;
+    if body.lines().next_back().map(str::trim_start) != Some("|") {
+        write!(f, "\n{}", snippet_window_frame_prefix(gutter_width))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn snippet_window_frame_prefix_offset(

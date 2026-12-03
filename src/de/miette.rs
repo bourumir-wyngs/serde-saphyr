@@ -272,6 +272,7 @@ fn build_diagnostic(
         } => {
             let l10n = formatter.localizer();
             let mut related = Vec::new();
+            let mut include_notes = std::collections::HashMap::new();
             for issue in issues {
                 let entry = issue.display_entry_overridden(l10n, source.external_message_source());
                 let mut diagnostic = build_validation_entry_diagnostic(
@@ -283,8 +284,11 @@ fn build_diagnostic(
                     regions,
                 );
                 for site in &issue.include_sites {
-                    if let Some(note) = include_site_diagnostic(&src, site, regions, l10n) {
-                        diagnostic.related.push(note);
+                    let note = include_notes
+                        .entry(*site)
+                        .or_insert_with(|| include_site_diagnostic(&src, site, regions, l10n));
+                    if let Some(note) = note.as_ref() {
+                        diagnostic.related.push(note.clone());
                     }
                 }
                 related.push(diagnostic);
@@ -1569,6 +1573,42 @@ mod tests {
             diag.related.is_empty(),
             "primary snippet region should not be repeated as included-from-here"
         );
+    }
+
+    #[cfg(all(feature = "garde", feature = "include"))]
+    #[test]
+    fn validation_issues_share_the_source_for_a_common_include_site() {
+        #[derive(Debug, serde::Deserialize, garde::Validate)]
+        struct Fields {
+            #[garde(length(min = 2))]
+            a: String,
+            #[garde(length(min = 2))]
+            b: String,
+        }
+
+        let yaml = "!include child.yaml\n";
+        let options = crate::options! {}.with_include_resolver(|req: crate::IncludeRequest| {
+            Ok(crate::ResolvedInclude::new(
+                req.spec,
+                req.spec,
+                crate::InputSource::from_string("a: x\nb: y\n".into()),
+            ))
+        });
+        let error = crate::from_str_with_options_valid::<Fields>(yaml, options).unwrap_err();
+        let report = to_miette_report(&error, yaml, "root.yaml");
+        let diagnostic = report.downcast_ref::<ErrorDiagnostic>().unwrap();
+
+        assert_eq!(diagnostic.related.len(), 2);
+        for issue in &diagnostic.related {
+            assert_eq!(issue.related.len(), 1);
+            let note = &issue.related[0];
+            assert_eq!(note.message, "included from here");
+            assert_eq!(note.labels.len(), 1);
+            assert_eq!(labeled_text(note, &note.labels[0]), "child.yaml");
+        }
+        let first = &diagnostic.related[0].related[0];
+        let second = &diagnostic.related[1].related[0];
+        assert!(Arc::ptr_eq(&first.src, &second.src));
     }
 
     #[cfg(any(feature = "garde", feature = "validator"))]
