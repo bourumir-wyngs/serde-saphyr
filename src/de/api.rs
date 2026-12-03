@@ -249,16 +249,18 @@ fn attach_source_snippets(
     if crop_radius == 0 {
         return err;
     }
-    let Some(_primary) = err.location() else {
-        return err;
-    };
-    let region_for = |location: crate::Location| {
+    let region_for = |location: crate::Location, _keep_origin: bool| {
         let source = root;
         #[cfg(feature = "include")]
         let source = if location.source_id() > 1 {
             let recorded = events.recorded_source(location.source_id())?;
+            let Some(text) = recorded.text.as_deref() else {
+                return _keep_origin.then(|| {
+                    crate::de_error::CroppedRegion::origin_only(&recorded.name, location)
+                });
+            };
             SourceFragment {
-                text: recorded.text.as_deref()?,
+                text,
                 start_line: 1,
                 source_name: &recorded.name,
             }
@@ -277,14 +279,19 @@ fn attach_source_snippets(
     };
 
     #[cfg(feature = "include")]
-    let chain = events.recorded_source_chain(_primary.source_id());
-    #[cfg(feature = "include")]
-    let include_sites = chain
-        .iter()
-        .filter(|source| source.parent_source_id.is_some())
-        .map(|source| source.include_location);
+    let include_sites = |source_id| {
+        if source_id <= 1 {
+            return Vec::new();
+        }
+        events
+            .recorded_source_chain(source_id)
+            .into_iter()
+            .filter(|source| source.parent_source_id.is_some())
+            .map(|source| source.include_location)
+            .collect()
+    };
     #[cfg(not(feature = "include"))]
-    let include_sites = [];
+    let include_sites = |_| Vec::new();
     err.with_snippet_regions(crop_radius, region_for, include_sites)
 }
 

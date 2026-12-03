@@ -274,14 +274,20 @@ fn build_diagnostic(
             let mut related = Vec::new();
             for issue in issues {
                 let entry = issue.display_entry_overridden(l10n, source.external_message_source());
-                related.push(build_validation_entry_diagnostic(
+                let mut diagnostic = build_validation_entry_diagnostic(
                     &src,
                     l10n,
                     &issue.path,
                     &entry,
                     locations,
                     regions,
-                ));
+                );
+                for site in &issue.include_sites {
+                    if let Some(note) = include_site_diagnostic(&src, site, regions, l10n) {
+                        diagnostic.related.push(note);
+                    }
+                }
+                related.push(diagnostic);
             }
 
             ErrorDiagnostic {
@@ -299,12 +305,7 @@ fn build_diagnostic(
         Error::ValidationErrors { errors, .. } => {
             let mut related = Vec::new();
             for e in errors {
-                related.push(build_diagnostic(
-                    e.without_snippet(),
-                    Arc::clone(&src),
-                    formatter,
-                    regions,
-                ));
+                related.push(build_diagnostic(e, Arc::clone(&src), formatter, regions));
             }
 
             ErrorDiagnostic {
@@ -323,8 +324,12 @@ fn build_diagnostic(
             regions: snippet_regions,
             ..
         } => {
-            let mut diag =
-                build_diagnostic(error.without_snippet(), src, formatter, snippet_regions);
+            let mut diag = build_diagnostic(
+                error.without_snippet(),
+                Arc::clone(&src),
+                formatter,
+                snippet_regions,
+            );
 
             let mut used_regions = std::collections::HashSet::new();
             if let Some(locs) = error.locations() {
@@ -349,6 +354,9 @@ fn build_diagnostic(
                 // `Error::locations()` exposes only the first validation issue.
                 // Every issue's use and definition windows already have labels.
                 for issue in issues {
+                    for site in &issue.include_sites {
+                        insert_selected_region_key(&mut used_regions, snippet_regions, site);
+                    }
                     if let Some((locs, _)) = locations.search_with_ancestor_fallback(&issue.path) {
                         insert_selected_region_key(
                             &mut used_regions,
@@ -370,23 +378,15 @@ fn build_diagnostic(
             for region in snippet_regions {
                 let key = region_key(region);
 
-                if used_regions.insert(key) {
-                    let (synthetic_src, span) =
-                        get_source_and_span(&diag.src, &region.location, snippet_regions);
-                    if let Some(span) = span {
-                        diag.related.push(ErrorDiagnostic {
-                            message: sanitize_message_text(
-                                formatter.localizer().included_from_here(),
-                            )
-                            .into_owned(),
-                            src: synthetic_src,
-                            source_id: region.location.source_id(),
-                            line_offset: 0,
-                            source_name: None,
-                            labels: vec![LabeledSpan::new_with_span(None, span)],
-                            related: Vec::new(),
-                        });
-                    }
+                if used_regions.insert(key)
+                    && let Some(note) = include_site_diagnostic(
+                        &src,
+                        &region.location,
+                        snippet_regions,
+                        formatter.localizer(),
+                    )
+                {
+                    diag.related.push(note);
                 }
             }
 
@@ -467,6 +467,24 @@ fn build_diagnostic(
             }
         }
     }
+}
+
+fn include_site_diagnostic(
+    root: &Arc<NamedSource<String>>,
+    site: &Location,
+    regions: &[CroppedRegion],
+    l10n: &dyn Localizer,
+) -> Option<ErrorDiagnostic> {
+    let (src, span) = get_source_and_span(root, site, regions);
+    Some(ErrorDiagnostic {
+        message: sanitize_message_text(l10n.included_from_here()).into_owned(),
+        src,
+        source_id: site.source_id(),
+        line_offset: 0,
+        source_name: None,
+        labels: vec![LabeledSpan::new_with_span(None, span?)],
+        related: Vec::new(),
+    })
 }
 
 fn region_key(region: &CroppedRegion) -> (&str, u32, usize, usize) {
@@ -630,15 +648,6 @@ fn select_region_for_location<'a>(
                         || r.location.source_id() == location_source_id)
             })
         })
-        .or_else(|| {
-            // A location in an included source without retained text must not fall back to a
-            // window of another source (such as the include site in the root).
-            regions.first().filter(|r| {
-                location_source_id <= 1
-                    || r.location.source_id() == 0
-                    || r.location.source_id() == location_source_id
-            })
-        })
 }
 
 fn get_source_and_span(
@@ -652,7 +661,7 @@ fn get_source_and_span(
 
     let region = select_region_for_location(regions, location);
 
-    if let Some(region) = region {
+    if let Some(region) = region.filter(|r| !r.text.is_empty()) {
         let start_line = region.start_line.saturating_sub(1);
         let mut padded_text = String::new();
         for _ in 0..start_line {

@@ -300,8 +300,7 @@ pub trait Localizer {
         format!("invalid here, {base}")
     }
 
-    /// Intro line printed between the primary and secondary snippet windows for
-    /// anchor/alias (“indirect value”) cases.
+    /// Introduces an anchor definition shown in a separate excerpt from the same source as the alias.
     ///
     /// Default:
     /// `"  | This value comes indirectly from the anchor at line {line} column {column}:"`.

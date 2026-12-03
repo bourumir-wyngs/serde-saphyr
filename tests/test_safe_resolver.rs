@@ -157,6 +157,31 @@ fn safe_file_resolver_rejects_files_inside_hidden_directories() {
 }
 
 #[test]
+fn streamed_anchor_definition_names_its_file() {
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct Config {
+        port: u16,
+    }
+
+    let temp = TempDir::new().unwrap();
+    write_text(&temp.path().join("value.yaml"), "eighty\n");
+    let options = serde_saphyr::options! {}
+        .with_include_resolver(SafeFileResolver::new(temp.path()).unwrap().into_callback());
+    let yaml = "name: &n !include value.yaml\nport: *n\n";
+    let rendered = from_str_with_options::<Config>(yaml, options)
+        .unwrap_err()
+        .to_string();
+    assert!(rendered.contains("--> <input>:2:7"), "{rendered}");
+    assert!(
+        rendered.ends_with(
+            "2 | port: *n\n  |       ^ the value is used here\n ::: value.yaml:1:1: defined here"
+        ),
+        "{rendered}"
+    );
+}
+
+#[test]
 fn safe_file_resolver_top_level_relative() {
     let temp = TempDir::new().unwrap();
     write_text(&temp.path().join("value.yaml"), "bar_value\n");

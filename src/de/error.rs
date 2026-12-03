@@ -390,7 +390,7 @@ pub(crate) fn render_line_offset(err: &Error, requested: u64) -> u64 {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CroppedRegion {
-    /// Cropped source text used for snippet rendering.
+    /// Cropped source text, or an empty string when only the source name is available.
     pub text: String,
     /// Source name/path displayed in snippet headers.
     pub source_name: String,
@@ -419,6 +419,18 @@ impl CroppedRegion {
             end_line,
             location,
         }
+    }
+
+    #[cfg(feature = "include")]
+    pub(crate) fn origin_only(name: &str, location: Location) -> Self {
+        let line = location.line as usize;
+        Self::new(
+            String::new(),
+            sanitize_snippet_source_name(name),
+            line,
+            line,
+            location,
+        )
     }
 
     fn snippet<'a>(
@@ -549,6 +561,8 @@ pub struct ValidationIssue {
     pub message: Option<String>,
     /// Structured parameters supplied by the validation library.
     pub params: Vec<(String, String)>,
+    /// Include sites from this issue’s primary source back to the root.
+    pub(crate) include_sites: Vec<Location>,
 }
 
 #[cfg(any(feature = "garde", feature = "validator"))]
@@ -579,6 +593,7 @@ impl ValidationIssue {
             code: code.into(),
             message: None,
             params: Vec::new(),
+            include_sites: Vec::new(),
         }
     }
 
@@ -1309,42 +1324,68 @@ impl Error {
     pub(crate) fn with_snippet_regions(
         self,
         crop_radius: usize,
-        region_for: impl Fn(Location) -> Option<CroppedRegion>,
-        include_sites: impl IntoIterator<Item = Location>,
+        region_for: impl Fn(Location, bool) -> Option<CroppedRegion>,
+        include_sites_for: impl Fn(u32) -> Vec<Location>,
     ) -> Self {
-        let inner = match self {
+        let mut inner = match self {
             Error::WithSnippet { error, .. } => *error,
             other => other,
         };
         let mut regions = Vec::new();
+        let excerpt_for = |loc| region_for(loc, false);
         let push_pair = |regions: &mut Vec<_>, locs: Locations| {
-            regions.extend(region_for(locs.reference_location));
+            regions.extend(excerpt_for(locs.reference_location));
             if locs.defined_location != locs.reference_location {
-                regions.extend(region_for(locs.defined_location));
+                let cross_file = locs.reference_location != Location::UNKNOWN
+                    && locs.reference_location.source_id() != locs.defined_location.source_id();
+                regions.extend(region_for(locs.defined_location, cross_file));
             }
         };
-        #[cfg(any(feature = "garde", feature = "validator"))]
-        if let Error::ValidationError {
-            issues, locations, ..
-        } = &inner
-        {
-            for issue in issues {
-                if let Some((locs, _)) = locations.search_with_ancestor_fallback(&issue.path) {
-                    push_pair(&mut regions, locs);
+        match &mut inner {
+            #[cfg(any(feature = "garde", feature = "validator"))]
+            Error::ValidationError {
+                issues, locations, ..
+            } => {
+                let mut seen_sites = HashSet::new();
+                for issue in issues {
+                    if let Some((locs, _)) = locations.search_with_ancestor_fallback(&issue.path) {
+                        push_pair(&mut regions, locs);
+                        if let Some(primary) = locs.primary_location() {
+                            issue.include_sites = include_sites_for(primary.source_id());
+                            regions.extend(
+                                issue
+                                    .include_sites
+                                    .iter()
+                                    .copied()
+                                    .filter(|site| seen_sites.insert(*site))
+                                    .filter_map(excerpt_for),
+                            );
+                        }
+                    }
                 }
             }
-        }
-        if regions.is_empty() {
-            if let Some(locs) = inner.locations() {
-                push_pair(&mut regions, locs);
-            } else if let Some(location) = inner.location() {
-                regions.extend(region_for(location));
+            _ => {
+                let Some(primary) = inner.location() else {
+                    return inner;
+                };
+                if let Some(locs) = inner.locations() {
+                    push_pair(&mut regions, locs);
+                } else {
+                    regions.extend(excerpt_for(primary));
+                }
+                if let Some(location) = distinct_alias_error_location(&inner) {
+                    regions.extend(excerpt_for(location));
+                }
+                regions.extend(
+                    include_sites_for(primary.source_id())
+                        .into_iter()
+                        .filter_map(excerpt_for),
+                );
             }
         }
-        if let Some(location) = distinct_alias_error_location(&inner) {
-            regions.extend(region_for(location));
+        if regions.is_empty() && inner.location().is_none() {
+            return inner;
         }
-        regions.extend(include_sites.into_iter().filter_map(region_for));
         Error::WithSnippet {
             regions,
             crop_radius,
@@ -1372,7 +1413,7 @@ impl Error {
     ) -> Self {
         self.with_snippet_regions(
             crop_radius,
-            |loc| {
+            |loc, _| {
                 cropped_region_for_location(
                     text,
                     name,
@@ -1381,7 +1422,7 @@ impl Error {
                     crop_radius,
                 )
             },
-            [],
+            |_| Vec::new(),
         )
     }
 
@@ -2125,6 +2166,7 @@ fn fmt_alias_windows(
         if use_loc.source_id() != def_loc.source_id() {
             return region
                 .snippet(crop_radius, options)
+                .with_secondary_origin()
                 .fmt_annotated(
                     f,
                     Level::NOTE,
@@ -2147,8 +2189,6 @@ fn fmt_alias_windows(
         )
     } else {
         let location = display_location(def_loc, options.line_offset);
-        let intro = sanitize_message_text(Cow::Owned(l10n.value_comes_from_the_anchor(location)));
-        writeln!(f, "{intro}")?;
         fmt_with_location(f, l10n, &l10n.defined_window(), &location)
     }
 }
@@ -2362,18 +2402,9 @@ fn fmt_validation_error_with_snippets_offset(
 ) -> fmt::Result {
     let l10n = options.formatter.localizer();
     let line_offset = options.line_offset;
-    // Regions cropped for the issues' own locations. Only the remaining regions are include
-    // sites ("included from here"); the issue regions must not be repeated as such.
-    let issue_locations: HashSet<Location> = issues
+    let regions_by_location: std::collections::HashMap<_, _> = regions
         .iter()
-        .filter_map(|issue| locations.search_with_ancestor_fallback(&issue.path))
-        .flat_map(|(locs, _)| [locs.reference_location, locs.defined_location])
-        .filter(|loc| *loc != Location::UNKNOWN)
-        .collect();
-    // Classify once so rendering each issue does not rescan all issue locations/regions.
-    let include_regions: Vec<&CroppedRegion> = regions
-        .iter()
-        .filter(|region| !issue_locations.contains(&region.location))
+        .map(|region| (region.location, region))
         .collect();
 
     let mut first = true;
@@ -2401,15 +2432,12 @@ fn fmt_validation_error_with_snippets_offset(
             l10n.validation_base_message(&entry, &resolved_path),
         ));
 
-        let mut rendered_regions = Vec::new();
-
         match (ref_loc, def_loc) {
             (Location::UNKNOWN, Location::UNKNOWN) => {
                 write!(f, "{base_msg}")?;
             }
             (r, d) if r != Location::UNKNOWN && (d == Location::UNKNOWN || d == r) => {
                 if let Some(region) = pick_cropped_region(regions, &r) {
-                    rendered_regions.push(std::ptr::from_ref(region));
                     let ctx = region.snippet(crop_radius, options);
                     ctx.fmt_or_fallback(f, Level::ERROR, l10n, &base_msg, &r)?;
                 } else {
@@ -2418,7 +2446,6 @@ fn fmt_validation_error_with_snippets_offset(
             }
             (r, d) if r == Location::UNKNOWN && d != Location::UNKNOWN => {
                 if let Some(region) = pick_cropped_region(regions, &d) {
-                    rendered_regions.push(std::ptr::from_ref(region));
                     let ctx = region.snippet(crop_radius, options);
                     ctx.fmt_or_fallback(f, Level::ERROR, l10n, &base_msg, &d)?;
                 } else {
@@ -2428,12 +2455,6 @@ fn fmt_validation_error_with_snippets_offset(
             (r, d) => {
                 let used = pick_cropped_region(regions, &r);
                 let defined = pick_cropped_region(regions, &d);
-                rendered_regions.extend(
-                    [used, defined]
-                        .into_iter()
-                        .flatten()
-                        .map(std::ptr::from_ref),
-                );
                 fmt_alias_windows(
                     f,
                     options,
@@ -2446,11 +2467,10 @@ fn fmt_validation_error_with_snippets_offset(
             }
         }
 
-        for &extra_region in &include_regions {
-            if rendered_regions.contains(&std::ptr::from_ref(extra_region)) {
-                continue;
+        for site in &issue.include_sites {
+            if let Some(region) = regions_by_location.get(site) {
+                region.fmt_include_site(f, crop_radius, options)?;
             }
-            extra_region.fmt_include_site(f, crop_radius, options)?;
         }
     }
     Ok(())
@@ -2548,6 +2568,7 @@ fn collect_validator_issues_inner(
                         code: entry.code.to_string(),
                         message: entry.message.as_ref().map(std::string::ToString::to_string),
                         params,
+                        include_sites: Vec::new(),
                     });
                 }
             }
@@ -2573,6 +2594,7 @@ pub(crate) fn collect_garde_issues(report: &garde::Report) -> Vec<ValidationIssu
             code: "garde".to_string(),
             message: Some(entry.message().to_string()),
             params: Vec::new(),
+            include_sites: Vec::new(),
         });
     }
     out
@@ -3405,6 +3427,7 @@ mod tests {
                 code: "custom".to_owned(),
                 message: Some("custom validation failed".to_owned()),
                 params: Vec::new(),
+                include_sites: Vec::new(),
             }],
             locations,
         };

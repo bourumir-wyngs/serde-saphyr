@@ -158,7 +158,7 @@ fn alias_of_included_scalar_marks_the_definition_in_its_own_source() {
         rendered.contains("2 | port: *n\n  |       ^ the value is used here"),
         "{rendered}"
     );
-    assert!(rendered.contains("--> value.yaml:1:1"), "{rendered}");
+    assert!(rendered.contains(" ::: value.yaml:1:1\n"), "{rendered}");
     assert!(
         rendered.contains("1 | eighty\n  | ^ defined here"),
         "{rendered}"

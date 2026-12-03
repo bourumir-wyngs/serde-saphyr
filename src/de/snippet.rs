@@ -676,6 +676,7 @@ mod tests {
 /// This is passed by value (Copy) to keep call sites concise and to avoid long argument lists.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Snippet<'a> {
+    secondary_origin: bool,
     pub(crate) source: SnippetSource<'a>,
     pub(crate) mapping: LineMapping,
     /// Lines preceding the root YAML source in an enclosing document, used only for display.
@@ -690,6 +691,7 @@ impl<'a> Snippet<'a> {
     /// Create a snippet renderer configuration for a full-text source (line numbers start at 1).
     pub(crate) fn new(text: &'a str, path: &'a str, crop_radius: usize) -> Self {
         Self {
+            secondary_origin: false,
             source: SnippetSource { text, path },
             mapping: LineMapping::Identity,
             line_offset: 0,
@@ -716,6 +718,11 @@ impl<'a> Snippet<'a> {
             line_offset,
             ..self
         }
+    }
+
+    pub(crate) fn with_secondary_origin(mut self) -> Self {
+        self.secondary_origin = true;
+        self
     }
 
     pub(crate) fn fmt_or_fallback(
@@ -752,6 +759,14 @@ impl<'a> Snippet<'a> {
 
         let displayed_location = display_location(*location, self.line_offset);
         let Ok(window) = resolve_render_window(self.source.text, location, self.mapping) else {
+            if self.secondary_origin {
+                write!(
+                    f,
+                    " ::: {source_path}:{}:{}: {label}",
+                    displayed_location.line, displayed_location.column
+                )?;
+                return Ok(false);
+            }
             return fmt_with_location(f, l10n, fallback, &displayed_location).map(|_| false);
         };
 
@@ -788,9 +803,10 @@ impl<'a> Snippet<'a> {
         // A snippet path makes annotate-snippets derive the origin column from the
         // cropped span. Write the original location separately, leaving the rebased
         // span solely responsible for caret placement in the pathless snippet.
+        let marker = if self.secondary_origin { ":::" } else { "-->" };
         writeln!(
             f,
-            "{:>gutter_width$}--> {source_path}:{}:{}",
+            "{:>gutter_width$}{marker} {source_path}:{}:{}",
             "", displayed_location.line, displayed_location.column,
         )?;
         f.write_str(&render_snippet_body(

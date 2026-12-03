@@ -1577,7 +1577,7 @@ fn main() {
 # fn main() {}
 ```
 
-The validator marks the anchor definition and alias use in the same excerpt.
+serde-saphyr marks the anchor definition and alias use in the same excerpt.
 
 ```text
 error: line 3 column 23: invalid here, validation error: length (min=2, value="x") for `secondString`

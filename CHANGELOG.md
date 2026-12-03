@@ -7,7 +7,8 @@
 Deserialization and validation errors now mark the alias use and anchor
 definition with labeled carets (`^`) in one excerpt when both are visible. A
 definition outside the displayed rows or columns, or in another source, gets a
-separate excerpt.
+separate excerpt. For a definition in a streamed include, the diagnostic shows
+the filename, line, and column even when the source text is unavailable.
 Definition markers also align correctly after wide characters and combining marks.
 
 Here `port` expects a `u16`, but `*n` supplies the string `eighty`. The key
@@ -48,7 +49,8 @@ error: line 2 column 7: invalid u16
 Each `!include` now labels the included filename directly with
 `^ included from here`. In this example, `app.yaml` loads `service.yaml`,
 which reads an invalid port from `port.yaml`. The diagnostic starts with
-the invalid value and follows the include sites back to `app.yaml`.
+the invalid value and follows the include sites back to `app.yaml`. When several
+included files fail validation, each issue shows its own include chain.
 
 **Before (rc.2)**
 

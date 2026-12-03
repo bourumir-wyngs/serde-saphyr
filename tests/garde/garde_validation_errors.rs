@@ -791,6 +791,122 @@ fn validation_include_chain_built_from_recorded_sources() {
 
 #[cfg(feature = "include")]
 #[test]
+fn validation_issues_in_sibling_files_show_their_own_include_sites() {
+    #[derive(Debug, Deserialize, Validate)]
+    struct Siblings {
+        #[garde(length(min = 3))]
+        a: String,
+        #[garde(length(min = 3))]
+        b: String,
+    }
+
+    let yaml = "a: !include a.yaml\nb: !include b.yaml\n";
+    let options =
+        serde_saphyr::options! {}.with_include_resolver(|req: serde_saphyr::IncludeRequest| {
+            let value = match req.spec {
+                "a.yaml" => "A",
+                "b.yaml" => "B",
+                other => panic!("unexpected include {other}"),
+            };
+            Ok(serde_saphyr::ResolvedInclude::new(
+                req.spec,
+                req.spec,
+                serde_saphyr::InputSource::from_string(value.into()),
+            ))
+        });
+    let err = serde_saphyr::from_str_with_options_valid::<Siblings>(yaml, options).unwrap_err();
+    let rendered = err.to_string();
+    let blocks: Vec<_> = rendered.split("error: line ").skip(1).collect();
+    assert_eq!(blocks.len(), 2, "{rendered}");
+    for (field, value, row) in [("a", "A", 1), ("b", "B", 2)] {
+        let block = blocks
+            .iter()
+            .find(|b| b.contains(&format!("--> {field}.yaml:1:1")))
+            .unwrap();
+        assert!(block.contains(&format!("1 | {value}")), "{block}");
+        assert!(block.contains(&format!("--> <input>:{row}:13")), "{block}");
+        assert!(
+            block.contains(&format!(
+                "{row} | {field}: !include {field}.yaml\n  |             ^ included from here"
+            )),
+            "{block}"
+        );
+        assert_eq!(block.matches("included from here").count(), 1, "{block}");
+    }
+
+    #[cfg(feature = "miette")]
+    {
+        let report = serde_saphyr::miette::to_miette_report(&err, yaml, "root.yaml");
+        let issues: Vec<_> = report.related().unwrap().collect();
+        assert_eq!(issues.len(), 2);
+        for field in ["a", "b"] {
+            let issue = issues
+                .iter()
+                .find(|d| d.to_string().contains(&format!("`{field}`")))
+                .unwrap();
+            let notes: Vec<_> = issue.related().unwrap().collect();
+            assert_eq!(notes.len(), 1);
+            assert_eq!(notes[0].to_string(), "included from here");
+            assert_miette_label(notes[0], "<input>", None, &format!("{field}.yaml"));
+        }
+    }
+}
+
+#[cfg(all(feature = "include", feature = "miette"))]
+#[test]
+fn evicted_root_alias_uses_the_supplied_miette_source() {
+    #[derive(Debug, Deserialize, Validate)]
+    struct Config {
+        #[garde(length(min = 10))]
+        port: String,
+    }
+
+    let mut yaml = String::from("name: &n !include value.yaml\nport: *n\n");
+    yaml.push_str(&"# trailing padding\n".repeat(300));
+    let options =
+        serde_saphyr::options! {}.with_include_resolver(|req: serde_saphyr::IncludeRequest| {
+            Ok(serde_saphyr::ResolvedInclude::new(
+                req.spec,
+                req.spec,
+                serde_saphyr::InputSource::from_string("eighty\n# child line two\n".into()),
+            ))
+        });
+    let err = serde_saphyr::from_reader_with_options_valid::<_, Config>(yaml.as_bytes(), options)
+        .unwrap_err();
+    let report = serde_saphyr::miette::to_miette_report(&err, &yaml, "root.yaml");
+    let issue = report.related().unwrap().next().unwrap();
+    let definition = issue.related().unwrap().next().unwrap();
+    assert_miette_label(issue, "root.yaml", Some("the value is used here"), "*n");
+    assert_miette_label(definition, "value.yaml", Some("defined here"), "eighty");
+}
+
+#[cfg(all(feature = "include", feature = "miette"))]
+#[track_caller]
+fn assert_miette_label(
+    diagnostic: &dyn miette::Diagnostic,
+    name: &str,
+    label: Option<&str>,
+    token: &str,
+) {
+    let labels: Vec<_> = diagnostic.labels().expect("source label").collect();
+    assert_eq!(labels.len(), 1);
+    let mark = &labels[0];
+    assert_eq!(mark.label(), label);
+    let contents = diagnostic
+        .source_code()
+        .unwrap()
+        .read_span(mark.inner(), 0, 0)
+        .unwrap();
+    assert_eq!(contents.name(), Some(name));
+    let start = mark.offset() - contents.span().offset();
+    assert_eq!(
+        &contents.data()[start..start + mark.len()],
+        token.as_bytes()
+    );
+}
+
+#[cfg(feature = "include")]
+#[test]
 fn garde_multidoc_validation_in_included_file_renders_included_snippet() {
     let yaml = "a: \"ok\"\n---\na: !include child.yaml\n";
     let options = serde_saphyr::options! {}.with_include_resolver(
@@ -835,6 +951,16 @@ fn garde_multidoc_validation_in_included_file_renders_included_snippet() {
         rendered.contains("--> <input>:3:13"),
         "expected second document include-site snippet, got: {rendered}"
     );
+
+    #[cfg(feature = "miette")]
+    {
+        let report = serde_saphyr::miette::to_miette_report(&err, yaml, "root.yaml");
+        let document = report.related().unwrap().next().unwrap();
+        let issue = document.related().unwrap().next().unwrap();
+        assert_miette_label(issue, "child.yaml", Some("the value is used here"), "\"\"");
+        let site = issue.related().unwrap().next().unwrap();
+        assert_miette_label(site, "<input>", None, "child.yaml");
+    }
 }
 
 #[test]
