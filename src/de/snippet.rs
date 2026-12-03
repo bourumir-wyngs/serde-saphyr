@@ -763,7 +763,7 @@ impl<'a> Snippet<'a> {
         let cropped = crop_window_text(&window, self.crop_radius, definition);
         let combined = cropped.definition.is_some();
         let context = cropped.definition.map(|span| {
-            AnnotationKind::Context
+            AnnotationKind::Primary
                 .span(span)
                 .label(sanitize_message_text(l10n.defined_window()))
         });

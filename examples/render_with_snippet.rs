@@ -6,7 +6,7 @@
 //!
 //! # Aliases and anchors
 //! Alias errors label the use site and the anchor definition. When both fit
-//! in the same excerpt, a caret marks the use and a dash marks the definition.
+//! in the same excerpt, labeled carets mark both locations.
 //! A distant definition gets a separate excerpt. The same layout applies to
 //! validation errors when the `garde` feature is enabled.
 

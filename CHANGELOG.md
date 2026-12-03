@@ -4,9 +4,10 @@
 
 ### Alias diagnostics
 
-Deserialization and validation errors now show the alias use (`^`) and anchor
-definition (`-`) in one excerpt when both are visible. A definition outside the
-displayed rows or columns, or in another source, gets a separate excerpt.
+Deserialization and validation errors now mark the alias use and anchor
+definition with labeled carets (`^`) in one excerpt when both are visible. A
+definition outside the displayed rows or columns, or in another source, gets a
+separate excerpt.
 Definition markers also align correctly after wide characters and combining marks.
 
 Here `port` expects a `u16`, but `*n` supplies the string `eighty`. The key
@@ -37,7 +38,7 @@ error: line 2 column 7: invalid u16
  --> <input>:2:7
   |
 1 | 界: &n eighty
-  |        - defined here
+  |        ^ defined here
 2 | port: *n
   |       ^ the value is used here
 ```

@@ -370,7 +370,7 @@ fn nearby_alias_error_renders_both_markers_in_one_window() {
 
     assert_eq!(rendered.matches("count: &val 42").count(), 1, "{rendered}");
     assert_eq!(rendered.matches("flag: *val").count(), 1, "{rendered}");
-    assert!(rendered.contains("- defined here"), "{rendered}");
+    assert!(rendered.contains("^ defined here"), "{rendered}");
     assert!(rendered.contains("^ the value is used here"), "{rendered}");
 }
 
@@ -462,6 +462,6 @@ fn nearby_garde_alias_error_renders_both_markers_in_one_window() {
         1,
         "{rendered}"
     );
-    assert!(rendered.contains("- defined here"), "{rendered}");
+    assert!(rendered.contains("^ defined here"), "{rendered}");
     assert!(rendered.contains("^ the value is used here"), "{rendered}");
 }

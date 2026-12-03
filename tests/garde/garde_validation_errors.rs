@@ -874,7 +874,7 @@ fn multidoc_validation_anchor_origin_renders_defined_here() {
         "expected alias use-site label, got: {rendered}"
     );
     assert!(
-        rendered.contains("4 | a: &A \"x\"\n  |       - defined here"),
+        rendered.contains("4 | a: &A \"x\"\n  |       ^ defined here"),
         "{rendered}"
     );
 }

@@ -95,7 +95,7 @@ fn alias_use_definition_and_failing_value_all_receive_the_offset() {
         let rendered = render(&error, SnippetMode::Auto);
         for location in [
             ":10001:9",
-            "10001 |   port: eighty\n      |   - defined here",
+            "10001 |   port: eighty\n      |   ^ defined here",
             ":10002:7",
         ] {
             assert!(

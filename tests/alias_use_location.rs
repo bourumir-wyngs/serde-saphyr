@@ -66,10 +66,10 @@ fn plain_aliases_distinguish_use_definition_and_failure_locations() {
 #[case("e\u{0301}", 6)]
 fn definition_marker_aligns_with_anchored_scalar(#[case] key: &str, #[case] indent: usize) {
     // Keep the Unicode alignment regression for both rendering paths.
-    for (gap, marker) in [("", '-'), ("# gap\n# gap\n", '^')] {
+    for gap in ["", "# gap\n# gap\n"] {
         let yaml = format!("{key}: &n eighty\n{gap}port: *n\n");
         let expected = format!(
-            "1 | {key}: &n eighty\n  | {spaces}{marker} defined here",
+            "1 | {key}: &n eighty\n  | {spaces}^ defined here",
             spaces = " ".repeat(indent)
         );
         for reader in [false, true] {
@@ -124,7 +124,7 @@ fn adjacent_markers_align_after_storage_and_display_cropping() {
     let rendered = err.to_string();
     let mut lines = rendered.lines();
     for (token, marker) in [
-        ("eighty", "- defined here"),
+        ("eighty", "^ defined here"),
         ("*n", "^ the value is used here"),
     ] {
         let source = lines.find(|line| line.contains(token)).expect("source row");
