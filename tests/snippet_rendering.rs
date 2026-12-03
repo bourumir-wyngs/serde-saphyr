@@ -435,6 +435,11 @@ fn alias_error_in_include_uses_source_name_for_dual_snippet_header() {
         .expect_err("alias type mismatch inside included file should fail");
     let rendered = err.to_string();
 
+    assert_eq!(
+        rendered.matches("^ included from here").count(),
+        1,
+        "{rendered}"
+    );
     assert!(
         rendered.contains("--> child.yaml:2:7"),
         "expected included source name in primary dual-location header, got:\n{rendered}"

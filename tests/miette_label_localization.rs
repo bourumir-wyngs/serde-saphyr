@@ -184,6 +184,6 @@ fn include_related_title_uses_escaped_localizer_text() {
         assert_eq!(related[0].to_string(), expected);
         assert_eq!(related[0].labels().unwrap().count(), 1);
         let rendered = error.render_with_formatter(formatter);
-        assert!(rendered.contains(&format!("{expected}:")), "{rendered}");
+        assert!(rendered.contains(&format!("^ {expected}")), "{rendered}");
     }
 }

@@ -272,8 +272,7 @@ pub trait Localizer {
 
     /// Message identifying an include site in a diagnostic.
     ///
-    /// Used by miette related diagnostics and plain snippet headings. The plain snippet
-    /// renderer adds a trailing colon.
+    /// Used by miette related diagnostics and as the label on include-site snippet markers.
     ///
     /// Default: `"included from here"` (without a trailing colon).
     fn included_from_here(&self) -> Cow<'static, str> {

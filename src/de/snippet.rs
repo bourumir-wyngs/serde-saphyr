@@ -714,7 +714,7 @@ impl<'a> Snippet<'a> {
         msg: &str,
         location: &Location,
     ) -> fmt::Result {
-        self.fmt_or_fallback_with_label(f, level, l10n, msg, msg, location)
+        self.fmt_or_fallback_with_label(f, level, l10n, Some(msg), msg, location)
     }
 
     pub(crate) fn fmt_or_fallback_with_label(
@@ -722,21 +722,22 @@ impl<'a> Snippet<'a> {
         f: &mut fmt::Formatter<'_>,
         level: Level,
         l10n: &dyn Localizer,
-        msg: &str,
+        title_message: Option<&str>,
         label: &str,
         location: &Location,
     ) -> fmt::Result {
-        let msg = sanitize_message_text(Cow::Borrowed(msg));
+        let title_message = title_message.map(|msg| sanitize_message_text(Cow::Borrowed(msg)));
         let label = sanitize_message_text(Cow::Borrowed(label));
         let source_path = sanitize_message_text(Cow::Borrowed(self.source.path));
 
+        let fallback = title_message.as_deref().unwrap_or(&label);
         if location == &Location::UNKNOWN {
-            return write!(f, "{msg}");
+            return f.write_str(fallback);
         }
 
         let displayed_location = display_location(*location, self.line_offset);
         let Ok(window) = resolve_render_window(self.source.text, location, self.mapping) else {
-            return fmt_with_location(f, l10n, msg.as_ref(), &displayed_location);
+            return fmt_with_location(f, l10n, fallback, &displayed_location);
         };
 
         // Horizontal cropping (by character columns) for very long lines.
@@ -754,8 +755,6 @@ impl<'a> Snippet<'a> {
             window.local_end,
         );
 
-        let loc_prefix =
-            sanitize_message_text(Cow::Owned(l10n.snippet_location_prefix(displayed_location)));
         let line_offset = (displayed_location.line - location.line) as usize;
 
         let start_line = window
@@ -767,13 +766,16 @@ impl<'a> Snippet<'a> {
             .saturating_add(window_text.lines().count().saturating_sub(1))
             .to_string()
             .len();
-        let title = &[Group::with_title(
-            level.clone().primary_title(format!("{loc_prefix}: {msg}")),
-        )];
+        if let Some(msg) = title_message {
+            let loc_prefix =
+                sanitize_message_text(Cow::Owned(l10n.snippet_location_prefix(displayed_location)));
+            let title =
+                Group::with_title(level.clone().primary_title(format!("{loc_prefix}: {msg}")));
+            writeln!(f, "{}", SNIPPET_RENDERER.render(&[title]))?;
+        }
         // A snippet path makes annotate-snippets derive the origin column from the
         // cropped span. Write the original location separately, leaving the rebased
         // span solely responsible for caret placement in the pathless snippet.
-        writeln!(f, "{}", SNIPPET_RENDERER.render(title))?;
         writeln!(
             f,
             "{:>gutter_width$}--> {source_path}:{}:{}",

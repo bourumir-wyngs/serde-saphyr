@@ -439,6 +439,25 @@ impl CroppedRegion {
         .with_line_offset(options.line_offset)
     }
 
+    fn fmt_include_site(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        crop_radius: usize,
+        options: RenderOptions<'_>,
+    ) -> fmt::Result {
+        let l10n = options.formatter.localizer();
+        write!(f, "\n\n")?;
+        self.snippet(crop_radius, options)
+            .fmt_or_fallback_with_label(
+                f,
+                Level::NOTE,
+                l10n,
+                None,
+                &l10n.included_from_here(),
+                &self.location,
+            )
+    }
+
     fn covers_exact_source(&self, location: &Location) -> bool {
         if location == &Location::UNKNOWN {
             return false;
@@ -2374,11 +2393,7 @@ fn fmt_error_rendered(
                 fmt_error_plain_with_formatter(f, error, options.formatter, options.line_offset)?;
                 if location.source_id() != 0 {
                     for extra_region in regions {
-                        writeln!(f)?;
-                        writeln!(f, "{}:", sanitize_message_text(l10n.included_from_here()))?;
-                        extra_region
-                            .snippet(*crop_radius, options)
-                            .fmt_or_fallback(f, Level::NOTE, l10n, "", &extra_region.location)?;
+                        extra_region.fmt_include_site(f, *crop_radius, options)?;
                     }
                 }
                 return Ok(());
@@ -2405,7 +2420,7 @@ fn fmt_error_rendered(
                     f,
                     Level::ERROR,
                     l10n,
-                    msg.as_ref(),
+                    Some(msg.as_ref()),
                     label.as_ref(),
                     &ref_loc,
                 )?;
@@ -2426,18 +2441,6 @@ fn fmt_error_rendered(
                 // Single location rendering.
                 let ctx = region.snippet(*crop_radius, options);
                 ctx.fmt_or_fallback(f, Level::ERROR, l10n, msg.as_ref(), &location)?;
-
-                for extra_region in regions {
-                    if std::ptr::eq(extra_region, region)
-                        || failing_location == Some(extra_region.location)
-                    {
-                        continue;
-                    }
-                    writeln!(f)?;
-                    writeln!(f, "{}:", sanitize_message_text(l10n.included_from_here()))?;
-                    let extra_ctx = extra_region.snippet(*crop_radius, options);
-                    extra_ctx.fmt_or_fallback(f, Level::NOTE, l10n, "", &extra_region.location)?;
-                }
             }
 
             if let Some(location) = failing_location {
@@ -2454,6 +2457,18 @@ fn fmt_error_rendered(
                         &display_location(location, options.line_offset),
                     )?;
                 }
+            }
+            for extra_region in regions {
+                let loc = extra_region.location;
+                if std::ptr::eq(extra_region, region)
+                    || failing_location == Some(loc)
+                    || dual_locations.is_some_and(|locs| {
+                        loc == locs.reference_location || loc == locs.defined_location
+                    })
+                {
+                    continue;
+                }
+                extra_region.fmt_include_site(f, *crop_radius, options)?;
             }
             Ok(())
         }
@@ -2558,7 +2573,7 @@ fn fmt_validation_error_with_snippets_offset(
                         f,
                         Level::ERROR,
                         l10n,
-                        &invalid_here,
+                        Some(&invalid_here),
                         label.as_ref(),
                         &r,
                     )?;
@@ -2597,10 +2612,7 @@ fn fmt_validation_error_with_snippets_offset(
             if rendered_regions.contains(&std::ptr::from_ref(extra_region)) {
                 continue;
             }
-            writeln!(f)?;
-            writeln!(f, "{}:", sanitize_message_text(l10n.included_from_here()))?;
-            let extra_ctx = extra_region.snippet(crop_radius, options);
-            extra_ctx.fmt_or_fallback(f, Level::NOTE, l10n, "", &extra_region.location)?;
+            extra_region.fmt_include_site(f, crop_radius, options)?;
         }
     }
     Ok(())

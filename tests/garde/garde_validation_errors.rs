@@ -776,7 +776,7 @@ fn validation_include_chain_built_from_recorded_sources() {
         "expected deepest included source snippet, got: {rendered}"
     );
     assert!(
-        rendered.contains("included from here:"),
+        rendered.contains("^ included from here"),
         "expected include-chain notes, got: {rendered}"
     );
     assert!(
