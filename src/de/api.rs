@@ -226,10 +226,11 @@ impl<R: Read> ReaderSnippetContext<R> {
 
         match shared_ring.get_recent() {
             Ok(snapshot) => {
-                let text = String::from_utf8_lossy(&snapshot.bytes);
+                let (lines, start_line) = snapshot.snippet_lines();
+                let text = String::from_utf8_lossy(lines);
                 let root = SourceFragment {
                     text: text.as_ref(),
-                    start_line: snapshot.start_line,
+                    start_line,
                     source_name: "input",
                 };
                 attach_source_snippets(err, root, src, *crop_radius)

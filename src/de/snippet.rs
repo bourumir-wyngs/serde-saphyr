@@ -302,15 +302,9 @@ mod tests {
 
     impl fmt::Display for SecondarySnippet<'_> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            fmt_snippet_window_offset_or_fallback(
-                f,
-                &self.location,
-                self.text,
-                self.start_line,
-                self.msg,
-                80,
-                0,
-            )
+            Snippet::new(self.text, "<test>", 80)
+                .with_offset(self.start_line)
+                .fmt_anchor_definition(f, &DefaultEnglishLocalizer, &self.location, self.msg)
         }
     }
 
@@ -528,29 +522,28 @@ mod tests {
         assert!(fallback.contains('9'));
 
         assert_eq!(
-            snippet_window_frame_prefix_offset("value", 1, &Location::UNKNOWN, 0),
-            None
-        );
-        assert_eq!(
             SecondarySnippet {
                 text: "value",
                 location: Location::UNKNOWN,
                 start_line: 1,
-                msg: "ignored",
+                msg: "defined here",
             }
             .to_string(),
-            ""
+            "defined here"
         );
-        assert_eq!(
-            SecondarySnippet {
+        for (location, expected) in [
+            (Location::new(9, 1), "defined here at line 9, column 1"),
+            (Location::new(1, 9), "defined here at line 1, column 9"),
+        ] {
+            let rendered = SecondarySnippet {
                 text: "value",
-                location: Location::new(9, 1),
+                location,
                 start_line: 1,
-                msg: "ignored",
+                msg: "defined here",
             }
-            .to_string(),
-            ""
-        );
+            .to_string();
+            assert_eq!(rendered, expected);
+        }
 
         let empty_label = SecondarySnippet {
             text: "value\n",
@@ -568,7 +561,7 @@ mod tests {
             msg: "at eof",
         }
         .to_string();
-        assert!(labeled.contains("2 |\n  | ^ at eof"), "{labeled}");
+        assert!(labeled.ends_with("2 |\n  | ^ at eof\n  |"), "{labeled}");
     }
 
     #[test]
@@ -582,15 +575,14 @@ mod tests {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 let text = "first: 1\nsecond: nope\n";
                 if self.secondary {
-                    fmt_snippet_window_offset_or_fallback(
-                        f,
-                        &self.location,
-                        text,
-                        1,
-                        "invalid number",
-                        80,
-                        9_999,
-                    )
+                    Snippet::new(text, "<test>", 80)
+                        .with_line_offset(9_999)
+                        .fmt_anchor_definition(
+                            f,
+                            &DefaultEnglishLocalizer,
+                            &self.location,
+                            "invalid number",
+                        )
                 } else {
                     Snippet::new(text, "<test>", 80)
                         .with_line_offset(9_999)
@@ -737,6 +729,56 @@ impl<'a> Snippet<'a> {
             .map(|_| ())
     }
 
+    /// Write a separate anchor window to `f` using `l10n` and the supplied marker `label`.
+    /// If the source cannot place `location`, write its localized coordinates instead.
+    /// Returns the result of writing to the formatter.
+    pub(crate) fn fmt_anchor_definition(
+        self,
+        f: &mut fmt::Formatter<'_>,
+        l10n: &dyn Localizer,
+        location: &Location,
+        label: &str,
+    ) -> fmt::Result {
+        let displayed = display_location(*location, self.line_offset);
+        let Ok(window) = resolve_render_window(self.source.text, location, self.mapping) else {
+            return fmt_with_location(f, l10n, label, &displayed);
+        };
+
+        let line_offset = (displayed.line - location.line) as usize;
+        let gutter_width = window.rows.max_display_row(line_offset).to_string().len();
+        let prefix = snippet_window_frame_prefix(gutter_width);
+        let intro = sanitize_message_text(Cow::Owned(l10n.value_comes_from_the_anchor(displayed)));
+        match intro.strip_prefix("  |") {
+            Some(rest) => writeln!(f, "{prefix}{rest}")?,
+            None => writeln!(f, "{intro}")?,
+        }
+
+        let label = sanitize_message_text(Cow::Borrowed(label));
+        let mut cropped = crop_window_text(&window, self.crop_radius, None);
+        // The renderer treats the final newline as a terminator. Give the implicit
+        // empty EOF row its own terminator so it can carry an annotation or context.
+        if window.rows.window_end_row == window.rows.total_lines && cropped.text.ends_with('\n') {
+            cropped.text.push('\n');
+        }
+        let start_line = window
+            .rows
+            .window_start_absolute_row
+            .saturating_add(line_offset);
+        let body = render_snippet_body(
+            Level::NOTE,
+            &cropped.text,
+            start_line,
+            cropped.primary,
+            label.as_ref(),
+            None,
+        );
+        f.write_str(&body)?;
+        if body.lines().next_back().map(str::trim_start) != Some("|") {
+            write!(f, "\n{prefix}")?;
+        }
+        Ok(())
+    }
+
     /// Returns whether the definition was visible and rendered in the primary window.
     pub(crate) fn fmt_annotated(
         self,
@@ -838,72 +880,6 @@ fn render_snippet_body(
         .annotation(AnnotationKind::Primary.span(span).label(label))
         .annotations(context);
     SNIPPET_RENDERER.render(&[Group::with_level(level).element(snippet)])
-}
-
-/// Render the anchor definition in a separate window without a title or path.
-pub(crate) fn fmt_snippet_window_offset_or_fallback(
-    f: &mut fmt::Formatter<'_>,
-    location: &Location,
-    text: &str,
-    start_line: usize,
-    msg: &str,
-    crop_radius: usize,
-    line_offset: u64,
-) -> fmt::Result {
-    let mapping = LineMapping::Offset { start_line };
-    let msg = sanitize_message_text(Cow::Borrowed(msg));
-
-    if location == &Location::UNKNOWN {
-        return Ok(());
-    }
-
-    let Ok(window) = resolve_render_window(text, location, mapping) else {
-        return Ok(());
-    };
-
-    let mut cropped = crop_window_text(&window, crop_radius, None);
-
-    let line_offset = (display_location(*location, line_offset).line - location.line) as usize;
-    let gutter_width = window.rows.max_display_row(line_offset).to_string().len();
-    // The renderer treats the final newline as a terminator. Give the implicit
-    // empty EOF row its own terminator so it can carry an annotation or context.
-    if window.rows.window_end_row == window.rows.total_lines && cropped.text.ends_with('\n') {
-        cropped.text.push('\n');
-    }
-    let start_line = window
-        .rows
-        .window_start_absolute_row
-        .saturating_add(line_offset);
-    let body = render_snippet_body(
-        Level::NOTE,
-        &cropped.text,
-        start_line,
-        cropped.primary,
-        msg.as_ref(),
-        None,
-    );
-    f.write_str(&body)?;
-    if body.lines().next_back().map(str::trim_start) != Some("|") {
-        write!(f, "\n{}", snippet_window_frame_prefix(gutter_width))?;
-    }
-    Ok(())
-}
-
-pub(crate) fn snippet_window_frame_prefix_offset(
-    text: &str,
-    start_line: usize,
-    location: &Location,
-    line_offset: u64,
-) -> Option<String> {
-    if location == &Location::UNKNOWN {
-        return None;
-    }
-
-    let rows = resolve_window_rows(text, location, LineMapping::Offset { start_line }).ok()?;
-    let line_offset = (display_location(*location, line_offset).line - location.line) as usize;
-    Some(snippet_window_frame_prefix(
-        rows.max_display_row(line_offset).to_string().len(),
-    ))
 }
 
 fn snippet_window_frame_prefix(gutter_width: usize) -> String {

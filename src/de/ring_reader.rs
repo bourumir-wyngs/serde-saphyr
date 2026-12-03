@@ -141,10 +141,26 @@ pub(crate) struct RecentSnapshot {
     /// Absolute byte offset one-past-the-end of `bytes`.
     #[cfg(test)]
     pub end_offset: u64,
-    /// 1-based line number at `bytes[0]}`.
+    /// 1-based line number at `bytes[0]`.
     pub start_line: usize,
+    first_line_is_partial: bool,
     /// Snapshot bytes (oldest -> newest).
     pub bytes: Vec<u8>,
+}
+
+impl RecentSnapshot {
+    /// Return bytes starting at an original line boundary and their 1-based start line.
+    pub(crate) fn snippet_lines(&self) -> (&[u8], usize) {
+        if self.first_line_is_partial {
+            let remaining = match self.bytes.iter().position(|&byte| byte == b'\n') {
+                Some(end) => &self.bytes[end + 1..],
+                None => &[],
+            };
+            (remaining, self.start_line.saturating_add(1))
+        } else {
+            (&self.bytes, self.start_line)
+        }
+    }
 }
 
 /// A `Read` wrapper that:
@@ -165,6 +181,8 @@ pub(crate) struct RingReader<R> {
     ring_start_offset: u64,
     // 1-based line number at ring[0] (valid only when ring is non-empty).
     ring_start_line: usize,
+    // Whether the prefix of the oldest retained line has been evicted.
+    first_line_is_partial: bool,
 
     // Read-ahead bytes (only filled by get_recent()).
     //
@@ -195,6 +213,7 @@ impl<R> RingReader<R> {
             ring: FixedRingBuffer::new(),
             ring_start_offset: 0,
             ring_start_line: 1,
+            first_line_is_partial: false,
             stash: FixedRingBuffer::new(),
             returned_total: 0,
         }
@@ -258,6 +277,7 @@ impl<R> RingReader<R> {
             #[cfg(test)]
             end_offset,
             start_line,
+            first_line_is_partial: self.first_line_is_partial,
             bytes,
         })
     }
@@ -291,7 +311,8 @@ impl<R> RingReader<R> {
                 let evicted = self.ring.pop_front();
                 self.ring_start_offset = self.ring_start_offset.saturating_add(1);
                 // Track newlines: if we evict a newline, increment the start line
-                if evicted == Some(b'\n') {
+                self.first_line_is_partial = evicted != Some(b'\n');
+                if !self.first_line_is_partial {
                     self.ring_start_line = self.ring_start_line.saturating_add(1);
                 }
             }
@@ -868,6 +889,20 @@ mod tests {
         assert_eq!(snap.start_offset, extra as u64);
         assert_eq!(snap.end_offset, total as u64);
         assert_eq!(&snap.bytes[..], &data[extra..]);
+    }
+
+    #[test]
+    fn snippet_lines_keep_a_first_row_that_starts_at_the_ring_boundary() {
+        for (extra, expected_line, prefix) in [(2, 2, "name: &n eighty\n"), (3, 3, "xxx")] {
+            let mut data = b"#\nname: &n eighty\n".to_vec();
+            data.resize(RING_BUFFER_SIZE + extra, b'x');
+            let mut reader = RingReader::new(std::io::Cursor::new(data));
+            std::io::copy(&mut reader, &mut std::io::sink()).unwrap();
+            let snapshot = reader.get_recent().unwrap();
+            let (lines, start_line) = snapshot.snippet_lines();
+            assert_eq!(start_line, expected_line);
+            assert!(lines.starts_with(prefix.as_bytes()));
+        }
     }
 
     #[test]

@@ -1,8 +1,5 @@
 use crate::Location;
 use crate::budget::BudgetBreach;
-use crate::de_snippet::{
-    fmt_snippet_window_offset_or_fallback, snippet_window_frame_prefix_offset,
-};
 use crate::input_source::IncludeResolveError;
 use crate::localizer::{DEFAULT_ENGLISH_LOCALIZER, ExternalMessageSource, Localizer};
 use crate::location::Locations;
@@ -2090,31 +2087,6 @@ fn pick_cropped_region<'a>(
         .or_else(|| regions.first())
 }
 
-fn writeln_anchor_intro(
-    f: &mut fmt::Formatter<'_>,
-    l10n: &dyn Localizer,
-    def_loc: Location,
-    def_region: &CroppedRegion,
-    line_offset: u64,
-) -> fmt::Result {
-    let line = sanitize_message_text(Cow::Owned(
-        l10n.value_comes_from_the_anchor(display_location(def_loc, line_offset)),
-    ));
-    let Some(prefix) = snippet_window_frame_prefix_offset(
-        def_region.text.as_str(),
-        def_region.start_line,
-        &def_loc,
-        line_offset,
-    ) else {
-        return writeln!(f, "{line}");
-    };
-
-    match line.strip_prefix("  |") {
-        Some(rest) => writeln!(f, "{prefix}{rest}"),
-        None => writeln!(f, "{line}"),
-    }
-}
-
 fn fmt_alias_windows(
     f: &mut fmt::Formatter<'_>,
     options: RenderOptions<'_>,
@@ -2177,16 +2149,9 @@ fn fmt_alias_windows(
                 )
                 .map(|_| ());
         }
-        writeln_anchor_intro(f, l10n, def_loc, region, options.line_offset)?;
-        fmt_snippet_window_offset_or_fallback(
-            f,
-            &def_loc,
-            &region.text,
-            region.start_line,
-            &l10n.defined_window(),
-            crop_radius,
-            options.line_offset,
-        )
+        region
+            .snippet(crop_radius, options)
+            .fmt_anchor_definition(f, l10n, &def_loc, &l10n.defined_window())
     } else {
         let location = display_location(def_loc, options.line_offset);
         fmt_with_location(f, l10n, &l10n.defined_window(), &location)

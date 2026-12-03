@@ -80,6 +80,27 @@ fn definition_marker_aligns_with_anchored_scalar(#[case] key: &str, #[case] inde
 }
 
 #[test]
+fn reader_reports_the_location_of_an_evicted_anchor_definition() {
+    for gap in ["\n# padding".repeat(400), format!(" #{}", "x".repeat(4000))] {
+        let yaml = format!("name: &n eighty{gap}\nport: *n\n");
+        let streamed = parse(&yaml, true, true).to_string();
+        assert!(streamed.contains("port: *n"), "{streamed}");
+        assert!(streamed.contains("^ the value is used here"), "{streamed}");
+        assert_eq!(
+            streamed.lines().last(),
+            Some("defined here at line 1, column 10"),
+            "{streamed}"
+        );
+
+        let buffered = parse(&yaml, false, true).to_string();
+        assert!(
+            buffered.contains("name: &n eighty") && buffered.contains("^ defined here"),
+            "{buffered}"
+        );
+    }
+}
+
+#[test]
 fn same_line_alias_shares_a_window_only_when_the_definition_is_visible() {
     let yaml = "{name: &n eighty, port: *n}\n";
     let distance = yaml.find("*n").unwrap() - yaml.find("eighty").unwrap();
