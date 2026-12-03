@@ -141,6 +141,66 @@ fn test_include_error_snippet_with_deserializer_helpers() {
     assert!(reader_err.contains("string"));
 }
 
+fn distant_alias_options() -> serde_saphyr::Options {
+    serde_saphyr::options! {}.with_include_resolver(|req: IncludeRequest| {
+        assert_eq!(req.spec, "child.yaml");
+        Ok(ResolvedInclude::new(
+            req.spec,
+            req.spec,
+            serde_saphyr::InputSource::from_string("name: &n x\n# gap\n# gap\nport: *n\n".into()),
+        ))
+    })
+}
+
+fn assert_separate_definition_before_include(error: serde_saphyr::Error) {
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains("1 | name: &n x\n  |          ^ defined here"),
+        "{rendered}"
+    );
+    let (before_include, include) = rendered
+        .split_once(" --> <input>:1:17")
+        .unwrap_or_else(|| panic!("{rendered}"));
+    assert!(before_include.ends_with("  |\n\n"), "{rendered}");
+    assert!(include.contains("^ included from here"), "{rendered}");
+}
+
+#[test]
+fn distant_alias_in_include_has_one_blank_line_before_its_include_site() {
+    #[derive(Debug, Deserialize)]
+    struct Service {
+        #[serde(rename = "port")]
+        _port: u16,
+    }
+    let error = from_str_with_options::<std::collections::BTreeMap<String, Service>>(
+        "child: !include child.yaml\n",
+        distant_alias_options(),
+    )
+    .unwrap_err();
+    assert_separate_definition_before_include(error);
+}
+
+#[cfg(feature = "garde")]
+#[test]
+fn distant_validation_alias_in_include_has_one_blank_line_before_its_include_site() {
+    #[derive(Debug, Deserialize, garde::Validate)]
+    struct Root {
+        #[garde(dive)]
+        child: Service,
+    }
+    #[derive(Debug, Deserialize, garde::Validate)]
+    struct Service {
+        #[garde(length(min = 2))]
+        port: String,
+    }
+    let error = serde_saphyr::from_str_with_options_valid::<Root>(
+        "child: !include child.yaml\n",
+        distant_alias_options(),
+    )
+    .unwrap_err();
+    assert_separate_definition_before_include(error);
+}
+
 #[test]
 fn nested_include_labels_lead_from_the_error_back_to_the_root() {
     let options = serde_saphyr::options! {}.with_include_resolver(|req: IncludeRequest| {

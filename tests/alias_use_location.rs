@@ -139,6 +139,50 @@ fn adjacent_markers_align_after_storage_and_display_cropping() {
     }
 }
 
+#[cfg(feature = "include")]
+#[test]
+fn alias_of_included_scalar_marks_the_definition_in_its_own_source() {
+    let yaml = "name: &n !include value.yaml\nport: *n\n";
+    let options =
+        serde_saphyr::options! {}.with_include_resolver(|req: serde_saphyr::IncludeRequest| {
+            assert_eq!(req.spec, "value.yaml");
+            Ok(serde_saphyr::ResolvedInclude::new(
+                req.spec,
+                req.spec,
+                serde_saphyr::InputSource::from_string("eighty\n".into()),
+            ))
+        });
+    let error = serde_saphyr::from_str_with_options::<Config>(yaml, options).unwrap_err();
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains("2 | port: *n\n  |       ^ the value is used here"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("--> value.yaml:1:1"), "{rendered}");
+    assert!(
+        rendered.contains("1 | eighty\n  | ^ defined here"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn empty_anchor_definition_at_end_of_line_shares_the_alias_excerpt() {
+    let yaml = "- &n\n- *n\n";
+    let error = serde_saphyr::from_str::<(Option<u16>, u16)>(yaml).unwrap_err();
+    let locations = error.locations().unwrap();
+    assert_eq!(locations.defined_location.span().len(), 0);
+    let rendered = error.to_string();
+    assert_eq!(rendered.matches("1 | - &n").count(), 1, "{rendered}");
+    assert!(
+        rendered.contains("1 | - &n\n  |     ^ defined here"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("2 | - *n\n  |   ^ the value is used here"),
+        "{rendered}"
+    );
+}
+
 struct Labels;
 
 impl Localizer for Labels {

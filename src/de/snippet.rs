@@ -870,7 +870,7 @@ pub(crate) fn fmt_snippet_window_offset_or_fallback(
             None,
         )
     )?;
-    writeln!(f, "{}", snippet_window_frame_prefix(gutter_width))
+    write!(f, "{}", snippet_window_frame_prefix(gutter_width))
 }
 
 pub(crate) fn snippet_window_frame_prefix_offset(
@@ -1098,7 +1098,7 @@ fn crop_window_text(
 
         if let Some((_, _, column)) = definition {
             definition_span = col_to_byte_offset_in_line(line, *column).and_then(|byte| {
-                let width = line[byte..].chars().next()?.len_utf8();
+                let width = line[byte..].chars().next().map_or(0, char::len_utf8);
                 let start =
                     line_start_new + crop.prefix_bytes + byte.checked_sub(crop.start_byte)?;
                 Some(start..start + width)

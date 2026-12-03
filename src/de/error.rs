@@ -505,7 +505,7 @@ fn sanitize_snippet_source_name(name: &str) -> Cow<'_, str> {
     Cow::Owned(sanitized)
 }
 
-fn cropped_region_for_location(
+pub(crate) fn cropped_region_for_location(
     text: &str,
     source_name: &str,
     location: &Location,
@@ -526,123 +526,11 @@ fn cropped_region_for_location(
     let end_line = start_line.saturating_add(lines.saturating_sub(1));
     Some(CroppedRegion {
         text: cropped,
-        source_name: source_name.to_string(),
+        source_name: sanitize_snippet_source_name(source_name).into_owned(),
         start_line,
         end_line,
         location: *location,
     })
-}
-
-fn push_region_for_location(
-    regions: &mut Vec<CroppedRegion>,
-    text: &str,
-    source_name: &str,
-    location: &Location,
-    mapping: crate::de_snippet::LineMapping,
-    crop_radius: usize,
-) {
-    if let Some(region) =
-        cropped_region_for_location(text, source_name, location, mapping, crop_radius)
-    {
-        regions.push(region);
-    }
-}
-
-fn push_regions_for_locations(
-    regions: &mut Vec<CroppedRegion>,
-    text: &str,
-    source_name: &str,
-    locations: Locations,
-    mapping: crate::de_snippet::LineMapping,
-    crop_radius: usize,
-) {
-    push_region_for_location(
-        regions,
-        text,
-        source_name,
-        &locations.reference_location,
-        mapping,
-        crop_radius,
-    );
-    if locations.defined_location != locations.reference_location {
-        push_region_for_location(
-            regions,
-            text,
-            source_name,
-            &locations.defined_location,
-            mapping,
-            crop_radius,
-        );
-    }
-}
-
-#[cfg(any(feature = "garde", feature = "validator"))]
-fn push_validation_issue_regions(
-    regions: &mut Vec<CroppedRegion>,
-    issues: &[ValidationIssue],
-    locations: &PathMap,
-    text: &str,
-    source_name: &str,
-    mapping: crate::de_snippet::LineMapping,
-    crop_radius: usize,
-) {
-    for issue in issues {
-        let (locs, _) = locations
-            .search_with_ancestor_fallback(&issue.path)
-            .unwrap_or((Locations::UNKNOWN, String::new()));
-        push_regions_for_locations(regions, text, source_name, locs, mapping, crop_radius);
-    }
-}
-
-fn collect_snippet_regions(
-    inner: &Error,
-    text: &str,
-    source_name: &str,
-    mapping: crate::de_snippet::LineMapping,
-    crop_radius: usize,
-) -> Vec<CroppedRegion> {
-    let mut regions = Vec::new();
-
-    // Validation errors may contain multiple independent issue locations; pre-crop
-    // one region per issue so we can later pick the region that covers the issue.
-    #[cfg(any(feature = "garde", feature = "validator"))]
-    if let Error::ValidationError {
-        issues, locations, ..
-    } = inner
-    {
-        push_validation_issue_regions(
-            &mut regions,
-            issues,
-            locations,
-            text,
-            source_name,
-            mapping,
-            crop_radius,
-        );
-    }
-
-    // Fallback: crop around the top-level error locations (including dual-location
-    // errors such as AliasError).
-    if regions.is_empty() {
-        if let Some(locs) = inner.locations() {
-            push_regions_for_locations(&mut regions, text, source_name, locs, mapping, crop_radius);
-        } else if let Some(loc) = inner.location() {
-            push_region_for_location(&mut regions, text, source_name, &loc, mapping, crop_radius);
-        }
-    }
-
-    if let Some(location) = distinct_alias_error_location(inner) {
-        push_region_for_location(
-            &mut regions,
-            text,
-            source_name,
-            &location,
-            mapping,
-            crop_radius,
-        );
-    }
-
-    regions
 }
 
 #[cfg(any(feature = "garde", feature = "validator"))]
@@ -1415,165 +1303,86 @@ pub enum Error {
 }
 
 impl Error {
-    /// Wrap in an empty snippet wrapper, so include-site regions can be added for an error whose
-    /// own source text is not available.
-    #[cfg(feature = "include")]
+    /// Crop each location from its own source before that source is released.
     #[cold]
     #[inline(never)]
-    pub(crate) fn with_no_snippet_regions(self, crop_radius: usize) -> Self {
+    pub(crate) fn with_snippet_regions(
+        self,
+        crop_radius: usize,
+        region_for: impl Fn(Location) -> Option<CroppedRegion>,
+        include_sites: impl IntoIterator<Item = Location>,
+    ) -> Self {
         let inner = match self {
             Error::WithSnippet { error, .. } => *error,
             other => other,
         };
+        let mut regions = Vec::new();
+        let push_pair = |regions: &mut Vec<_>, locs: Locations| {
+            regions.extend(region_for(locs.reference_location));
+            if locs.defined_location != locs.reference_location {
+                regions.extend(region_for(locs.defined_location));
+            }
+        };
+        #[cfg(any(feature = "garde", feature = "validator"))]
+        if let Error::ValidationError {
+            issues, locations, ..
+        } = &inner
+        {
+            for issue in issues {
+                if let Some((locs, _)) = locations.search_with_ancestor_fallback(&issue.path) {
+                    push_pair(&mut regions, locs);
+                }
+            }
+        }
+        if regions.is_empty() {
+            if let Some(locs) = inner.locations() {
+                push_pair(&mut regions, locs);
+            } else if let Some(location) = inner.location() {
+                regions.extend(region_for(location));
+            }
+        }
+        if let Some(location) = distinct_alias_error_location(&inner) {
+            regions.extend(region_for(location));
+        }
+        regions.extend(include_sites.into_iter().filter_map(region_for));
         Error::WithSnippet {
-            regions: Vec::new(),
+            regions,
             crop_radius,
             error: Box::new(inner),
         }
     }
 
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn with_snippet(self, text: &str, crop_radius: usize) -> Self {
+    #[cfg(test)]
+    fn with_snippet(self, text: &str, crop_radius: usize) -> Self {
         self.with_snippet_named(text, "<input>", crop_radius)
     }
 
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn with_snippet_named(
-        self,
-        text: &str,
-        source_name: &str,
-        crop_radius: usize,
-    ) -> Self {
-        let source_name = sanitize_snippet_source_name(source_name);
-
-        // Avoid nesting snippet wrappers: keep the innermost error and rebuild the
-        // wrapper with freshly cropped source window.
-        let inner = match self {
-            Error::WithSnippet { error, .. } => *error,
-            other => other,
-        };
-
-        // Keep snippet coordinates aligned with parsers that ignore a leading UTF-8 BOM.
-        let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-
-        let regions = collect_snippet_regions(
-            &inner,
-            text,
-            source_name.as_ref(),
-            crate::de_snippet::LineMapping::Identity,
-            crop_radius,
-        );
-
-        Error::WithSnippet {
-            regions,
-            crop_radius,
-            error: Box::new(inner),
-        }
+    #[cfg(test)]
+    pub(crate) fn with_snippet_named(self, text: &str, name: &str, crop_radius: usize) -> Self {
+        self.with_snippet_offset_named(text, 1, name, crop_radius)
     }
 
-    #[cfg(feature = "include")]
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn with_additional_snippet_named(
-        mut self,
-        text: &str,
-        source_name: &str,
-        location: &Location,
-        crop_radius: usize,
-    ) -> Self {
-        let source_name = sanitize_snippet_source_name(source_name);
-
-        if crop_radius == 0 || *location == Location::UNKNOWN {
-            return self;
-        }
-
-        let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-        let mapping = crate::de_snippet::LineMapping::Identity;
-
-        let Some(region) =
-            cropped_region_for_location(text, source_name.as_ref(), location, mapping, crop_radius)
-        else {
-            return self;
-        };
-
-        if let Error::WithSnippet {
-            ref mut regions, ..
-        } = self
-        {
-            regions.push(region);
-        }
-        self
-    }
-
-    #[cfg(feature = "include")]
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn with_additional_snippet_offset_named(
-        mut self,
-        text: &str,
-        start_line: usize,
-        source_name: &str,
-        location: &Location,
-        crop_radius: usize,
-    ) -> Self {
-        let source_name = sanitize_snippet_source_name(source_name);
-
-        if crop_radius == 0 || *location == Location::UNKNOWN {
-            return self;
-        }
-
-        let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-        let mapping = crate::de_snippet::LineMapping::Offset { start_line };
-
-        let Some(region) =
-            cropped_region_for_location(text, source_name.as_ref(), location, mapping, crop_radius)
-        else {
-            return self;
-        };
-
-        if let Error::WithSnippet {
-            ref mut regions, ..
-        } = self
-        {
-            regions.push(region);
-        }
-        self
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn with_snippet_offset_named(
+    #[cfg(test)]
+    fn with_snippet_offset_named(
         self,
         text: &str,
         start_line: usize,
-        source_name: &str,
+        name: &str,
         crop_radius: usize,
     ) -> Self {
-        let source_name = sanitize_snippet_source_name(source_name);
-
-        let inner = match self {
-            Error::WithSnippet { error, .. } => *error,
-            other => other,
-        };
-
-        // Keep snippet coordinates aligned with parsers that ignore a leading UTF-8 BOM.
-        let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-
-        let regions = collect_snippet_regions(
-            &inner,
-            text,
-            source_name.as_ref(),
-            crate::de_snippet::LineMapping::Offset { start_line },
+        self.with_snippet_regions(
             crop_radius,
-        );
-
-        Error::WithSnippet {
-            regions,
-            crop_radius,
-            error: Box::new(inner),
-        }
+            |loc| {
+                cropped_region_for_location(
+                    text,
+                    name,
+                    &loc,
+                    crate::de_snippet::LineMapping::Offset { start_line },
+                    crop_radius,
+                )
+            },
+            [],
+        )
     }
 
     /// Provide "no snippet" version for cases when snippet rendering is not desired.
@@ -2313,6 +2122,19 @@ fn fmt_alias_windows(
     }
     writeln!(f)?;
     if let Some(region) = defined {
+        if use_loc.source_id() != def_loc.source_id() {
+            return region
+                .snippet(crop_radius, options)
+                .fmt_annotated(
+                    f,
+                    Level::NOTE,
+                    l10n,
+                    None,
+                    (&def_loc, &l10n.defined_window()),
+                    None,
+                )
+                .map(|_| ());
+        }
         writeln_anchor_intro(f, l10n, def_loc, region, options.line_offset)?;
         fmt_snippet_window_offset_or_fallback(
             f,
@@ -2454,18 +2276,7 @@ fn fmt_error_rendered(
 
             let l10n = options.formatter.localizer();
 
-            let Some(region) = pick_cropped_region(regions, &location) else {
-                // No window for the error's own source (an included source whose text was not
-                // retained): print the plain error, then the include sites as context.
-                fmt_error_plain_with_formatter(f, error, options.formatter, options.line_offset)?;
-                if location.source_id() != 0 {
-                    for extra_region in regions {
-                        extra_region.fmt_include_site(f, *crop_radius, options)?;
-                    }
-                }
-                return Ok(());
-            };
-
+            let region = pick_cropped_region(regions, &location);
             // Distinct alias locations can share a window when both markers are visible.
             let dual_locations = error.locations().filter(|locs| {
                 locs.reference_location != Location::UNKNOWN
@@ -2486,10 +2297,12 @@ fn fmt_error_rendered(
                     pick_cropped_region(regions, &locs.reference_location),
                     pick_cropped_region(regions, &locs.defined_location),
                 )?;
-            } else {
-                // Single location rendering.
+            } else if let Some(region) = region {
                 let ctx = region.snippet(*crop_radius, options);
                 ctx.fmt_or_fallback(f, Level::ERROR, l10n, msg.as_ref(), &location)?;
+            } else {
+                // A reader-backed include may only have text for the include sites.
+                fmt_error_plain_with_formatter(f, error, options.formatter, options.line_offset)?;
             }
 
             if let Some(location) = failing_location {
@@ -2509,7 +2322,7 @@ fn fmt_error_rendered(
             }
             for extra_region in regions {
                 let loc = extra_region.location;
-                if std::ptr::eq(extra_region, region)
+                if region.is_some_and(|primary| std::ptr::eq(extra_region, primary))
                     || failing_location == Some(loc)
                     || dual_locations.is_some_and(|locs| {
                         loc == locs.reference_location || loc == locs.defined_location
