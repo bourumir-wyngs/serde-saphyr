@@ -1587,7 +1587,7 @@ mod tests {
         }
 
         let yaml = "!include child.yaml\n";
-        let options = crate::options! {}.with_include_resolver(|req: crate::IncludeRequest| {
+        let options = crate::Options::default().with_include_resolver(|req| {
             Ok(crate::ResolvedInclude::new(
                 req.spec,
                 req.spec,
