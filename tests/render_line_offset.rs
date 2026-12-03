@@ -111,6 +111,22 @@ fn alias_use_definition_and_failing_value_all_receive_the_offset() {
 struct Bracketed;
 
 impl Localizer for Bracketed {
+    fn snippet_error_label(&self) -> Cow<'static, str> {
+        Cow::Borrowed("Fehler")
+    }
+
+    fn snippet_note_label(&self) -> Cow<'static, str> {
+        Cow::Borrowed("Hinweis\n")
+    }
+
+    fn unnamed_str_source(&self) -> &str {
+        "<Text>"
+    }
+
+    fn unnamed_reader_source(&self) -> &str {
+        "Datenstrom"
+    }
+
     fn attach_location<'a>(&self, base: Cow<'a, str>, loc: Location) -> Cow<'a, str> {
         Cow::Owned(format!("{base} [{}:{}]", loc.line(), loc.column()))
     }
@@ -128,6 +144,51 @@ impl Localizer for Bracketed {
         let loc = loc.expect("field location");
         format!("check {path} [{}:{}]", loc.line(), loc.column())
     }
+}
+
+#[test]
+fn snippet_titles_and_unnamed_sources_use_the_render_time_localizer() {
+    let yaml = "base: &b\n  port: eighty\ncopy: *b\n";
+    let formatter = DefaultMessageFormatter.with_localizer(&Bracketed);
+    for (error, source) in [
+        (
+            serde_saphyr::from_str::<AliasedPort>(yaml).unwrap_err(),
+            "<Text>",
+        ),
+        (
+            serde_saphyr::from_slice::<AliasedPort>(yaml.as_bytes()).unwrap_err(),
+            "<Text>",
+        ),
+        (
+            serde_saphyr::from_reader::<_, AliasedPort>(yaml.as_bytes()).unwrap_err(),
+            "Datenstrom",
+        ),
+    ] {
+        let rendered = error.render_with_formatter(&formatter);
+        assert!(rendered.starts_with("Fehler: "), "{rendered}");
+        assert!(rendered.contains("\nHinweis\\n: "), "{rendered}");
+        assert!(rendered.contains(&format!("--> {source}:3:7")), "{rendered}");
+        assert!(rendered.contains(&format!("--> {source}:2:9")), "{rendered}");
+
+        let named = error.render_with_options(serde_saphyr::render_options! {
+            formatter: &formatter,
+            source_name: Some("input"),
+        });
+        assert!(named.contains("--> input:3:7"), "{named}");
+        assert!(named.contains("--> input:2:9"), "{named}");
+    }
+}
+
+#[test]
+fn renaming_a_stored_root_region_preserves_the_supplied_name() {
+    let mut error = serde_saphyr::from_str::<u8>("eighty").unwrap_err();
+    let Error::WithSnippet { regions, .. } = &mut error else {
+        panic!("expected a stored snippet");
+    };
+    regions[0].source_name = "input".to_owned();
+    let formatter = DefaultMessageFormatter.with_localizer(&Bracketed);
+    let rendered = error.render_with_formatter(&formatter);
+    assert!(rendered.contains("--> input:1:1"), "{rendered}");
 }
 
 #[test]
@@ -170,6 +231,26 @@ fn custom_message_is_preserved_and_unknown_locations_stay_unknown() {
     for snippets in [SnippetMode::Off, SnippetMode::Auto] {
         assert_eq!(render(&error, snippets), error.to_string());
     }
+}
+
+#[cfg(feature = "include")]
+#[test]
+fn included_file_named_input_keeps_its_name_with_a_custom_localizer() {
+    use serde_saphyr::{IncludeRequest, InputSource, ResolvedInclude};
+
+    let options = serde_saphyr::Options::default().with_include_resolver(|_: IncludeRequest| {
+        Ok(ResolvedInclude::new(
+            "child-id",
+            "<input>",
+            InputSource::from_string("eighty\n".to_owned()),
+        ))
+    });
+    let error = serde_saphyr::from_str_with_options::<Port>("port: !include child\n", options)
+        .unwrap_err();
+    let formatter = DefaultMessageFormatter.with_localizer(&Bracketed);
+    let rendered = error.render_with_formatter(&formatter);
+    assert!(rendered.contains("--> <input>:1:1"), "{rendered}");
+    assert!(rendered.contains("--> <Text>:1:16"), "{rendered}");
 }
 
 #[cfg(feature = "include")]

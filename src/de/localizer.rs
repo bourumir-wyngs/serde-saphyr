@@ -223,6 +223,26 @@ pub trait Localizer {
 
     // ---------------- Validation snippets / diagnostic labels ----------------
 
+    /// Severity name at the start of a native error title, before its colon.
+    fn snippet_error_label(&self) -> Cow<'static, str> {
+        Cow::Borrowed("error")
+    }
+
+    /// Severity name at the start of a native note title, before its colon.
+    fn snippet_note_label(&self) -> Cow<'static, str> {
+        Cow::Borrowed("note")
+    }
+
+    /// Display name for an unnamed root source parsed from a string or slice.
+    fn unnamed_str_source(&self) -> &str {
+        "<input>"
+    }
+
+    /// Display name for an unnamed root source parsed from a reader.
+    fn unnamed_reader_source(&self) -> &str {
+        "input"
+    }
+
     /// Legacy label for a snippet window at the “definition” site.
     ///
     /// Retained for compatibility. Built-in validation snippets now use the actual source

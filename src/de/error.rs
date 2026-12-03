@@ -266,10 +266,10 @@ pub struct RenderOptions<'a> {
     pub line_offset: u64,
     /// Display name for the root YAML source in snippet headers.
     ///
-    /// Defaults to `None`, preserving the recorded source names. `Some(name)`
-    /// overrides the root name, including miette's `file` argument, while included
-    /// sources keep their own names. The name is borrowed and escaped for display;
-    /// an empty name is used verbatim. Stored error data is unchanged.
+    /// With `None`, native snippets use the formatter's name for anonymous input
+    /// and miette uses its explicit `file` argument. `Some(name)` overrides the
+    /// root name in both renderers. Included sources keep their own names. The
+    /// name is borrowed and escaped for display. An empty name is used verbatim.
     ///
     /// Plain messages have no source-name headers, so this option has no effect
     /// when snippets are disabled or unavailable.
@@ -304,20 +304,6 @@ impl<'a> RenderOptions<'a> {
             line_offset: 0,
             source_name: None,
         }
-    }
-}
-
-/// Choose the displayed name using the snippet's source identity, rather than its
-/// filename: a root and an included source can legitimately have the same name.
-fn display_source_name<'a>(
-    location: Location,
-    recorded_name: &'a str,
-    root_name: Option<&'a str>,
-) -> &'a str {
-    if location.source_id() <= 1 {
-        root_name.unwrap_or(recorded_name)
-    } else {
-        recorded_name
     }
 }
 
@@ -380,6 +366,25 @@ pub(crate) fn render_line_offset(err: &Error, requested: u64) -> u64 {
     requested.min((u32::MAX as u64).saturating_sub(max_line(err).saturating_add(2)))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnonymousSource {
+    Str,
+    Reader,
+}
+
+impl AnonymousSource {
+    fn name(self, localizer: &dyn Localizer) -> &str {
+        match self {
+            Self::Str => localizer.unnamed_str_source(),
+            Self::Reader => localizer.unnamed_reader_source(),
+        }
+    }
+
+    pub(crate) fn default_name(self) -> &'static str {
+        self.name(&DEFAULT_ENGLISH_LOCALIZER)
+    }
+}
+
 /// Cropped YAML source window stored inside [`Error::WithSnippet`].
 ///
 /// The window is described in terms of the original (absolute) 1-based line numbers.
@@ -389,7 +394,7 @@ pub(crate) fn render_line_offset(err: &Error, requested: u64) -> u64 {
 pub struct CroppedRegion {
     /// Cropped source text, or an empty string when only the source name is available.
     pub text: String,
-    /// Source name/path displayed in snippet headers.
+    /// Recorded source name or the default name of an anonymous input.
     pub source_name: String,
     /// The 1-based line number in the *original* input where `text` starts.
     pub start_line: usize,
@@ -397,6 +402,7 @@ pub struct CroppedRegion {
     pub end_line: usize,
     /// The location to point to in this region.
     pub location: Location,
+    pub(crate) anonymous_source: Option<AnonymousSource>,
 }
 
 impl CroppedRegion {
@@ -412,6 +418,7 @@ impl CroppedRegion {
         Self {
             text: text.into(),
             source_name: source_name.into(),
+            anonymous_source: None,
             start_line,
             end_line,
             location,
@@ -430,22 +437,33 @@ impl CroppedRegion {
         )
     }
 
+    pub(crate) fn anonymous_root(&self) -> Option<AnonymousSource> {
+        // Callers may replace the public source_name after parsing.
+        self.anonymous_source.filter(|source| {
+            self.location.source_id() <= 1 && self.source_name == source.default_name()
+        })
+    }
+
+    fn display_name<'a>(&'a self, options: RenderOptions<'a>) -> &'a str {
+        if self.location.source_id() <= 1 {
+            if let Some(name) = options.source_name {
+                return name;
+            }
+            if let Some(source) = self.anonymous_root() {
+                return source.name(options.formatter.localizer());
+            }
+        }
+        &self.source_name
+    }
+
     fn snippet<'a>(
         &'a self,
         crop_radius: usize,
         options: RenderOptions<'a>,
     ) -> crate::de_snippet::Snippet<'a> {
-        crate::de_snippet::Snippet::new(
-            self.text.as_str(),
-            display_source_name(
-                self.location,
-                self.source_name.as_str(),
-                options.source_name,
-            ),
-            crop_radius,
-        )
-        .with_offset(self.start_line)
-        .with_line_offset(options.line_offset)
+        crate::de_snippet::Snippet::new(self.text.as_str(), self.display_name(options), crop_radius)
+            .with_offset(self.start_line)
+            .with_line_offset(options.line_offset)
     }
 
     fn fmt_include_site(
@@ -536,6 +554,7 @@ pub(crate) fn cropped_region_for_location(
     Some(CroppedRegion {
         text: cropped,
         source_name: sanitize_snippet_source_name(source_name).into_owned(),
+        anonymous_source: None,
         start_line,
         end_line,
         location: *location,

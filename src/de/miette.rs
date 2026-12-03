@@ -75,8 +75,9 @@ pub fn to_miette_report_with_formatter(
 /// number range, as with [`Error::render_with_options`].
 ///
 /// `source_name`, when set, overrides both `file` and stored snippet names for the
-/// root source. Included sources retain their own names. Control characters in
-/// display names are escaped.
+/// root source. Anonymous root snippets use `file` when there is no override.
+/// Included sources retain their own names. Control characters in display names
+/// are escaped.
 ///
 /// Setting [`crate::SnippetMode::Off`] uses plain rendering, including location
 /// suffixes, without source snippets or labels.
@@ -674,8 +675,11 @@ fn get_source_and_span(
         padded_text.push_str(&region.text);
         let padded_text = sanitize_terminal_snippet_preserve_len(padded_text);
 
-        let source_name =
-            sanitize_message_text(Cow::Borrowed(region.source_name.as_str())).into_owned();
+        let source_name = if region.anonymous_root().is_some() {
+            Cow::Borrowed(src.name())
+        } else {
+            sanitize_message_text(Cow::Borrowed(region.source_name.as_str()))
+        };
         let synthetic_src = Arc::new(NamedSource::new(source_name, padded_text.clone()));
 
         let mut byte_off = 0;
@@ -928,6 +932,8 @@ mod tests {
             let original_error = format!("{error:?}");
             for error in [&error, error.without_snippet()] {
                 let baseline = to_miette_report(error, yaml, "fallback.yaml");
+                let baseline = baseline.downcast_ref::<ErrorDiagnostic>().unwrap();
+                assert_eq!(baseline.src.name(), "fallback.yaml");
                 for (source_name, expected_name) in [
                     (Some("article.md"), Some("article.md")),
                     (
@@ -944,7 +950,7 @@ mod tests {
                         crate::render_options! { line_offset: 9999, source_name: source_name },
                     );
                     assert_source_display(
-                        baseline.downcast_ref::<ErrorDiagnostic>().unwrap(),
+                        baseline,
                         report.downcast_ref::<ErrorDiagnostic>().unwrap(),
                         9999,
                         expected_name,
@@ -1373,6 +1379,7 @@ mod tests {
             CroppedRegion {
                 text: "a: 1\nbad: parent_value\n".to_string(),
                 source_name: "parent.yaml".to_string(),
+                anonymous_source: None,
                 start_line: 1,
                 end_line: 2,
                 location: Location {
@@ -1385,6 +1392,7 @@ mod tests {
             CroppedRegion {
                 text: "x: 1\nbad: child_value\n".to_string(),
                 source_name: "child.yaml".to_string(),
+                anonymous_source: None,
                 start_line: 1,
                 end_line: 2,
                 location: Location {
@@ -1415,6 +1423,7 @@ mod tests {
         let regions = vec![CroppedRegion {
             text: "x: 1\nbad: region_value\n".to_string(),
             source_name: "region.yaml".to_string(),
+            anonymous_source: None,
             start_line: 1,
             end_line: 2,
             location: Location {
@@ -1448,6 +1457,7 @@ mod tests {
             CroppedRegion {
                 text: "root: 1\nconflict: root_value\n".to_string(),
                 source_name: "root.yaml".to_string(),
+                anonymous_source: None,
                 start_line: 1,
                 end_line: 2,
                 location: Location {
@@ -1460,6 +1470,7 @@ mod tests {
             CroppedRegion {
                 text: "foo: 1\nconflict: include_value\n".to_string(),
                 source_name: "child.yaml".to_string(),
+                anonymous_source: None,
                 start_line: 1,
                 end_line: 2,
                 location: Location {
@@ -1491,6 +1502,7 @@ mod tests {
         let regions = vec![CroppedRegion {
             text: "a:".to_string(),
             source_name: "snippet.yaml".to_string(),
+            anonymous_source: None,
             start_line: 1,
             end_line: 1,
             location: Location {
@@ -1520,6 +1532,7 @@ mod tests {
         let regions = vec![CroppedRegion {
             text: "field: \x1B]0;malicious title\x07\n".to_string(),
             source_name: "snippet.yaml".to_string(),
+            anonymous_source: None,
             start_line: 1,
             end_line: 1,
             location,
@@ -1551,6 +1564,7 @@ mod tests {
             regions: vec![CroppedRegion {
                 text: "bad: value\n".to_string(),
                 source_name: "input.yaml".to_string(),
+                anonymous_source: None,
                 start_line: 1,
                 end_line: 1,
                 location: Location {
@@ -1744,6 +1758,7 @@ mod tests {
                 CroppedRegion {
                     text: "x: 1\nbad: parent_value\n".to_string(),
                     source_name: "dup.yaml".to_string(),
+                    anonymous_source: None,
                     start_line: 1,
                     end_line: 2,
                     location: Location {
@@ -1756,6 +1771,7 @@ mod tests {
                 CroppedRegion {
                     text: "x: 1\nbad: child_value\n".to_string(),
                     source_name: "dup.yaml".to_string(),
+                    anonymous_source: None,
                     start_line: 1,
                     end_line: 2,
                     location: Location {

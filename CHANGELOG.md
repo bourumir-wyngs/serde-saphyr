@@ -2,6 +2,10 @@
 
 ## 3.0.0-rc.3 Unreleased
 
+Native diagnostic titles and unnamed root sources now use the formatter's
+`Localizer` for the severity labels (`error`, `note`) and the default source
+names (`<input>` for strings and slices, `input` for readers).
+
 ### Alias diagnostics
 
 Deserialization and validation errors now mark the alias use and anchor

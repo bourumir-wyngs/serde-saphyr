@@ -838,8 +838,17 @@ impl<'a> Snippet<'a> {
         if let Some(msg) = title_message {
             let loc_prefix =
                 sanitize_message_text(Cow::Owned(l10n.snippet_location_prefix(displayed_location)));
-            let title =
-                Group::with_title(level.clone().primary_title(format!("{loc_prefix}: {msg}")));
+            let severity = if level == Level::NOTE {
+                l10n.snippet_note_label()
+            } else {
+                l10n.snippet_error_label()
+            };
+            let title = Group::with_title(
+                level
+                    .clone()
+                    .with_name(sanitize_message_text(severity))
+                    .primary_title(format!("{loc_prefix}: {msg}")),
+            );
             writeln!(f, "{}", SNIPPET_RENDERER.render(&[title]))?;
         }
         // A snippet path makes annotate-snippets derive the origin column from the

@@ -5,6 +5,7 @@ use serde_core::de::DeserializeOwned;
 use super::with_deserializer::deserialize_document_unless_null;
 use super::{Error, Events, Options, ring_reader};
 use crate::budget::EnforcingPolicy;
+use crate::de_error::AnonymousSource;
 use crate::live_events::LiveEvents;
 
 #[cfg(all(feature = "deserialize", feature = "include"))]
@@ -140,11 +141,10 @@ where
 }
 
 #[cfg(feature = "deserialize")]
-#[derive(Clone, Copy)]
-struct SourceFragment<'a> {
+struct RootFragment<'a> {
     text: &'a str,
     start_line: usize,
-    source_name: &'a str,
+    source: AnonymousSource,
 }
 
 #[cfg(feature = "deserialize")]
@@ -168,10 +168,10 @@ impl<'a> StrSnippetContext<'a> {
         if !self.with_snippet {
             return err;
         }
-        let root = SourceFragment {
+        let root = RootFragment {
             text: self.input,
             start_line: 1,
-            source_name: "<input>",
+            source: AnonymousSource::Str,
         };
         attach_source_snippets(err, root, src, self.crop_radius)
     }
@@ -228,10 +228,10 @@ impl<R: Read> ReaderSnippetContext<R> {
             Ok(snapshot) => {
                 let (lines, start_line) = snapshot.snippet_lines();
                 let text = String::from_utf8_lossy(lines);
-                let root = SourceFragment {
+                let root = RootFragment {
                     text: text.as_ref(),
                     start_line,
-                    source_name: "input",
+                    source: AnonymousSource::Reader,
                 };
                 attach_source_snippets(err, root, src, *crop_radius)
             }
@@ -243,7 +243,7 @@ impl<R: Read> ReaderSnippetContext<R> {
 #[cfg(feature = "deserialize")]
 fn attach_source_snippets(
     err: Error,
-    root: SourceFragment<'_>,
+    root: RootFragment<'_>,
     #[allow(unused_variables)] events: &LiveEvents<'_>,
     crop_radius: usize,
 ) -> Error {
@@ -251,32 +251,30 @@ fn attach_source_snippets(
         return err;
     }
     let region_for = |location: crate::Location, _keep_origin: bool| {
-        let source = root;
-        #[cfg(feature = "include")]
-        let source = if location.source_id() > 1 {
-            let recorded = events.recorded_source(location.source_id())?;
-            let Some(text) = recorded.text.as_deref() else {
-                return _keep_origin.then(|| {
-                    crate::de_error::CroppedRegion::origin_only(&recorded.name, location)
-                });
-            };
-            SourceFragment {
+        let crop = |text: &str, name: &str, start_line| {
+            crate::de_error::cropped_region_for_location(
                 text,
-                start_line: 1,
-                source_name: &recorded.name,
-            }
-        } else {
-            source
+                name,
+                &location,
+                crate::de_snippet::LineMapping::Offset { start_line },
+                crop_radius,
+            )
         };
-        crate::de_error::cropped_region_for_location(
-            source.text,
-            source.source_name,
-            &location,
-            crate::de_snippet::LineMapping::Offset {
-                start_line: source.start_line,
-            },
-            crop_radius,
-        )
+        #[cfg(feature = "include")]
+        if location.source_id() > 1 {
+            let recorded = events.recorded_source(location.source_id())?;
+            return match recorded.text.as_deref() {
+                Some(text) => crop(text, &recorded.name, 1),
+                None if _keep_origin => Some(crate::de_error::CroppedRegion::origin_only(
+                    &recorded.name,
+                    location,
+                )),
+                None => None,
+            };
+        }
+        let mut region = crop(root.text, root.source.default_name(), root.start_line)?;
+        region.anonymous_source = Some(root.source);
+        Some(region)
     };
 
     #[cfg(feature = "include")]
