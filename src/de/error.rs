@@ -2168,9 +2168,12 @@ fn fmt_alias_windows(
                 )
                 .map(|_| ());
         }
-        region
-            .snippet(crop_radius, options)
-            .fmt_anchor_definition(f, l10n, &def_loc, &l10n.defined_window())
+        region.snippet(crop_radius, options).fmt_anchor_definition(
+            f,
+            l10n,
+            &def_loc,
+            &l10n.defined_window(),
+        )
     } else {
         let location = display_location(def_loc, options.line_offset);
         fmt_with_location(f, l10n, &l10n.defined_window(), &location)

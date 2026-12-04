@@ -178,8 +178,14 @@ fn snippet_titles_and_unnamed_sources_use_the_render_time_localizer() {
         let rendered = error.render_with_formatter(&formatter);
         assert!(rendered.starts_with("Fehler: "), "{rendered}");
         assert!(rendered.contains("\nHinweis\\n: "), "{rendered}");
-        assert!(rendered.contains(&format!("--> {source}:3:7")), "{rendered}");
-        assert!(rendered.contains(&format!("--> {source}:2:9")), "{rendered}");
+        assert!(
+            rendered.contains(&format!("--> {source}:3:7")),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!("--> {source}:2:9")),
+            "{rendered}"
+        );
 
         let named = error.render_with_options(serde_saphyr::render_options! {
             formatter: &formatter,
@@ -258,8 +264,8 @@ fn included_file_named_input_keeps_its_name_with_a_custom_localizer() {
             InputSource::from_string("eighty\n".to_owned()),
         ))
     });
-    let error = serde_saphyr::from_str_with_options::<Port>("port: !include child\n", options)
-        .unwrap_err();
+    let error =
+        serde_saphyr::from_str_with_options::<Port>("port: !include child\n", options).unwrap_err();
     let localizer = Bracketed::default();
     let formatter = DefaultMessageFormatter.with_localizer(&localizer);
     let rendered = error.render_with_formatter(&formatter);
