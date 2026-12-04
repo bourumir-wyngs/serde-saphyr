@@ -234,13 +234,13 @@ pub trait Localizer {
     }
 
     /// Display name for an unnamed root source parsed from a string or slice.
-    fn unnamed_str_source(&self) -> &str {
-        "<input>"
+    fn unnamed_str_source(&self) -> Cow<'_, str> {
+        Cow::Borrowed("<input>")
     }
 
     /// Display name for an unnamed root source parsed from a reader.
-    fn unnamed_reader_source(&self) -> &str {
-        "input"
+    fn unnamed_reader_source(&self) -> Cow<'_, str> {
+        Cow::Borrowed("input")
     }
 
     /// Legacy label for a snippet window at the “definition” site.

@@ -373,14 +373,14 @@ pub(crate) enum AnonymousSource {
 }
 
 impl AnonymousSource {
-    fn name(self, localizer: &dyn Localizer) -> &str {
+    fn name(self, localizer: &dyn Localizer) -> Cow<'_, str> {
         match self {
             Self::Str => localizer.unnamed_str_source(),
             Self::Reader => localizer.unnamed_reader_source(),
         }
     }
 
-    pub(crate) fn default_name(self) -> &'static str {
+    pub(crate) fn default_name(self) -> Cow<'static, str> {
         self.name(&DEFAULT_ENGLISH_LOCALIZER)
     }
 }
@@ -440,20 +440,20 @@ impl CroppedRegion {
     pub(crate) fn anonymous_root(&self) -> Option<AnonymousSource> {
         // Callers may replace the public source_name after parsing.
         self.anonymous_source.filter(|source| {
-            self.location.source_id() <= 1 && self.source_name == source.default_name()
+            self.location.source_id() <= 1 && self.source_name == source.default_name().as_ref()
         })
     }
 
-    fn display_name<'a>(&'a self, options: RenderOptions<'a>) -> &'a str {
+    fn display_name<'a>(&'a self, options: RenderOptions<'a>) -> Cow<'a, str> {
         if self.location.source_id() <= 1 {
             if let Some(name) = options.source_name {
-                return name;
+                return Cow::Borrowed(name);
             }
             if let Some(source) = self.anonymous_root() {
                 return source.name(options.formatter.localizer());
             }
         }
-        &self.source_name
+        Cow::Borrowed(&self.source_name)
     }
 
     fn snippet<'a>(

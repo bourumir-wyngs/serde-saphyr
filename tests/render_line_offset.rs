@@ -108,7 +108,17 @@ fn alias_use_definition_and_failing_value_all_receive_the_offset() {
     }
 }
 
-struct Bracketed;
+struct Bracketed {
+    text_source: String,
+}
+
+impl Default for Bracketed {
+    fn default() -> Self {
+        Self {
+            text_source: "<Text>".to_owned(),
+        }
+    }
+}
 
 impl Localizer for Bracketed {
     fn snippet_error_label(&self) -> Cow<'static, str> {
@@ -119,12 +129,12 @@ impl Localizer for Bracketed {
         Cow::Borrowed("Hinweis\n")
     }
 
-    fn unnamed_str_source(&self) -> &str {
-        "<Text>"
+    fn unnamed_str_source(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.text_source)
     }
 
-    fn unnamed_reader_source(&self) -> &str {
-        "Datenstrom"
+    fn unnamed_reader_source(&self) -> Cow<'_, str> {
+        Cow::Owned(format!("Datenstrom\n{}", self.text_source))
     }
 
     fn attach_location<'a>(&self, base: Cow<'a, str>, loc: Location) -> Cow<'a, str> {
@@ -149,7 +159,8 @@ impl Localizer for Bracketed {
 #[test]
 fn snippet_titles_and_unnamed_sources_use_the_render_time_localizer() {
     let yaml = "base: &b\n  port: eighty\ncopy: *b\n";
-    let formatter = DefaultMessageFormatter.with_localizer(&Bracketed);
+    let localizer = Bracketed::default();
+    let formatter = DefaultMessageFormatter.with_localizer(&localizer);
     for (error, source) in [
         (
             serde_saphyr::from_str::<AliasedPort>(yaml).unwrap_err(),
@@ -161,7 +172,7 @@ fn snippet_titles_and_unnamed_sources_use_the_render_time_localizer() {
         ),
         (
             serde_saphyr::from_reader::<_, AliasedPort>(yaml.as_bytes()).unwrap_err(),
-            "Datenstrom",
+            "Datenstrom\\n<Text>",
         ),
     ] {
         let rendered = error.render_with_formatter(&formatter);
@@ -186,7 +197,8 @@ fn renaming_a_stored_root_region_preserves_the_supplied_name() {
         panic!("expected a stored snippet");
     };
     regions[0].source_name = "input".to_owned();
-    let formatter = DefaultMessageFormatter.with_localizer(&Bracketed);
+    let localizer = Bracketed::default();
+    let formatter = DefaultMessageFormatter.with_localizer(&localizer);
     let rendered = error.render_with_formatter(&formatter);
     assert!(rendered.contains("--> input:1:1"), "{rendered}");
 }
@@ -195,7 +207,8 @@ fn renaming_a_stored_root_region_preserves_the_supplied_name() {
 fn custom_localizer_receives_shifted_alias_locations() {
     let error =
         serde_saphyr::from_str::<AliasedPort>("base: &b\n  port: eighty\ncopy: *b\n").unwrap_err();
-    let formatter = DefaultMessageFormatter.with_localizer(&Bracketed);
+    let localizer = Bracketed::default();
+    let formatter = DefaultMessageFormatter.with_localizer(&localizer);
     let rendered = error.render_with_options(serde_saphyr::render_options! {
         formatter: &formatter,
         line_offset: LINE_OFFSET,
@@ -247,7 +260,8 @@ fn included_file_named_input_keeps_its_name_with_a_custom_localizer() {
     });
     let error = serde_saphyr::from_str_with_options::<Port>("port: !include child\n", options)
         .unwrap_err();
-    let formatter = DefaultMessageFormatter.with_localizer(&Bracketed);
+    let localizer = Bracketed::default();
+    let formatter = DefaultMessageFormatter.with_localizer(&localizer);
     let rendered = error.render_with_formatter(&formatter);
     assert!(rendered.contains("--> <input>:1:1"), "{rendered}");
     assert!(rendered.contains("--> <Text>:1:16"), "{rendered}");
@@ -328,7 +342,8 @@ mod validation {
         assert!(snippet.contains("10000 | a: \"\""), "{snippet}");
         assert!(snippet.contains("10001 | b: \"\""), "{snippet}");
 
-        let formatter = DefaultMessageFormatter.with_localizer(&Bracketed);
+        let localizer = Bracketed::default();
+        let formatter = DefaultMessageFormatter.with_localizer(&localizer);
         let localized = error.render_with_options(serde_saphyr::render_options! {
             formatter: &formatter,
             line_offset: LINE_OFFSET,

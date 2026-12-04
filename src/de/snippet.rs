@@ -11,16 +11,13 @@ use crate::Location;
 use crate::de_error::{display_location, sanitize_message_text};
 use crate::localizer::Localizer;
 
-/// Borrowed YAML source information used for snippet rendering.
-///
-/// This is intentionally lightweight (borrows `&str`s) so we can format errors without
-/// storing the whole YAML input inside error values.
-#[derive(Clone, Copy, Debug)]
+/// Source text and display name used to render a snippet.
+#[derive(Clone, Debug)]
 pub(crate) struct SnippetSource<'a> {
     /// The YAML text to render a snippet from.
     pub(crate) text: &'a str,
     /// Display path/name for the snippet header (e.g. `"<input>"`, `"config.yaml"`).
-    pub(crate) path: &'a str,
+    pub(crate) path: Cow<'a, str>,
 }
 
 /// Mapping from absolute YAML line numbers (stored in [`Location`]) to the line numbering
@@ -664,9 +661,7 @@ mod tests {
 /// - the snippet source (`text` + display `path`),
 /// - how to interpret line numbers (`mapping`),
 /// - and horizontal cropping policy (`crop_radius`).
-///
-/// This is passed by value (Copy) to keep call sites concise and to avoid long argument lists.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Snippet<'a> {
     secondary_origin: bool,
     pub(crate) source: SnippetSource<'a>,
@@ -681,10 +676,13 @@ pub(crate) struct Snippet<'a> {
 impl<'a> Snippet<'a> {
     #[inline]
     /// Create a snippet renderer configuration for a full-text source (line numbers start at 1).
-    pub(crate) fn new(text: &'a str, path: &'a str, crop_radius: usize) -> Self {
+    pub(crate) fn new(text: &'a str, path: impl Into<Cow<'a, str>>, crop_radius: usize) -> Self {
         Self {
             secondary_origin: false,
-            source: SnippetSource { text, path },
+            source: SnippetSource {
+                text,
+                path: path.into(),
+            },
             mapping: LineMapping::Identity,
             line_offset: 0,
             crop_radius,
@@ -792,7 +790,7 @@ impl<'a> Snippet<'a> {
         let (location, label) = primary;
         let title_message = title_message.map(|msg| sanitize_message_text(Cow::Borrowed(msg)));
         let label = sanitize_message_text(Cow::Borrowed(label));
-        let source_path = sanitize_message_text(Cow::Borrowed(self.source.path));
+        let source_path = sanitize_message_text(self.source.path);
 
         let fallback = title_message.as_deref().unwrap_or(&label);
         if location == &Location::UNKNOWN {

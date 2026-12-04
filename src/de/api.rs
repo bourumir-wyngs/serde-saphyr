@@ -272,7 +272,8 @@ fn attach_source_snippets(
                 None => None,
             };
         }
-        let mut region = crop(root.text, root.source.default_name(), root.start_line)?;
+        let name = root.source.default_name();
+        let mut region = crop(root.text, name.as_ref(), root.start_line)?;
         region.anonymous_source = Some(root.source);
         Some(region)
     };
