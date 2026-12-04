@@ -223,6 +223,26 @@ pub trait Localizer {
 
     // ---------------- Validation snippets / diagnostic labels ----------------
 
+    /// Severity name at the start of a native error title, before its colon.
+    fn snippet_error_label(&self) -> Cow<'static, str> {
+        Cow::Borrowed("error")
+    }
+
+    /// Severity name at the start of a native note title, before its colon.
+    fn snippet_note_label(&self) -> Cow<'static, str> {
+        Cow::Borrowed("note")
+    }
+
+    /// Display name for an unnamed root source parsed from a string or slice.
+    fn unnamed_str_source(&self) -> Cow<'_, str> {
+        Cow::Borrowed("<input>")
+    }
+
+    /// Display name for an unnamed root source parsed from a reader.
+    fn unnamed_reader_source(&self) -> Cow<'_, str> {
+        Cow::Borrowed("input")
+    }
+
     /// Legacy label for a snippet window at the “definition” site.
     ///
     /// Retained for compatibility. Built-in validation snippets now use the actual source
@@ -251,7 +271,7 @@ pub trait Localizer {
         Cow::Borrowed("the value is used here")
     }
 
-    /// Label used for the secondary snippet window that points at the anchor definition.
+    /// Label for the anchor definition in a shared or separate snippet window.
     /// Also used for validation definitions and definition-only locations in miette.
     ///
     /// For the separate anchor-definition label in miette alias diagnostics, also override
@@ -272,8 +292,7 @@ pub trait Localizer {
 
     /// Message identifying an include site in a diagnostic.
     ///
-    /// Used by miette related diagnostics and plain snippet headings. The plain snippet
-    /// renderer adds a trailing colon.
+    /// Used by miette related diagnostics and as the label on include-site snippet markers.
     ///
     /// Default: `"included from here"` (without a trailing colon).
     fn included_from_here(&self) -> Cow<'static, str> {
@@ -301,8 +320,7 @@ pub trait Localizer {
         format!("invalid here, {base}")
     }
 
-    /// Intro line printed between the primary and secondary snippet windows for
-    /// anchor/alias (“indirect value”) cases.
+    /// Introduces an anchor definition shown in a separate excerpt from the same source as the alias.
     ///
     /// Default:
     /// `"  | This value comes indirectly from the anchor at line {line} column {column}:"`.

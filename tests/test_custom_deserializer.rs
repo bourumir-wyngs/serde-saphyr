@@ -102,7 +102,7 @@ value: *a
         "reference location should be line 3"
     );
 
-    // Defined location is where the anchor is defined (&a on line 2)
+    // The definition location points to the quoted scalar on line 2.
     assert_eq!(
         locations.defined_location.line(),
         2,
@@ -111,13 +111,19 @@ value: *a
 
     assert_custom_message(&err, "oh noes");
 
-    // The display should mention both locations
-    let msg = err.to_string();
-    assert!(msg.contains("line 3"), "error should mention use-site line");
-    assert!(
-        msg.contains("line 2"),
-        "error should mention definition-site line"
-    );
+    let rendered = err.to_string();
+    let mut lines = rendered.lines();
+    for (row, token, label) in [
+        ("2 | ", "\"will fail\"", "^ defined here"),
+        ("3 | ", "*a", "^ the value is used here"),
+    ] {
+        let source = lines
+            .find(|line| line.starts_with(row))
+            .expect("source row");
+        let marker = lines.next().expect("marker row");
+        let column = source.find(token).expect("source token");
+        assert_eq!(marker.find(label), Some(column), "{rendered}");
+    }
 }
 
 /// Custom deserializer errors in newtype enum variants should include YAML location.

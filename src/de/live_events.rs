@@ -1829,6 +1829,18 @@ impl LiveEvents<'_> {
     }
 
     #[cfg(feature = "include")]
+    pub(crate) fn recorded_source(
+        &self,
+        source_id: u32,
+    ) -> Option<&crate::include_stack::RecordedSource<'_>> {
+        match &self.parser {
+            GranitParser::StringParser(stack) | GranitParser::StreamParser(stack) => {
+                stack.resolved_sources.get(&source_id)
+            }
+        }
+    }
+
+    #[cfg(feature = "include")]
     pub(crate) fn recorded_source_chain(
         &self,
         source_id: u32,

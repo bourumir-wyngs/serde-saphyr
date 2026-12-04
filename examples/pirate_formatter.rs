@@ -294,7 +294,7 @@ fn main() {
         );
     }
 
-    // Example 7: Validation with dual-snippet (anchor + alias)
+    // Example 7: Validation of an aliased value
     // The invalid value is defined with an anchor and referenced via alias,
     // so the error shows both where the alias is used and where the anchor defined the value.
     #[cfg(feature = "garde")]
@@ -312,7 +312,7 @@ fn main() {
 
         // The anchor &short defines "x" (too short), and *short references it for nickname
         let yaml = "name: &short \"x\"\nnickname: *short\n";
-        println!("\n\n--- Attempting to parse YAML with garde validation error (dual-snippet) ---");
+        println!("\n\n--- garde validation of an aliased nickname ---");
         println!("{}", yaml.trim());
 
         let err = serde_saphyr::from_str_with_options_valid::<Cfg>(
@@ -346,9 +346,7 @@ fn main() {
 
         // The anchor &short defines "x" (too short), and *short references it for nickname
         let yaml = "name: &short \"x\"\nnickname: *short\n";
-        println!(
-            "\n\n--- Attempting to parse YAML with validator validation error (dual-snippet) ---"
-        );
+        println!("\n\n--- validator validation of an aliased nickname ---");
         println!("{}", yaml.trim());
 
         let err = serde_saphyr::from_str_with_options_validate::<Cfg>(

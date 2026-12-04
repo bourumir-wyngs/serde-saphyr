@@ -48,7 +48,7 @@ fn test_include_error_snippet() {
     assert!(result.is_err());
     let err_str = result.unwrap_err().to_string();
 
-    assert!(err_str.contains("included from here:"));
+    assert!(err_str.contains("^ included from here"));
     assert!(err_str.contains("b: !include included.yaml"));
     assert!(err_str.contains("string"));
 }
@@ -83,7 +83,7 @@ fn test_include_error_snippet_from_reader_with_options() {
     let result: Result<Config, _> = from_reader_with_options(reader, options);
     assert!(result.is_err());
     let err_str = result.unwrap_err().to_string();
-    assert!(err_str.contains("included from here:"));
+    assert!(err_str.contains("^ included from here"));
     assert!(err_str.contains("b: !include included.yaml"));
     assert!(err_str.contains("string"));
 }
@@ -122,7 +122,7 @@ fn test_include_error_snippet_with_deserializer_helpers() {
         });
     assert!(str_result.is_err());
     let str_err = str_result.unwrap_err().to_string();
-    assert!(str_err.contains("included from here:"));
+    assert!(str_err.contains("^ included from here"));
     assert!(str_err.contains("b: !include included.yaml"));
     assert!(str_err.contains("string"));
 
@@ -134,11 +134,124 @@ fn test_include_error_snippet_with_deserializer_helpers() {
     assert!(reader_result.is_err());
     let reader_err = reader_result.unwrap_err().to_string();
     assert!(
-        reader_err.contains("included from here:"),
+        reader_err.contains("^ included from here"),
         "unexpected reader helper diagnostic: {reader_err}"
     );
     assert!(reader_err.contains("b: !include included.yaml"));
     assert!(reader_err.contains("string"));
+}
+
+fn distant_alias_options() -> serde_saphyr::Options {
+    serde_saphyr::options! {}.with_include_resolver(|req: IncludeRequest| {
+        assert_eq!(req.spec, "child.yaml");
+        Ok(ResolvedInclude::new(
+            req.spec,
+            req.spec,
+            serde_saphyr::InputSource::from_string("name: &n x\n# gap\n# gap\nport: *n\n".into()),
+        ))
+    })
+}
+
+fn assert_separate_definition_before_include(error: serde_saphyr::Error) {
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains("1 | name: &n x\n  |          ^ defined here"),
+        "{rendered}"
+    );
+    let (before_include, include) = rendered
+        .split_once(" --> <input>:1:17")
+        .unwrap_or_else(|| panic!("{rendered}"));
+    assert!(before_include.ends_with("3 | # gap\n  |\n\n"), "{rendered}");
+    assert!(include.contains("^ included from here"), "{rendered}");
+}
+
+#[test]
+fn distant_alias_in_include_has_one_blank_line_before_its_include_site() {
+    #[derive(Debug, Deserialize)]
+    struct Service {
+        #[serde(rename = "port")]
+        _port: u16,
+    }
+    let error = from_str_with_options::<std::collections::BTreeMap<String, Service>>(
+        "child: !include child.yaml\n",
+        distant_alias_options(),
+    )
+    .unwrap_err();
+    assert_separate_definition_before_include(error);
+}
+
+#[cfg(feature = "garde")]
+#[test]
+fn distant_validation_alias_in_include_has_one_blank_line_before_its_include_site() {
+    #[derive(Debug, Deserialize, garde::Validate)]
+    struct Root {
+        #[garde(dive)]
+        child: Service,
+    }
+    #[derive(Debug, Deserialize, garde::Validate)]
+    struct Service {
+        #[garde(length(min = 2))]
+        port: String,
+    }
+    let error = serde_saphyr::from_str_with_options_valid::<Root>(
+        "child: !include child.yaml\n",
+        distant_alias_options(),
+    )
+    .unwrap_err();
+    assert_separate_definition_before_include(error);
+}
+
+#[test]
+fn nested_include_labels_lead_from_the_error_back_to_the_root() {
+    let options = serde_saphyr::options! {}.with_include_resolver(|req: IncludeRequest| {
+        let text = match req.spec {
+            "service.yaml" => "port: !include port.yaml\n",
+            "port.yaml" => "eighty\n",
+            other => panic!("unexpected include {other}"),
+        };
+        Ok(ResolvedInclude::new(
+            req.spec,
+            req.spec,
+            serde_saphyr::InputSource::from_string(text.into()),
+        ))
+    });
+    type Service = std::collections::BTreeMap<String, u16>;
+    let err = from_str_with_options::<std::collections::BTreeMap<String, Service>>(
+        "service: !include service.yaml\n",
+        options,
+    )
+    .unwrap_err();
+    let rendered = err.render_with_options(serde_saphyr::render_options! {
+        source_name: Some("app.yaml"),
+    });
+
+    let headers: Vec<_> = rendered
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("--> "))
+        .collect();
+    assert_eq!(
+        headers,
+        ["port.yaml:1:1", "service.yaml:1:16", "app.yaml:1:19"],
+        "{rendered}"
+    );
+    for (prefix, file) in [
+        ("port: !include ", "port.yaml"),
+        ("service: !include ", "service.yaml"),
+    ] {
+        let spaces = " ".repeat(prefix.len());
+        assert!(
+            rendered.contains(&format!(
+                "1 | {prefix}{file}\n  | {spaces}^ included from here"
+            )),
+            "{rendered}"
+        );
+    }
+    assert_eq!(
+        rendered.matches("included from here").count(),
+        2,
+        "{rendered}"
+    );
+    assert!(!rendered.contains("note:"), "{rendered}");
 }
 
 #[test]
@@ -177,7 +290,7 @@ fn reader_backed_include_error_does_not_render_root_lines() {
         "included-source location rendered against the root text: {err_str}"
     );
     assert!(
-        err_str.contains("included from here:") && err_str.contains("b: !include included.yaml"),
+        err_str.contains("^ included from here") && err_str.contains("b: !include included.yaml"),
         "include site should still be shown: {err_str}"
     );
     #[cfg(feature = "miette")]
@@ -230,7 +343,7 @@ fn reader_root_include_site_snippet_uses_snapshot_start_line() {
 
     let err_str = result.unwrap_err().to_string();
     assert!(
-        err_str.contains("included from here:"),
+        err_str.contains("^ included from here"),
         "unexpected diagnostic: {err_str}"
     );
     assert!(

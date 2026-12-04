@@ -4,21 +4,11 @@
 //! Most errors have a single location and render with one snippet showing
 //! where the error occurred.
 //!
-//! # Dual-snippet errors (anchor + alias)
-//! When an error occurs while deserializing an aliased value, and the alias
-//! usage site differs from the anchor definition site, the renderer shows
-//! TWO snippets:
-//! - Primary snippet: "the value is used here" - pointing to alias usage
-//! - Secondary snippet: "defined here" - pointing to anchor definition
-//!
-//! This helps users understand that an error at an alias usage site originated
-//! from a value defined elsewhere in the YAML document.
-//!
-//! # Validation errors with dual-snippet (garde)
-//! When using the `garde` validation crate, validation errors can also show
-//! dual-snippet rendering. If an invalid value is defined with an anchor and
-//! referenced via alias, the error shows both where the value is used (alias)
-//! and where it was originally defined (anchor).
+//! # Aliases and anchors
+//! Alias errors label the use site and the anchor definition. When both fit
+//! in the same excerpt, labeled carets mark both locations.
+//! A distant definition gets a separate excerpt. The same layout applies to
+//! validation errors when the `garde` feature is enabled.
 
 #[cfg(feature = "garde")]
 use garde::Validate;
@@ -47,10 +37,9 @@ fn main() {
         Err(err) => eprintln!("{err}"),
     }
 
-    println!("\n=== Dual-snippet error (anchor + alias) ===\n");
+    println!("\n=== Alias error ===\n");
 
-    // This example demonstrates dual-snippet rendering when an error occurs
-    // at an alias usage site. The anchor defines a valid value for one field,
+    // The anchor defines a valid value for one field,
     // but when the alias is used for a field expecting a different type, the
     // error shows BOTH locations.
 
@@ -99,36 +88,23 @@ flag: *val
                     locs.defined_location.line(),
                     locs.defined_location.column()
                 );
-                if locs.reference_location != locs.defined_location {
-                    println!("  -> Locations differ: dual-snippet rendering applied!");
-                } else {
-                    println!("  -> Locations are the same: single snippet rendered");
-                }
             }
         }
     }
 
-    println!("\n=== How dual-snippet rendering works ===\n");
-    println!("When an error occurs during alias replay and the reference (alias) location");
-    println!("differs from the defined (anchor) location, the error renderer:");
-    println!("  1. Shows the primary snippet at the alias usage site");
-    println!("  2. Shows a secondary snippet at the anchor definition site");
-    println!("  3. Labels them appropriately ('the value is used here' / 'defined here')");
-
-    // Validation error with dual-snippet rendering (requires 'garde' feature)
     #[cfg(feature = "garde")]
-    validation_error_dual_snippet();
+    validation_error_with_alias();
 }
 
-/// Demonstrates dual-snippet rendering for validation errors using garde.
+/// Demonstrates an aliased value that fails garde validation.
 ///
 /// When an invalid value is defined with an anchor and referenced via alias,
 /// the validation error shows both locations:
 /// - Where the alias is used (and validation fails)
 /// - Where the anchor originally defined the invalid value
 #[cfg(feature = "garde")]
-fn validation_error_dual_snippet() {
-    println!("\n=== Validation error with dual-snippet (garde) ===\n");
+fn validation_error_with_alias() {
+    println!("\n=== Validation error at an alias (garde) ===\n");
 
     // A struct with garde validation: second_string must have length >= 2
     #[derive(Debug, Deserialize, Validate)]
@@ -155,13 +131,6 @@ secondString: *short
     let result = serde_saphyr::from_str_valid::<ValidatedConfig>(yaml);
     match result {
         Ok(cfg) => println!("Parsed: {:?}", cfg),
-        Err(err) => {
-            eprintln!("{err}");
-
-            println!("\n--- Validation error details ---");
-            println!("The validation error shows dual-snippet rendering:");
-            println!("  - Primary snippet: where the alias (*short) is used");
-            println!("  - Secondary snippet: where the anchor (&short) defined the invalid value");
-        }
+        Err(err) => eprintln!("{err}"),
     }
 }

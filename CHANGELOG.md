@@ -1,5 +1,104 @@
 # Changelog
 
+## 3.0.0-rc.3 Unreleased
+
+Native diagnostic titles and unnamed root sources now use the formatter's
+`Localizer` for the severity labels (`error`, `note`) and the default source
+names (`<input>` for strings and slices, `input` for readers).
+
+### Alias diagnostics
+
+Deserialization and validation errors now mark the alias use and anchor
+definition with labeled carets (`^`) in one excerpt when both are visible. A
+definition outside the displayed rows or columns, or in another source, gets a
+separate excerpt. When an alias refers to a definition in another file and that
+file was streamed, the native renderer shows its filename, line, and column
+even when the source text is unavailable.
+Definition markers also align correctly after wide characters and combining marks.
+
+Here `port` expects a `u16`, but `*n` supplies the string `eighty`. The key
+`界` occupies two terminal columns. In rc.2 the definition caret lands one
+column before `eighty`.
+
+**Before (rc.2)**
+
+```text
+error: line 2 column 7: invalid u16
+ --> <input>:2:7
+  |
+1 | 界: &n eighty
+2 | port: *n
+  |       ^ the value is used here
+  | This value comes indirectly from the anchor at line 1 column 7:
+  |
+1 | 界: &n eighty
+  |       ^ defined here
+2 | port: *n
+  |
+```
+
+**After (rc.3)**
+
+```text
+error: line 2 column 7: invalid u16
+ --> <input>:2:7
+  |
+1 | 界: &n eighty
+  |        ^ defined here
+2 | port: *n
+  |       ^ the value is used here
+```
+
+### Include diagnostics
+
+Each `!include` now labels the included filename directly with
+`^ included from here`. In this example, `app.yaml` loads `service.yaml`,
+which reads an invalid port from `port.yaml`. The diagnostic starts with
+the invalid value and follows the include sites back to `app.yaml`. When several
+included files fail validation, each issue shows its own include chain.
+
+**Before (rc.2)**
+
+```text
+error: line 1 column 1: invalid u16
+ --> port.yaml:1:1
+  |
+1 | eighty
+  | ^ invalid u16
+included from here:
+note: line 1 column 16:
+ --> service.yaml:1:16
+  |
+1 | port: !include port.yaml
+  |                ^
+included from here:
+note: line 1 column 19:
+ --> app.yaml:1:19
+  |
+1 | service: !include service.yaml
+  |                   ^
+```
+
+**After (rc.3)**
+
+```text
+error: line 1 column 1: invalid u16
+ --> port.yaml:1:1
+  |
+1 | eighty
+  | ^ invalid u16
+
+ --> service.yaml:1:16
+  |
+1 | port: !include port.yaml
+  |                ^ included from here
+
+ --> app.yaml:1:19
+  |
+1 | service: !include service.yaml
+  |                   ^ included from here
+```
+
 ## 3.0.0-rc.2
 
 ### Breaking YAML changes

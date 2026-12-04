@@ -75,8 +75,9 @@ pub fn to_miette_report_with_formatter(
 /// number range, as with [`Error::render_with_options`].
 ///
 /// `source_name`, when set, overrides both `file` and stored snippet names for the
-/// root source. Included sources retain their own names. Control characters in
-/// display names are escaped.
+/// root source. Anonymous root snippets use `file` when there is no override.
+/// Included sources retain their own names. Control characters in display names
+/// are escaped.
 ///
 /// Setting [`crate::SnippetMode::Off`] uses plain rendering, including location
 /// suffixes, without source snippets or labels.
@@ -272,16 +273,26 @@ fn build_diagnostic(
         } => {
             let l10n = formatter.localizer();
             let mut related = Vec::new();
+            let mut include_notes = std::collections::HashMap::new();
             for issue in issues {
                 let entry = issue.display_entry_overridden(l10n, source.external_message_source());
-                related.push(build_validation_entry_diagnostic(
+                let mut diagnostic = build_validation_entry_diagnostic(
                     &src,
                     l10n,
                     &issue.path,
                     &entry,
                     locations,
                     regions,
-                ));
+                );
+                for site in &issue.include_sites {
+                    let note = include_notes
+                        .entry(*site)
+                        .or_insert_with(|| include_site_diagnostic(&src, site, regions, l10n));
+                    if let Some(note) = note.as_ref() {
+                        diagnostic.related.push(note.clone());
+                    }
+                }
+                related.push(diagnostic);
             }
 
             ErrorDiagnostic {
@@ -299,12 +310,7 @@ fn build_diagnostic(
         Error::ValidationErrors { errors, .. } => {
             let mut related = Vec::new();
             for e in errors {
-                related.push(build_diagnostic(
-                    e.without_snippet(),
-                    Arc::clone(&src),
-                    formatter,
-                    regions,
-                ));
+                related.push(build_diagnostic(e, Arc::clone(&src), formatter, regions));
             }
 
             ErrorDiagnostic {
@@ -323,8 +329,12 @@ fn build_diagnostic(
             regions: snippet_regions,
             ..
         } => {
-            let mut diag =
-                build_diagnostic(error.without_snippet(), src, formatter, snippet_regions);
+            let mut diag = build_diagnostic(
+                error.without_snippet(),
+                Arc::clone(&src),
+                formatter,
+                snippet_regions,
+            );
 
             let mut used_regions = std::collections::HashSet::new();
             if let Some(locs) = error.locations() {
@@ -349,6 +359,9 @@ fn build_diagnostic(
                 // `Error::locations()` exposes only the first validation issue.
                 // Every issue's use and definition windows already have labels.
                 for issue in issues {
+                    for site in &issue.include_sites {
+                        insert_selected_region_key(&mut used_regions, snippet_regions, site);
+                    }
                     if let Some((locs, _)) = locations.search_with_ancestor_fallback(&issue.path) {
                         insert_selected_region_key(
                             &mut used_regions,
@@ -370,23 +383,15 @@ fn build_diagnostic(
             for region in snippet_regions {
                 let key = region_key(region);
 
-                if used_regions.insert(key) {
-                    let (synthetic_src, span) =
-                        get_source_and_span(&diag.src, &region.location, snippet_regions);
-                    if let Some(span) = span {
-                        diag.related.push(ErrorDiagnostic {
-                            message: sanitize_message_text(
-                                formatter.localizer().included_from_here(),
-                            )
-                            .into_owned(),
-                            src: synthetic_src,
-                            source_id: region.location.source_id(),
-                            line_offset: 0,
-                            source_name: None,
-                            labels: vec![LabeledSpan::new_with_span(None, span)],
-                            related: Vec::new(),
-                        });
-                    }
+                if used_regions.insert(key)
+                    && let Some(note) = include_site_diagnostic(
+                        &src,
+                        &region.location,
+                        snippet_regions,
+                        formatter.localizer(),
+                    )
+                {
+                    diag.related.push(note);
                 }
             }
 
@@ -467,6 +472,24 @@ fn build_diagnostic(
             }
         }
     }
+}
+
+fn include_site_diagnostic(
+    root: &Arc<NamedSource<String>>,
+    site: &Location,
+    regions: &[CroppedRegion],
+    l10n: &dyn Localizer,
+) -> Option<ErrorDiagnostic> {
+    let (src, span) = get_source_and_span(root, site, regions);
+    Some(ErrorDiagnostic {
+        message: sanitize_message_text(l10n.included_from_here()).into_owned(),
+        src,
+        source_id: site.source_id(),
+        line_offset: 0,
+        source_name: None,
+        labels: vec![LabeledSpan::new_with_span(None, span?)],
+        related: Vec::new(),
+    })
 }
 
 fn region_key(region: &CroppedRegion) -> (&str, u32, usize, usize) {
@@ -630,15 +653,6 @@ fn select_region_for_location<'a>(
                         || r.location.source_id() == location_source_id)
             })
         })
-        .or_else(|| {
-            // A location in an included source without retained text must not fall back to a
-            // window of another source (such as the include site in the root).
-            regions.first().filter(|r| {
-                location_source_id <= 1
-                    || r.location.source_id() == 0
-                    || r.location.source_id() == location_source_id
-            })
-        })
 }
 
 fn get_source_and_span(
@@ -652,7 +666,7 @@ fn get_source_and_span(
 
     let region = select_region_for_location(regions, location);
 
-    if let Some(region) = region {
+    if let Some(region) = region.filter(|r| !r.text.is_empty()) {
         let start_line = region.start_line.saturating_sub(1);
         let mut padded_text = String::new();
         for _ in 0..start_line {
@@ -661,8 +675,11 @@ fn get_source_and_span(
         padded_text.push_str(&region.text);
         let padded_text = sanitize_terminal_snippet_preserve_len(padded_text);
 
-        let source_name =
-            sanitize_message_text(Cow::Borrowed(region.source_name.as_str())).into_owned();
+        let source_name = if region.anonymous_root().is_some() {
+            Cow::Borrowed(src.name())
+        } else {
+            sanitize_message_text(Cow::Borrowed(region.source_name.as_str()))
+        };
         let synthetic_src = Arc::new(NamedSource::new(source_name, padded_text.clone()));
 
         let mut byte_off = 0;
@@ -915,6 +932,8 @@ mod tests {
             let original_error = format!("{error:?}");
             for error in [&error, error.without_snippet()] {
                 let baseline = to_miette_report(error, yaml, "fallback.yaml");
+                let baseline = baseline.downcast_ref::<ErrorDiagnostic>().unwrap();
+                assert_eq!(baseline.src.name(), "fallback.yaml");
                 for (source_name, expected_name) in [
                     (Some("article.md"), Some("article.md")),
                     (
@@ -931,7 +950,7 @@ mod tests {
                         crate::render_options! { line_offset: 9999, source_name: source_name },
                     );
                     assert_source_display(
-                        baseline.downcast_ref::<ErrorDiagnostic>().unwrap(),
+                        baseline,
                         report.downcast_ref::<ErrorDiagnostic>().unwrap(),
                         9999,
                         expected_name,
@@ -1360,6 +1379,7 @@ mod tests {
             CroppedRegion {
                 text: "a: 1\nbad: parent_value\n".to_string(),
                 source_name: "parent.yaml".to_string(),
+                anonymous_source: None,
                 start_line: 1,
                 end_line: 2,
                 location: Location {
@@ -1372,6 +1392,7 @@ mod tests {
             CroppedRegion {
                 text: "x: 1\nbad: child_value\n".to_string(),
                 source_name: "child.yaml".to_string(),
+                anonymous_source: None,
                 start_line: 1,
                 end_line: 2,
                 location: Location {
@@ -1402,6 +1423,7 @@ mod tests {
         let regions = vec![CroppedRegion {
             text: "x: 1\nbad: region_value\n".to_string(),
             source_name: "region.yaml".to_string(),
+            anonymous_source: None,
             start_line: 1,
             end_line: 2,
             location: Location {
@@ -1435,6 +1457,7 @@ mod tests {
             CroppedRegion {
                 text: "root: 1\nconflict: root_value\n".to_string(),
                 source_name: "root.yaml".to_string(),
+                anonymous_source: None,
                 start_line: 1,
                 end_line: 2,
                 location: Location {
@@ -1447,6 +1470,7 @@ mod tests {
             CroppedRegion {
                 text: "foo: 1\nconflict: include_value\n".to_string(),
                 source_name: "child.yaml".to_string(),
+                anonymous_source: None,
                 start_line: 1,
                 end_line: 2,
                 location: Location {
@@ -1478,6 +1502,7 @@ mod tests {
         let regions = vec![CroppedRegion {
             text: "a:".to_string(),
             source_name: "snippet.yaml".to_string(),
+            anonymous_source: None,
             start_line: 1,
             end_line: 1,
             location: Location {
@@ -1507,6 +1532,7 @@ mod tests {
         let regions = vec![CroppedRegion {
             text: "field: \x1B]0;malicious title\x07\n".to_string(),
             source_name: "snippet.yaml".to_string(),
+            anonymous_source: None,
             start_line: 1,
             end_line: 1,
             location,
@@ -1538,6 +1564,7 @@ mod tests {
             regions: vec![CroppedRegion {
                 text: "bad: value\n".to_string(),
                 source_name: "input.yaml".to_string(),
+                anonymous_source: None,
                 start_line: 1,
                 end_line: 1,
                 location: Location {
@@ -1560,6 +1587,42 @@ mod tests {
             diag.related.is_empty(),
             "primary snippet region should not be repeated as included-from-here"
         );
+    }
+
+    #[cfg(all(feature = "garde", feature = "include"))]
+    #[test]
+    fn validation_issues_share_the_source_for_a_common_include_site() {
+        #[derive(Debug, serde::Deserialize, garde::Validate)]
+        struct Fields {
+            #[garde(length(min = 2))]
+            a: String,
+            #[garde(length(min = 2))]
+            b: String,
+        }
+
+        let yaml = "!include child.yaml\n";
+        let options = crate::Options::default().with_include_resolver(|req| {
+            Ok(crate::ResolvedInclude::new(
+                req.spec,
+                req.spec,
+                crate::InputSource::from_string("a: x\nb: y\n".into()),
+            ))
+        });
+        let error = crate::from_str_with_options_valid::<Fields>(yaml, options).unwrap_err();
+        let report = to_miette_report(&error, yaml, "root.yaml");
+        let diagnostic = report.downcast_ref::<ErrorDiagnostic>().unwrap();
+
+        assert_eq!(diagnostic.related.len(), 2);
+        for issue in &diagnostic.related {
+            assert_eq!(issue.related.len(), 1);
+            let note = &issue.related[0];
+            assert_eq!(note.message, "included from here");
+            assert_eq!(note.labels.len(), 1);
+            assert_eq!(labeled_text(note, &note.labels[0]), "child.yaml");
+        }
+        let first = &diagnostic.related[0].related[0];
+        let second = &diagnostic.related[1].related[0];
+        assert!(Arc::ptr_eq(&first.src, &second.src));
     }
 
     #[cfg(any(feature = "garde", feature = "validator"))]
@@ -1695,6 +1758,7 @@ mod tests {
                 CroppedRegion {
                     text: "x: 1\nbad: parent_value\n".to_string(),
                     source_name: "dup.yaml".to_string(),
+                    anonymous_source: None,
                     start_line: 1,
                     end_line: 2,
                     location: Location {
@@ -1707,6 +1771,7 @@ mod tests {
                 CroppedRegion {
                     text: "x: 1\nbad: child_value\n".to_string(),
                     source_name: "dup.yaml".to_string(),
+                    anonymous_source: None,
                     start_line: 1,
                     end_line: 2,
                     location: Location {

@@ -1577,25 +1577,19 @@ fn main() {
 # fn main() {}
 ```
 
-A typical output with serde-saphyr native snippet rendering looks like:
+serde-saphyr marks the anchor definition and alias use in the same excerpt.
 
 ```text
-error: line 3 column 23: invalid here, validation error: length is lower than 2 for `secondString`
- --> the value is used here:3:23
+error: line 3 column 23: invalid here, validation error: length (min=2, value="x") for `secondString`
+ --> <input>:3:23
   |
 1 |
 2 |         firstString: &A "x"
-3 |         secondString: *A
-  |                       ^ invalid here, validation error: length is lower than 2 for `secondString`
-4 |  
-  |
-  | This value comes indirectly from the anchor at line 2 column 25:
-  |
-1 | 
-2 |         firstString: &A "x"
   |                         ^ defined here
 3 |         secondString: *A
-4 |  
+  |                       ^ the value is used here
+4 |
+  |
 ```
 
 The integration of garde is feature-gated and disabled by default. Use `serde-saphyr = { version = "=3.0.0-rc.1", features = ["garde"] }` (or `features = ["validator"]`) in `Cargo.toml` to enable it.

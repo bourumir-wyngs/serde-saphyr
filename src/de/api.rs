@@ -5,6 +5,7 @@ use serde_core::de::DeserializeOwned;
 use super::with_deserializer::deserialize_document_unless_null;
 use super::{Error, Events, Options, ring_reader};
 use crate::budget::EnforcingPolicy;
+use crate::de_error::AnonymousSource;
 use crate::live_events::LiveEvents;
 
 #[cfg(all(feature = "deserialize", feature = "include"))]
@@ -140,24 +141,10 @@ where
 }
 
 #[cfg(feature = "deserialize")]
-pub(crate) fn maybe_with_snippet(
-    err: Error,
-    input: &str,
-    with_snippet: bool,
-    crop_radius: usize,
-) -> Error {
-    if !(with_snippet && crop_radius > 0 && err.location().is_some()) {
-        return err;
-    }
-
-    err.with_snippet(input, crop_radius)
-}
-
-#[cfg(feature = "deserialize")]
-pub(crate) struct RootFragment<'a> {
-    pub text: &'a str,
-    pub start_line: usize,
-    pub source_name: &'a str,
+struct RootFragment<'a> {
+    text: &'a str,
+    start_line: usize,
+    source: AnonymousSource,
 }
 
 #[cfg(feature = "deserialize")]
@@ -178,7 +165,15 @@ impl<'a> StrSnippetContext<'a> {
     }
 
     pub(crate) fn attach_snippet(&self, err: Error, src: &LiveEvents<'_>) -> Error {
-        maybe_with_snippet_from_events(err, self.input, src, self.with_snippet, self.crop_radius)
+        if !self.with_snippet {
+            return err;
+        }
+        let root = RootFragment {
+            text: self.input,
+            start_line: 1,
+            source: AnonymousSource::Str,
+        };
+        attach_source_snippets(err, root, src, self.crop_radius)
     }
 }
 
@@ -231,172 +226,73 @@ impl<R: Read> ReaderSnippetContext<R> {
 
         match shared_ring.get_recent() {
             Ok(snapshot) => {
-                let text = String::from_utf8_lossy(&snapshot.bytes);
+                let (lines, start_line) = snapshot.snippet_lines();
+                let text = String::from_utf8_lossy(lines);
                 let root = RootFragment {
                     text: text.as_ref(),
-                    start_line: snapshot.start_line,
-                    source_name: "input",
+                    start_line,
+                    source: AnonymousSource::Reader,
                 };
-                maybe_with_snippet_from_events_and_root_fragment(
-                    err,
-                    Some(&root),
-                    text.as_ref(),
-                    src,
-                    true,
-                    *crop_radius,
-                )
+                attach_source_snippets(err, root, src, *crop_radius)
             }
             Err(_) => err,
         }
     }
 }
 
-#[cfg(all(feature = "deserialize", feature = "include"))]
-fn with_root_additional_snippet(
-    err: Error,
-    root: Option<&RootFragment<'_>>,
-    input: &str,
-    location: &crate::Location,
-    crop_radius: usize,
-) -> Error {
-    match root {
-        Some(root) => err.with_additional_snippet_offset_named(
-            root.text,
-            root.start_line,
-            root.source_name,
-            location,
-            crop_radius,
-        ),
-        None => err.with_additional_snippet_named(input, "input", location, crop_radius),
-    }
-}
-
-#[cfg(all(feature = "deserialize", feature = "include"))]
-fn with_recorded_source_snippets(
-    err: Error,
-    root: Option<&RootFragment<'_>>,
-    input: &str,
-    chain: &[&crate::include_stack::RecordedSource<'_>],
-    crop_radius: usize,
-) -> Error {
-    let Some(current) = chain.first() else {
-        return with_root_or_input_snippet(err, root, input, crop_radius);
-    };
-    let Some(source_text) = current.text.as_deref() else {
-        return with_root_or_input_snippet(err, root, input, crop_radius);
-    };
-    let err_with_snippet = err.with_snippet_named(source_text, current.name.as_str(), crop_radius);
-    with_include_site_snippets(err_with_snippet, root, input, chain, crop_radius)
-}
-
-/// Add an "included from here" window for each include site in `chain` that has source text.
-#[cfg(all(feature = "deserialize", feature = "include"))]
-fn with_include_site_snippets(
-    mut err: Error,
-    root: Option<&RootFragment<'_>>,
-    input: &str,
-    chain: &[&crate::include_stack::RecordedSource<'_>],
-    crop_radius: usize,
-) -> Error {
-    for window in chain.windows(2) {
-        let (child, parent) = (window[0], window[1]);
-        if child.include_location == crate::Location::UNKNOWN {
-            continue;
-        }
-        match parent.text.as_deref() {
-            Some(parent_text) => {
-                err = err.with_additional_snippet_named(
-                    parent_text,
-                    parent.name.as_str(),
-                    &child.include_location,
-                    crop_radius,
-                );
-            }
-            None if parent.parent_source_id.is_none() => {
-                err = with_root_additional_snippet(
-                    err,
-                    root,
-                    input,
-                    &child.include_location,
-                    crop_radius,
-                );
-            }
-            None => {}
-        }
-    }
-    err
-}
-
-#[cfg(all(feature = "deserialize", feature = "include"))]
-fn with_root_or_input_snippet(
-    err: Error,
-    root: Option<&RootFragment<'_>>,
-    input: &str,
-    crop_radius: usize,
-) -> Error {
-    match root {
-        Some(root) => {
-            err.with_snippet_offset_named(root.text, root.start_line, root.source_name, crop_radius)
-        }
-        None => maybe_with_snippet(err, input, true, crop_radius),
-    }
-}
-
 #[cfg(feature = "deserialize")]
-pub(crate) fn maybe_with_snippet_from_events_and_root_fragment(
+fn attach_source_snippets(
     err: Error,
-    root: Option<&RootFragment<'_>>,
-    input: &str,
-    #[allow(unused_variables)] events: &crate::live_events::LiveEvents<'_>,
-    with_snippet: bool,
+    root: RootFragment<'_>,
+    #[allow(unused_variables)] events: &LiveEvents<'_>,
     crop_radius: usize,
 ) -> Error {
-    if !(with_snippet && crop_radius > 0 && err.location().is_some()) {
+    if crop_radius == 0 {
         return err;
     }
+    let region_for = |location: crate::Location, _keep_origin: bool| {
+        let crop = |text: &str, name: &str, start_line| {
+            crate::de_error::cropped_region_for_location(
+                text,
+                name,
+                &location,
+                crate::de_snippet::LineMapping::Offset { start_line },
+                crop_radius,
+            )
+        };
+        #[cfg(feature = "include")]
+        if location.source_id() > 1 {
+            let recorded = events.recorded_source(location.source_id())?;
+            return match recorded.text.as_deref() {
+                Some(text) => crop(text, &recorded.name, 1),
+                None if _keep_origin => Some(crate::de_error::CroppedRegion::origin_only(
+                    &recorded.name,
+                    location,
+                )),
+                None => None,
+            };
+        }
+        let name = root.source.default_name();
+        let mut region = crop(root.text, name.as_ref(), root.start_line)?;
+        region.anonymous_source = Some(root.source);
+        Some(region)
+    };
 
     #[cfg(feature = "include")]
-    if let Some(loc) = err.location() {
-        let chain = events.recorded_source_chain(loc.source_id());
-        if let Some(current) = chain.first() {
-            if current.text.is_some() {
-                return with_recorded_source_snippets(err, root, input, &chain, crop_radius);
-            }
-            // An error inside an include whose text was not retained (a reader-backed include)
-            // has no source text to show. Its line/column belong to the included file, so
-            // rendering them against the root text would point at unrelated root lines.
-            // Show where it was included.
-            if current.parent_source_id.is_some() {
-                let err = err.with_no_snippet_regions(crop_radius);
-                return with_include_site_snippets(err, root, input, &chain, crop_radius);
-            }
+    let include_sites = |source_id| {
+        if source_id <= 1 {
+            return Vec::new();
         }
-    }
-
-    match root {
-        Some(root) => {
-            err.with_snippet_offset_named(root.text, root.start_line, root.source_name, crop_radius)
-        }
-        None => maybe_with_snippet(err, input, with_snippet, crop_radius),
-    }
-}
-
-#[cfg(feature = "deserialize")]
-pub(crate) fn maybe_with_snippet_from_events(
-    err: Error,
-    input: &str,
-    #[allow(unused_variables)] events: &crate::live_events::LiveEvents<'_>,
-    with_snippet: bool,
-    crop_radius: usize,
-) -> Error {
-    maybe_with_snippet_from_events_and_root_fragment(
-        err,
-        None,
-        input,
-        events,
-        with_snippet,
-        crop_radius,
-    )
+        events
+            .recorded_source_chain(source_id)
+            .into_iter()
+            .filter(|source| source.parent_source_id.is_some())
+            .map(|source| source.include_location)
+            .collect()
+    };
+    #[cfg(not(feature = "include"))]
+    let include_sites = |_| Vec::new();
+    err.with_snippet_regions(crop_radius, region_for, include_sites)
 }
 
 /// Deserialize multiple YAML documents from a single string into a vector of `T`.

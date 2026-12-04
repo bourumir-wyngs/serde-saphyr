@@ -1,24 +1,23 @@
 use std::borrow::Cow;
 use std::fmt;
+use std::ops::Range;
 
 use annotate_snippets::{
-    AnnotationKind, Group, Level, Renderer, Snippet as AnnotateSnippet, renderer::DecorStyle,
+    Annotation, AnnotationKind, Group, Level, Renderer, Snippet as AnnotateSnippet,
+    renderer::DecorStyle,
 };
 
 use crate::Location;
 use crate::de_error::{display_location, sanitize_message_text};
 use crate::localizer::Localizer;
 
-/// Borrowed YAML source information used for snippet rendering.
-///
-/// This is intentionally lightweight (borrows `&str`s) so we can format errors without
-/// storing the whole YAML input inside error values.
-#[derive(Clone, Copy, Debug)]
+/// Source text and display name used to render a snippet.
+#[derive(Clone, Debug)]
 pub(crate) struct SnippetSource<'a> {
     /// The YAML text to render a snippet from.
     pub(crate) text: &'a str,
     /// Display path/name for the snippet header (e.g. `"<input>"`, `"config.yaml"`).
-    pub(crate) path: &'a str,
+    pub(crate) path: Cow<'a, str>,
 }
 
 /// Mapping from absolute YAML line numbers (stored in [`Location`]) to the line numbering
@@ -60,6 +59,19 @@ struct SnippetRenderWindow<'a> {
     error_col: usize,
     local_start: usize,
     local_end: usize,
+}
+
+/// The definition's own stored row retains its original prefix even when other
+/// rows in the alias window were horizontally cropped at storage time.
+pub(crate) struct DefinitionLine<'a> {
+    pub(crate) location: Location,
+    pub(crate) text: &'a str,
+}
+
+struct CroppedWindow {
+    text: String,
+    primary: Range<usize>,
+    definition: Option<Range<usize>>,
 }
 
 fn resolve_window_rows<'a>(
@@ -287,15 +299,9 @@ mod tests {
 
     impl fmt::Display for SecondarySnippet<'_> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            fmt_snippet_window_offset_or_fallback(
-                f,
-                &self.location,
-                self.text,
-                self.start_line,
-                self.msg,
-                80,
-                0,
-            )
+            Snippet::new(self.text, "<test>", 80)
+                .with_offset(self.start_line)
+                .fmt_anchor_definition(f, &DefaultEnglishLocalizer, &self.location, self.msg)
         }
     }
 
@@ -513,29 +519,28 @@ mod tests {
         assert!(fallback.contains('9'));
 
         assert_eq!(
-            snippet_window_frame_prefix_offset("value", 1, &Location::UNKNOWN, 0),
-            None
-        );
-        assert_eq!(
             SecondarySnippet {
                 text: "value",
                 location: Location::UNKNOWN,
                 start_line: 1,
-                msg: "ignored",
+                msg: "defined here",
             }
             .to_string(),
-            ""
+            "defined here"
         );
-        assert_eq!(
-            SecondarySnippet {
+        for (location, expected) in [
+            (Location::new(9, 1), "defined here at line 9, column 1"),
+            (Location::new(1, 9), "defined here at line 1, column 9"),
+        ] {
+            let rendered = SecondarySnippet {
                 text: "value",
-                location: Location::new(9, 1),
+                location,
                 start_line: 1,
-                msg: "ignored",
+                msg: "defined here",
             }
-            .to_string(),
-            ""
-        );
+            .to_string();
+            assert_eq!(rendered, expected);
+        }
 
         let empty_label = SecondarySnippet {
             text: "value\n",
@@ -553,7 +558,7 @@ mod tests {
             msg: "at eof",
         }
         .to_string();
-        assert!(labeled.contains("^ at eof"));
+        assert!(labeled.ends_with("2 |\n  | ^ at eof\n  |"), "{labeled}");
     }
 
     #[test]
@@ -567,15 +572,14 @@ mod tests {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 let text = "first: 1\nsecond: nope\n";
                 if self.secondary {
-                    fmt_snippet_window_offset_or_fallback(
-                        f,
-                        &self.location,
-                        text,
-                        1,
-                        "invalid number",
-                        80,
-                        9_999,
-                    )
+                    Snippet::new(text, "<test>", 80)
+                        .with_line_offset(9_999)
+                        .fmt_anchor_definition(
+                            f,
+                            &DefaultEnglishLocalizer,
+                            &self.location,
+                            "invalid number",
+                        )
                 } else {
                     Snippet::new(text, "<test>", 80)
                         .with_line_offset(9_999)
@@ -624,18 +628,16 @@ mod tests {
 
     #[test]
     fn crop_and_coordinate_helpers_cover_empty_crlf_and_eof_edges() {
-        assert_eq!(
-            crop_window_text("abc", 1, 1, 1, 0, 0, 1),
-            ("abc".into(), 0, 1)
-        );
-
-        let (normalized, start, end) = crop_window_text("abc\r\n", 1, 1, 4, 0, 3, 3);
-        assert_eq!(normalized, "abc\n");
-        assert_eq!((start, end), (3, 3));
-
-        let (trailing, start, end) = crop_window_text("abc\n", 1, 2, 1, 2, 4, 4);
-        assert_eq!(trailing, "abc\n");
-        assert_eq!((start, end), (4, 4));
+        for (text, location, radius, expected, span) in [
+            ("abc", Location::new(1, 1), 0, "abc", 0..1),
+            ("abc\r\n", Location::new(1, 4), 0, "abc\n", 3..3),
+            ("abc\n", Location::new(2, 1), 2, "abc\n", 4..4),
+        ] {
+            let window = resolve_render_window(text, &location, LineMapping::Identity).unwrap();
+            let cropped = crop_window_text(&window, radius, None);
+            assert_eq!(cropped.text, expected);
+            assert_eq!(cropped.primary, span);
+        }
 
         assert_eq!(crop_line_by_cols("", 2, 3).0, "");
         assert_eq!(col_to_byte_offset_in_line("abc", 0), None);
@@ -659,10 +661,9 @@ mod tests {
 /// - the snippet source (`text` + display `path`),
 /// - how to interpret line numbers (`mapping`),
 /// - and horizontal cropping policy (`crop_radius`).
-///
-/// This is passed by value (Copy) to keep call sites concise and to avoid long argument lists.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Snippet<'a> {
+    secondary_origin: bool,
     pub(crate) source: SnippetSource<'a>,
     pub(crate) mapping: LineMapping,
     /// Lines preceding the root YAML source in an enclosing document, used only for display.
@@ -675,9 +676,13 @@ pub(crate) struct Snippet<'a> {
 impl<'a> Snippet<'a> {
     #[inline]
     /// Create a snippet renderer configuration for a full-text source (line numbers start at 1).
-    pub(crate) fn new(text: &'a str, path: &'a str, crop_radius: usize) -> Self {
+    pub(crate) fn new(text: &'a str, path: impl Into<Cow<'a, str>>, crop_radius: usize) -> Self {
         Self {
-            source: SnippetSource { text, path },
+            secondary_origin: false,
+            source: SnippetSource {
+                text,
+                path: path.into(),
+            },
             mapping: LineMapping::Identity,
             line_offset: 0,
             crop_radius,
@@ -705,6 +710,11 @@ impl<'a> Snippet<'a> {
         }
     }
 
+    pub(crate) fn with_secondary_origin(mut self) -> Self {
+        self.secondary_origin = true;
+        self
+    }
+
     pub(crate) fn fmt_or_fallback(
         self,
         f: &mut fmt::Formatter<'_>,
@@ -713,29 +723,91 @@ impl<'a> Snippet<'a> {
         msg: &str,
         location: &Location,
     ) -> fmt::Result {
-        self.fmt_or_fallback_with_label(f, level, l10n, msg, msg, location)
+        self.fmt_annotated(f, level, l10n, Some(msg), (location, msg), None)
+            .map(|_| ())
     }
 
-    pub(crate) fn fmt_or_fallback_with_label(
+    /// Write a separate anchor window to `f` using `l10n` and the supplied marker `label`.
+    /// If the source cannot place `location`, write its localized coordinates instead.
+    /// Returns the result of writing to the formatter.
+    pub(crate) fn fmt_anchor_definition(
+        self,
+        f: &mut fmt::Formatter<'_>,
+        l10n: &dyn Localizer,
+        location: &Location,
+        label: &str,
+    ) -> fmt::Result {
+        let displayed = display_location(*location, self.line_offset);
+        let Ok(window) = resolve_render_window(self.source.text, location, self.mapping) else {
+            return fmt_with_location(f, l10n, label, &displayed);
+        };
+
+        let line_offset = (displayed.line - location.line) as usize;
+        let gutter_width = window.rows.max_display_row(line_offset).to_string().len();
+        let prefix = snippet_window_frame_prefix(gutter_width);
+        let intro = sanitize_message_text(Cow::Owned(l10n.value_comes_from_the_anchor(displayed)));
+        match intro.strip_prefix("  |") {
+            Some(rest) => writeln!(f, "{prefix}{rest}")?,
+            None => writeln!(f, "{intro}")?,
+        }
+
+        let label = sanitize_message_text(Cow::Borrowed(label));
+        let mut cropped = crop_window_text(&window, self.crop_radius, None);
+        // The renderer treats the final newline as a terminator. Give the implicit
+        // empty EOF row its own terminator so it can carry an annotation or context.
+        if window.rows.window_end_row == window.rows.total_lines && cropped.text.ends_with('\n') {
+            cropped.text.push('\n');
+        }
+        let start_line = window
+            .rows
+            .window_start_absolute_row
+            .saturating_add(line_offset);
+        let body = render_snippet_body(
+            Level::NOTE,
+            &cropped.text,
+            start_line,
+            cropped.primary,
+            label.as_ref(),
+            None,
+        );
+        f.write_str(&body)?;
+        if body.lines().next_back().map(str::trim_start) != Some("|") {
+            write!(f, "\n{prefix}")?;
+        }
+        Ok(())
+    }
+
+    /// Returns whether the definition was visible and rendered in the primary window.
+    pub(crate) fn fmt_annotated(
         self,
         f: &mut fmt::Formatter<'_>,
         level: Level,
         l10n: &dyn Localizer,
-        msg: &str,
-        label: &str,
-        location: &Location,
-    ) -> fmt::Result {
-        let msg = sanitize_message_text(Cow::Borrowed(msg));
+        title_message: Option<&str>,
+        primary: (&Location, &str),
+        definition: Option<DefinitionLine<'_>>,
+    ) -> Result<bool, fmt::Error> {
+        let (location, label) = primary;
+        let title_message = title_message.map(|msg| sanitize_message_text(Cow::Borrowed(msg)));
         let label = sanitize_message_text(Cow::Borrowed(label));
-        let source_path = sanitize_message_text(Cow::Borrowed(self.source.path));
+        let source_path = sanitize_message_text(self.source.path);
 
+        let fallback = title_message.as_deref().unwrap_or(&label);
         if location == &Location::UNKNOWN {
-            return write!(f, "{msg}");
+            return f.write_str(fallback).map(|_| false);
         }
 
         let displayed_location = display_location(*location, self.line_offset);
         let Ok(window) = resolve_render_window(self.source.text, location, self.mapping) else {
-            return fmt_with_location(f, l10n, msg.as_ref(), &displayed_location);
+            if self.secondary_origin {
+                write!(
+                    f,
+                    " ::: {source_path}:{}:{}: {label}",
+                    displayed_location.line, displayed_location.column
+                )?;
+                return Ok(false);
+            }
+            return fmt_with_location(f, l10n, fallback, &displayed_location).map(|_| false);
         };
 
         // Horizontal cropping (by character columns) for very long lines.
@@ -743,18 +815,13 @@ impl<'a> Snippet<'a> {
         // so context lines remain aligned where possible.
         // Very short context lines that would otherwise crop to empty are left intact to
         // preserve useful context.
-        let (window_text, local_start, local_end) = crop_window_text(
-            window.rows.window_text,
-            window.rows.window_start_row,
-            window.rows.relative_row,
-            window.error_col,
-            self.crop_radius,
-            window.local_start,
-            window.local_end,
-        );
-
-        let loc_prefix =
-            sanitize_message_text(Cow::Owned(l10n.snippet_location_prefix(displayed_location)));
+        let cropped = crop_window_text(&window, self.crop_radius, definition);
+        let combined = cropped.definition.is_some();
+        let context = cropped.definition.map(|span| {
+            AnnotationKind::Primary
+                .span(span)
+                .label(sanitize_message_text(l10n.defined_window()))
+        });
         let line_offset = (displayed_location.line - location.line) as usize;
 
         let start_line = window
@@ -763,185 +830,67 @@ impl<'a> Snippet<'a> {
             .saturating_add(line_offset);
         // Match the renderer's gutter width; a trailing newline does not add a source line.
         let gutter_width = start_line
-            .saturating_add(window_text.lines().count().saturating_sub(1))
+            .saturating_add(cropped.text.lines().count().saturating_sub(1))
             .to_string()
             .len();
-        let title = &[Group::with_title(
-            level.clone().primary_title(format!("{loc_prefix}: {msg}")),
-        )];
-        let report = &[Group::with_level(level).element(
-            AnnotateSnippet::source(&window_text)
-                .line_start(start_line)
-                .fold(false)
-                .annotation(
-                    AnnotationKind::Primary
-                        .span(local_start..local_end)
-                        .label(label.as_ref()),
-                ),
-        )];
-
-        // Prefer rustc-like caret markers and avoid ANSI colors in `Display` output.
-        // This keeps error strings stable (e.g. for tests) and avoids emitting escape
-        // sequences when the output is not a TTY.
-        let renderer = Renderer::plain().decor_style(DecorStyle::Ascii);
+        if let Some(msg) = title_message {
+            let loc_prefix =
+                sanitize_message_text(Cow::Owned(l10n.snippet_location_prefix(displayed_location)));
+            let severity = if level == Level::NOTE {
+                l10n.snippet_note_label()
+            } else {
+                l10n.snippet_error_label()
+            };
+            let title = Group::with_title(
+                level
+                    .clone()
+                    .with_name(sanitize_message_text(severity))
+                    .primary_title(format!("{loc_prefix}: {msg}")),
+            );
+            writeln!(f, "{}", SNIPPET_RENDERER.render(&[title]))?;
+        }
         // A snippet path makes annotate-snippets derive the origin column from the
         // cropped span. Write the original location separately, leaving the rebased
         // span solely responsible for caret placement in the pathless snippet.
-        writeln!(f, "{}", renderer.render(title))?;
+        let marker = if self.secondary_origin { ":::" } else { "-->" };
         writeln!(
             f,
-            "{:>gutter_width$}--> {source_path}:{}:{}",
+            "{:>gutter_width$}{marker} {source_path}:{}:{}",
             "", displayed_location.line, displayed_location.column,
         )?;
-        write!(f, "{}", renderer.render(report))
+        f.write_str(&render_snippet_body(
+            level,
+            &cropped.text,
+            start_line,
+            cropped.primary,
+            label.as_ref(),
+            context,
+        ))?;
+        Ok(combined)
     }
 }
 
-/// Like [`fmt_snippet_window_or_fallback`], but renders against a text fragment whose line
-/// numbering may be offset.
-pub(crate) fn fmt_snippet_window_offset_or_fallback(
-    f: &mut fmt::Formatter<'_>,
-    location: &Location,
+// Keep Display output free of ANSI escapes and use rustc-like caret markers.
+const SNIPPET_RENDERER: Renderer = Renderer::plain().decor_style(DecorStyle::Ascii);
+
+fn render_snippet_body(
+    level: Level,
     text: &str,
     start_line: usize,
-    msg: &str,
-    crop_radius: usize,
-    line_offset: u64,
-) -> fmt::Result {
-    fmt_snippet_window_with_mapping_or_fallback(
-        f,
-        location,
-        text,
-        LineMapping::Offset { start_line },
-        msg,
-        crop_radius,
-        line_offset,
-    )
-}
-
-pub(crate) fn snippet_window_frame_prefix_offset(
-    text: &str,
-    start_line: usize,
-    location: &Location,
-    line_offset: u64,
-) -> Option<String> {
-    if location == &Location::UNKNOWN {
-        return None;
-    }
-
-    let rows = resolve_window_rows(text, location, LineMapping::Offset { start_line }).ok()?;
-    let line_offset = (display_location(*location, line_offset).line - location.line) as usize;
-    Some(snippet_window_frame_prefix(
-        rows.max_display_row(line_offset).to_string().len(),
-    ))
+    span: Range<usize>,
+    label: &str,
+    context: Option<Annotation<'_>>,
+) -> String {
+    let snippet = AnnotateSnippet::source(text)
+        .line_start(start_line)
+        .fold(false)
+        .annotation(AnnotationKind::Primary.span(span).label(label))
+        .annotations(context);
+    SNIPPET_RENDERER.render(&[Group::with_level(level).element(snippet)])
 }
 
 fn snippet_window_frame_prefix(gutter_width: usize) -> String {
     format!("{:>gutter_width$} |", "")
-}
-
-fn fmt_snippet_window_with_mapping_or_fallback(
-    f: &mut fmt::Formatter<'_>,
-    location: &Location,
-    text: &str,
-    mapping: LineMapping,
-    msg: &str,
-    crop_radius: usize,
-    line_offset: u64,
-) -> fmt::Result {
-    let msg = sanitize_message_text(Cow::Borrowed(msg));
-
-    if location == &Location::UNKNOWN {
-        return Ok(());
-    }
-
-    let Ok(window) = resolve_render_window(text, location, mapping) else {
-        return Ok(());
-    };
-
-    let (window_text, local_start, _local_end) = crop_window_text(
-        window.rows.window_text,
-        window.rows.window_start_row,
-        window.rows.relative_row,
-        window.error_col,
-        crop_radius,
-        window.local_start,
-        window.local_end,
-    );
-
-    let line_offset = (display_location(*location, line_offset).line - location.line) as usize;
-    let gutter_width = window.rows.max_display_row(line_offset).to_string().len();
-    let empty_gutter = snippet_window_frame_prefix(gutter_width);
-    writeln!(f, "{empty_gutter}")?;
-
-    let mut cur_row = window.rows.window_start_row;
-    for line in window_text.split_inclusive('\n') {
-        let mut line = line;
-        if let Some(stripped) = line.strip_suffix('\n') {
-            line = stripped;
-        }
-        if let Some(stripped) = line.strip_suffix('\r') {
-            line = stripped;
-        }
-
-        let display_row = window
-            .rows
-            .window_start_absolute_row
-            .saturating_add(cur_row)
-            .saturating_sub(window.rows.window_start_row)
-            .saturating_add(line_offset);
-        writeln!(f, "{display_row:>gutter_width$} | {line}")?;
-
-        if cur_row == window.rows.relative_row {
-            let line_byte_start = window_text[..local_start].rfind('\n').map_or(0, |i| i + 1);
-            let caret_chars = window_text[line_byte_start..local_start].chars().count();
-            if msg.is_empty() {
-                writeln!(f, "{empty_gutter} {space:>caret_chars$}^", space = "")?;
-            } else {
-                writeln!(
-                    f,
-                    "{empty_gutter} {space:>caret_chars$}^ {msg}",
-                    space = "",
-                    msg = msg
-                )?;
-            }
-        }
-
-        cur_row += 1;
-        if cur_row > window.rows.window_end_row {
-            break;
-        }
-    }
-
-    if window.rows.window_end_row == window.rows.total_lines
-        && window_text.ends_with('\n')
-        && cur_row <= window.rows.window_end_row
-    {
-        let display_row = window
-            .rows
-            .window_start_absolute_row
-            .saturating_add(cur_row)
-            .saturating_sub(window.rows.window_start_row)
-            .saturating_add(line_offset);
-        writeln!(f, "{display_row:>gutter_width$} |")?;
-
-        if cur_row == window.rows.relative_row {
-            let line_byte_start = window_text[..local_start].rfind('\n').map_or(0, |i| i + 1);
-            let caret_chars = window_text[line_byte_start..local_start].chars().count();
-            if msg.is_empty() {
-                writeln!(f, "{empty_gutter} {space:>caret_chars$}^", space = "")?;
-            } else {
-                writeln!(
-                    f,
-                    "{empty_gutter} {space:>caret_chars$}^ {msg}",
-                    space = "",
-                    msg = msg
-                )?;
-            }
-        }
-    }
-
-    writeln!(f, "{empty_gutter}")
 }
 
 /// Print a message optionally suffixed with a localized location suffix.
@@ -1075,29 +1024,45 @@ fn visit_window_lines(
 ///   reported error column so that context remains vertically aligned where possible.
 ///   Very short context lines that would otherwise crop to empty are left intact to preserve
 ///   useful context.
-/// - Rebases the primary annotation span (`local_start..local_end`) to the new, cropped text.
+/// - Rebases the primary span and any visible definition to byte offsets in the cropped text.
 /// - Strips a trailing `\r` from each line (CRLF normalization) to avoid column skew and
 ///   terminal rendering issues.
 fn crop_window_text(
-    window_text: &str,
-    window_start_row: usize,
-    error_row: usize,
-    error_col: usize,
+    window: &SnippetRenderWindow<'_>,
     crop_radius: usize,
-    local_start: usize,
-    local_end: usize,
-) -> (String, usize, usize) {
-    // Fast path: no horizontal cropping, no CRs, and no other unsafe control chars.
-    if crop_radius == 0
+    definition: Option<DefinitionLine<'_>>,
+) -> CroppedWindow {
+    let rows = &window.rows;
+    let window_text = rows.window_text;
+    let error_row = rows.relative_row;
+    let local_start = window.local_start;
+    let local_end = window.local_end;
+    if definition.is_none()
+        && crop_radius == 0
         && !window_text.as_bytes().contains(&b'\r')
         && is_terminal_snippet_clean(window_text)
     {
-        return (window_text.to_owned(), local_start, local_end);
+        return CroppedWindow {
+            text: window_text.to_owned(),
+            primary: local_start..local_end,
+            definition: None,
+        };
     }
 
     let do_crop = crop_radius != 0;
-    let left_col = error_col.saturating_sub(crop_radius).max(1);
-    let right_col = error_col.saturating_add(crop_radius);
+    let left_col = window.error_col.saturating_sub(crop_radius).max(1);
+    let right_col = window.error_col.saturating_add(crop_radius);
+    let definition = definition.and_then(|def| {
+        let row = (def.location.line as usize).checked_sub(rows.window_start_absolute_row)?;
+        let column = def.location.column as usize;
+        if row > rows.window_end_row - rows.window_start_row
+            || (do_crop && !(left_col..=right_col).contains(&column))
+        {
+            return None;
+        }
+        Some((rows.window_start_row + row, def.text, column))
+    });
+    let mut definition_span = None;
 
     let mut out = String::with_capacity(window_text.len().min(4096));
     let mut new_local_start = local_start;
@@ -1105,8 +1070,16 @@ fn crop_window_text(
     let mut rebased = false;
 
     // Iterate over lines while preserving '\n' endings (and normalizing away '\r').
-    let row = visit_window_lines(window_text, window_start_row, |window_line| {
-        let line = window_line.line;
+    let row = visit_window_lines(window_text, rows.window_start_row, |window_line| {
+        let definition = definition
+            .as_ref()
+            .filter(|(row, _, _)| *row == window_line.row);
+        // Each region preserves the original prefix of its own annotated row.
+        // Use that row when context was independently cropped at storage time.
+        let line = match definition {
+            Some((_, text, _)) if window_line.row != error_row => text,
+            _ => window_line.line,
+        };
         let line_start_old = window_line.line_start_old;
         let line_start_new = out.len();
 
@@ -1122,6 +1095,14 @@ fn crop_window_text(
             )
         };
 
+        if let Some((_, _, column)) = definition {
+            definition_span = col_to_byte_offset_in_line(line, *column).and_then(|byte| {
+                let width = line[byte..].chars().next().map_or(0, char::len_utf8);
+                let start =
+                    line_start_new + crop.prefix_bytes + byte.checked_sub(crop.start_byte)?;
+                Some(start..start + width)
+            });
+        }
         out.push_str(&rendered_line);
         if window_line.had_nl {
             out.push('\n');
@@ -1179,7 +1160,11 @@ fn crop_window_text(
     // Before returning:
     let out = sanitize_terminal_snippet_preserve_len(out);
 
-    (out, new_local_start, new_local_end)
+    CroppedWindow {
+        text: out,
+        primary: new_local_start..new_local_end,
+        definition: definition_span,
+    }
 }
 
 /// Cropping metadata for a single rendered line.
