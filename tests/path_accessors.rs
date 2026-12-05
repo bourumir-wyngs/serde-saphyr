@@ -116,6 +116,32 @@ fn garde_paths_and_locations_are_available_for_strings_and_readers() {
     }
 }
 
+#[cfg(feature = "garde")]
+#[test]
+fn omitted_and_tilde_keys_have_distinct_validation_locations_after_merge() {
+    let yaml = "<<:\n  ?\n  : {displayName: x}\n~: {displayName: y}\n";
+    let options = serde_saphyr::options! { null_as_string: true };
+    let error =
+        serde_saphyr::from_str_with_options_valid::<std::collections::BTreeMap<String, Item>>(
+            yaml, options,
+        )
+        .unwrap_err();
+    let Error::ValidationError { locations, .. } = error.without_snippet() else {
+        panic!("expected validation error, got {error:?}");
+    };
+    for (key, line) in [("", 3), ("~", 4)] {
+        let path = PathKey::new().join_key(key).join_key("displayName");
+        assert_eq!(
+            locations
+                .locations_for(&path)
+                .unwrap()
+                .defined_location
+                .line(),
+            line
+        );
+    }
+}
+
 #[cfg(feature = "validator")]
 #[test]
 fn validator_paths_and_locations_are_available_for_strings_and_readers() {

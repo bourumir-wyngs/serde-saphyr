@@ -439,9 +439,13 @@ pub struct Options {
     /// Default: false (reject null-like scalars for string targets).
     ///
     /// With this option enabled, duplicate checks and merges compare null-like keys
-    /// by their exact text, including in composite keys. Plain `null` matches
-    /// `'null'` and an omitted key matches `''`. Struct field names use the same
-    /// text, so plain `null` can select a field renamed to `"null"`.
+    /// by their exact text, including in composite keys. Each untagged plain
+    /// spelling matches its quoted text, including `''` for an omitted key.
+    /// This comparison is independent of the Rust key type. An omitted key and
+    /// a written `~` pass the duplicate check as distinct spellings, but both
+    /// become `None` in a `BTreeMap<Option<String>, _>`, which keeps the later
+    /// value. Struct field names use the same text, so plain `null` can select
+    /// a field renamed to `"null"`.
     ///
     /// An untagged omitted node (`items:` or a document containing only `---`)
     /// also supplies an empty sequence or mapping when requested. Tuples apply their

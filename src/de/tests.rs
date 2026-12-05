@@ -438,6 +438,28 @@ fn internal_tag_visitor_is_recognized() {
 
 #[cfg(any(feature = "garde", feature = "validator"))]
 #[test]
+fn rejected_map_start_does_not_record_a_mapping_location() {
+    use super::error::DocumentLocationGuard;
+    use super::live_events::LiveEvents;
+    use super::path_map::{PathKey, PathRecorder};
+    use serde::Deserialize;
+    use std::collections::BTreeMap;
+
+    let _document = DocumentLocationGuard::enter();
+    let opts = Options::default();
+    let cfg = Cfg::from_options(&opts);
+    let mut events = LiveEvents::from_str("scalar", opts);
+    let mut paths = PathRecorder::new();
+    let de = super::YamlDeserializer::new_with_path_recorder(&mut events, cfg, &mut paths);
+    assert!(BTreeMap::<String, String>::deserialize(de).is_err());
+
+    assert!(paths.map.locations_for(&PathKey::new()).is_none());
+    let missing = <Error as serde::de::Error>::missing_field("required");
+    assert!(missing.location().is_none());
+}
+
+#[cfg(any(feature = "garde", feature = "validator"))]
+#[test]
 fn local_tags_as_maps_records_payload_locations() {
     use super::live_events::LiveEvents;
     use super::path_map::{PathKey, PathRecorder};

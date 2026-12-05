@@ -1866,17 +1866,13 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         };
         let map_reference_location = self.ev.reference_location();
         let child_cfg = self.cfg.enter_container(map_location)?;
-        let _guards = self.mapping_location_guards(Locations {
-            reference_location: map_reference_location,
-            defined_location: map_location,
-        });
         let struct_mode = matches!(self.map_kind, MapKind::Struct);
         let mut map_start_comments = Vec::new();
-        let tag_entry = match self.map_kind {
+        let tag_entry = match &mut self.map_kind {
             MapKind::Tagged(name) => {
                 self.ev.strip_peeked_node_tag()?;
                 Some(TagEntry {
-                    name: Some(name),
+                    name: Some(std::mem::take(name)),
                     location: map_location,
                     in_key: self.in_key,
                 })
@@ -1891,6 +1887,10 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 None
             }
         };
+        let _guards = self.mapping_location_guards(Locations {
+            reference_location: map_reference_location,
+            defined_location: map_location,
+        });
 
         fn collect_last_wins_entries<'de>(
             ev: &mut dyn Events<'de>,

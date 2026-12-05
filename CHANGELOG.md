@@ -8,10 +8,13 @@ names (`<input>` for strings and slices, `input` for readers).
 
 ### Null handling with `null_as_string`
 
-With `null_as_string: true`, duplicate key checks and struct field matching use
-the spelling of plain null-like keys. For example, `null` and `'null'` in the same
-mapping are duplicates, and `Null` matches a field named `Null`. The option
-remains disabled by default.
+With `null_as_string: true`, each untagged plain key spelled `null`, `Null`,
+`NULL`, or `~` compares equal to its quoted text, and an omitted key matches
+`''`. The default duplicate key policy rejects each such pair regardless of the
+Rust key type. An omitted key and a written `~` now pass the duplicate check
+together. Both become `None` in a `BTreeMap<Option<String>, _>`, where the
+second value replaces the first. Struct fields also match by spelling, so
+`Null` matches a field named `Null`. The option remains disabled by default.
 
 The same option accepts an empty plain scalar (`items:` or a document containing
 only `---`) as an empty sequence or mapping for collection targets. Tuples check

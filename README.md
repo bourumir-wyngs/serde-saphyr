@@ -265,12 +265,19 @@ This also supports `&str` and `Cow<str>`. Borrowing retains the usual input cons
 use an in-memory input such as `from_str_with_options` or `from_slice_with_options`,
 and `#[serde(borrow)]` on `Cow<str>` fields when borrowing is wanted.
 
-In 3.0, `null_as_string: true` also uses the original spelling for struct field
-names and [duplicate key comparison](#duplicate-keys). For example, plain `null`
-and quoted `'null'` both match a field renamed with `#[serde(rename = "null")]`.
-If both keys occur in one mapping, the duplicate key policy applies. Each spelling
-is distinct, so `Null` and `~` are separate keys. An omitted key
-matches the empty string `''`.
+With `null_as_string: true`, a single plain `null` key already matched a struct
+field renamed with `#[serde(rename = "null")]`. In 3.0, when both `null` and
+`'null'` appear in the same struct mapping, the configured duplicate key policy
+applies. The default `Error` policy rejects the pair. `FirstWins` keeps the
+first value and `LastWins` keeps the last. See [Duplicate keys](#duplicate-keys).
+
+Duplicate checks compare the YAML text before conversion to the Rust key type.
+These examples use a `BTreeMap<Option<String>, _>` with the default `Error` policy.
+
+| YAML keys in input order | Result |
+| --- | --- |
+| An omitted key, then `~` | Their texts are `""` and `"~"`, so both reach the map. Both deserialize to `None` and the second value replaces the first. |
+| `~`, then `'~'` | Both have the text `"~"`, so the deserializer reports `DuplicateMappingKey` even though the Rust keys would be `None` and `Some("~")`. |
 
 The same option accepts an omitted value such as `items:` or an explicit empty
 document (`---`) when the Rust target expects a sequence, tuple, map, or struct.
@@ -296,9 +303,12 @@ files and stored YAML, not just compilation, before upgrading from 2.x.
 
 Check the following options when upgrading from 2.2.0.
 
-- With `null_as_string: true`, plain `null` and quoted `'null'` now compare as
-  duplicate keys. The default duplicate key policy reports an error for a mapping
-  containing both. See [Null values for string fields](#null-values-for-string-fields).
+- With `null_as_string: true`, each untagged plain null spelling (`null`, `Null`,
+  `NULL`, `~`, or an omitted key) now compares equal to its quoted text, including
+  `''` for an omitted key. The default `Error` policy rejects such pairs regardless
+  of the Rust key type. An omitted key and a written `~` now compare as distinct,
+  so an `Option<String>`-keyed map can overwrite the first value at `None`.
+  See [Null values for string fields](#null-values-for-string-fields).
 - Struct field names now reject misplaced tags by default. Move the tag to its value
   or set `reject_tagged_field_names: false` to retain the previous behavior. See [Tags](#tags).
 - Replace `underscored_numbers_as_strings: true` with `allow_numeric_underscores: false`.

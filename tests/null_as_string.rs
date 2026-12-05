@@ -235,6 +235,42 @@ fn no_schema_accepts_explicit_strings(#[case] yaml: &str) {
     );
 }
 
+#[test]
+fn no_schema_checks_quoting_on_the_retained_string_key() {
+    type Map = BTreeMap<String, u32>;
+    let yaml = "'null': 1\nnull: 2\n";
+    let mut options = serde_saphyr::options! { null_as_string: true, no_schema: true };
+    let error = from_str_with_options::<Map>(yaml, options.clone()).unwrap_err();
+    assert!(matches!(
+        error.without_snippet(),
+        Error::DuplicateMappingKey { key: Some(key), .. } if key == "null"
+    ));
+
+    options.duplicate_keys = DuplicateKeyPolicy::FirstWins;
+    let values = from_str_with_options::<Map>(yaml, options.clone()).unwrap();
+    assert_eq!(values, BTreeMap::from([("null".to_owned(), 1)]));
+
+    options.duplicate_keys = DuplicateKeyPolicy::LastWins;
+    let error = from_str_with_options::<Map>(yaml, options).unwrap_err();
+    assert!(matches!(
+        error.without_snippet(),
+        Error::QuotingRequired { .. }
+    ));
+}
+
+#[test]
+fn no_schema_accepts_omitted_collection_nodes() {
+    type Map = BTreeMap<String, Vec<u32>>;
+    let options = serde_saphyr::options! { null_as_string: true, no_schema: true };
+    let root = from_str_with_options::<Map>("---", options.clone()).unwrap();
+    assert!(root.is_empty());
+    let fields = from_str_with_options::<Map>("items:", options.clone()).unwrap();
+    assert_eq!(fields, BTreeMap::from([("items".to_owned(), Vec::new())]));
+    for yaml in ["items: null", "items: ~"] {
+        assert!(from_str_with_options::<Map>(yaml, options.clone()).is_err());
+    }
+}
+
 #[rstest]
 #[case::first_wins(DuplicateKeyPolicy::FirstWins)]
 #[case::last_wins(DuplicateKeyPolicy::LastWins)]
@@ -273,15 +309,20 @@ fn repeated_null_keys_are_rejected() {
 }
 
 #[test]
-fn omitted_and_tilde_keys_have_distinct_text() {
+fn omitted_and_tilde_keys_have_distinct_text_but_both_deserialize_to_none() {
     let yaml = "?\n: first\n~: second\n";
-    let baseline = serde_saphyr::from_str::<BTreeMap<Option<()>, String>>(yaml).unwrap_err();
+    type OptionalKeys<'a> = BTreeMap<Option<String>, &'a str>;
+    let baseline = serde_saphyr::from_str::<OptionalKeys>(yaml).unwrap_err();
     assert!(matches!(
         baseline.without_snippet(),
         Error::DuplicateMappingKey { .. }
     ));
     let values: BTreeMap<&str, &str> = from_str_with_options(yaml, enabled()).unwrap();
     assert_eq!(values, BTreeMap::from([("", "first"), ("~", "second")]));
+
+    // Both spellings reach the map visitor, where they deserialize to the same key.
+    let optional_keys: OptionalKeys = from_str_with_options(yaml, enabled()).unwrap();
+    assert_eq!(optional_keys, BTreeMap::from([(None, "second")]));
 }
 
 #[rstest]
@@ -398,6 +439,55 @@ fn composite_null_like_keys_compare_by_text_during_merge() {
         from_str_with_options::<Map>(yaml, enabled()).unwrap(),
         BTreeMap::from([(vec![None], 2)])
     );
+}
+
+#[test]
+fn merged_mapping_keys_preserve_the_winning_null_spelling() {
+    type Key = BTreeMap<String, Option<String>>;
+    #[derive(Deserialize)]
+    struct Document {
+        merged: BTreeMap<Key, u32>,
+        overridden: BTreeMap<Key, u32>,
+    }
+
+    let yaml = "\
+first: &first
+  ? {a: '', b: 'null'}
+  : 1
+second: &second
+  ? {b: null, a: }
+  : 2
+merged: &merged
+  <<: [*first, *second]
+overridden:
+  <<: *merged
+  ? {b: null, a: }
+  : 3
+";
+    let quoted = BTreeMap::from([
+        ("a".into(), Some(String::new())),
+        ("b".into(), Some("null".into())),
+    ]);
+    let omitted_and_null = BTreeMap::from([("a".into(), None), ("b".into(), None)]);
+    for policy in [
+        DuplicateKeyPolicy::Error,
+        DuplicateKeyPolicy::FirstWins,
+        DuplicateKeyPolicy::LastWins,
+        DuplicateKeyPolicy::PassThrough,
+    ] {
+        let options = serde_saphyr::options! { null_as_string: true, duplicate_keys: policy };
+        let doc = from_reader_with_options::<_, Document>(yaml.as_bytes(), options).unwrap();
+        assert_eq!(
+            doc.merged,
+            BTreeMap::from([(quoted.clone(), 1)]),
+            "{policy:?}"
+        );
+        assert_eq!(
+            doc.overridden,
+            BTreeMap::from([(omitted_and_null.clone(), 3)]),
+            "{policy:?}"
+        );
+    }
 }
 
 #[rstest]
