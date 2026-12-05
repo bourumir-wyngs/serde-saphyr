@@ -265,13 +265,33 @@ This also supports `&str` and `Cow<str>`. Borrowing retains the usual input cons
 use an in-memory input such as `from_str_with_options` or `from_slice_with_options`,
 and `#[serde(borrow)]` on `Cow<str>` fields when borrowing is wanted.
 
-The option changes direct string deserialization only. Untagged null still gives
-`None` for `Option<T>`, and untyped values still infer null, including Serde's buffering for untagged
-enums and flattened fields. A `serde_json::Value` object can use `"null"` as a key
-because its keys deserialize as strings; null values inside it remain JSON null.
-Explicit `!!null` tags still reject string targets, and `no_schema: true` still requires
-quoting null-like strings. Mapping-key comparison and the skipping of null documents
-in multi-document APIs are unchanged.
+With `null_as_string: true`, a single plain `null` key already matched a struct
+field renamed with `#[serde(rename = "null")]`. In 3.0, when both `null` and
+`'null'` appear in the same struct mapping, the configured duplicate key policy
+applies. The default `Error` policy rejects the pair. `FirstWins` keeps the
+first value and `LastWins` keeps the last. See [Duplicate keys](#duplicate-keys).
+
+Duplicate checks compare the YAML text before conversion to the Rust key type.
+These examples use a `BTreeMap<Option<String>, _>` with the default `Error` policy.
+
+| YAML keys in input order | Result |
+| --- | --- |
+| An omitted key, then `~` | Their texts are `""` and `"~"`, so both reach the map. Both deserialize to `None` and the second value replaces the first. |
+| `~`, then `'~'` | Both have the text `"~"`, so the deserializer reports `DuplicateMappingKey` even though the Rust keys would be `None` and `Some("~")`. |
+
+The same option accepts an omitted value such as `items:` or an explicit empty
+document (`---`) when the Rust target expects a sequence, tuple, map, or struct.
+For example, `items:` supplies an empty vector for a `Vec<String>` field. A tuple
+must accept zero elements. A struct receives an empty mapping, so defaulted
+fields get their defaults and required fields report a missing-field error.
+Explicit `~` and `null` still fail for these targets.
+
+`Option<T>` still reads untagged null as `None`, and untyped values still infer
+null, including Serde's buffering for untagged enums and flattened fields. A
+`serde_json::Value` object can use `"null"` as a key because its keys deserialize
+as strings. Null values inside it remain JSON null. Explicit `!!null` tags still
+reject string targets, and `no_schema: true` still requires quoting null-like
+strings. Multi-document APIs continue to skip untagged null documents.
 
 ### YAML changes in 3.0.0
 
@@ -283,6 +303,12 @@ files and stored YAML, not just compilation, before upgrading from 2.x.
 
 Check the following options when upgrading from 2.2.0.
 
+- With `null_as_string: true`, each untagged plain null spelling (`null`, `Null`,
+  `NULL`, `~`, or an omitted key) now compares equal to its quoted text, including
+  `''` for an omitted key. The default `Error` policy rejects such pairs regardless
+  of the Rust key type. An omitted key and a written `~` now compare as distinct,
+  so an `Option<String>`-keyed map can overwrite the first value at `None`.
+  See [Null values for string fields](#null-values-for-string-fields).
 - Struct field names now reject misplaced tags by default. Move the tag to its value
   or set `reject_tagged_field_names: false` to retain the previous behavior. See [Tags](#tags).
 - Replace `underscored_numbers_as_strings: true` with `allow_numeric_underscores: false`.
@@ -517,21 +543,21 @@ where an ordinary number or boolean is intended. Local robotics tags can still
 select matching typed enum variants before their payloads are interpreted; include
 processing and strict tag rejection retain their separate requirements.
 
-YAML null no longer constructs empty sequences, mappings, or mapping-based structs.
-This covers blank values, `~`, `null`, `Null`, `NULL`, and standard-tagged nulls.
-Write the intended collection explicitly:
+By default, sequences, tuples, maps, and mapping-based structs reject blank values,
+`~`, `null`, `Null`, `NULL`, and standard-tagged nulls. Write the intended collection
+explicitly to use it with the default settings.
 
 ```yaml
-items: []     # Not items: or items: null
-settings: {}  # Not settings: or settings: null
+items: []
+settings: {}
 ```
 
 Conversely, a mapping no longer constructs a unit struct: `{}` and other mappings
 are rejected, and a unit struct reads only from null.
 
-A mapping-based struct must still satisfy its field requirements. Ordinary null
-continues to produce `None` for `Option<T>`. `#[serde(default)]` still handles an
-absent field; it does not make a present null valid for a collection field.
+With `null_as_string: true`, a blank value supplies an empty sequence or mapping
+according to the target type, as in `serde_yaml`. A struct must still satisfy its
+field requirements. An optional collection field reads a blank value as `None`.
 
 For compatibility, single-document APIs accept a stream with no documents (empty,
 whitespace-only, or comment-only input) as an empty collection or a struct whose fields
@@ -540,8 +566,8 @@ null rules above. Multi-document APIs return no items for a stream with no docum
 
 `SerializerOptions::empty_as_braces` is deprecated since `2.1.0`: leave it at
 its default `true` to write `[]` and `{}`. The retained `false` setting emits blank
-values for empty block collections without tags or anchors; those values are null
-and no longer round-trip into collection types.
+values for empty block collections without tags or anchors. Reading those blank
+values into collection types requires `null_as_string: true`.
 
 Implicit null recognition uses only the standard plain spellings: empty, `~`,
 `null`, `Null`, and `NULL`. Mixed capitalization such as `NulL` remains a string,
@@ -725,6 +751,11 @@ With `leading_zero_numbers_as_strings: true`, plain `010` stays distinct from
 the integer `8`, including when `legacy_octal_numbers` is enabled. Numeric targets
 and explicit numeric tags reject `010`; string targets preserve its spelling.
 The restriction applies recursively to composite keys and during merge expansion.
+
+With `null_as_string: true`, an untagged null-like key and a string key with the
+same text compare equally, including inside composite keys and during merge
+expansion. `LastWins` buffers the remaining mapping when it reaches such a key
+so the target receives the winning entry even if it distinguishes null from text.
 
 Deserialization into a string still preserves the original scalar spelling: `0xB` becomes `"0xB"`. “First wins” and “last wins” retain the selected entry's spelling and value; when integer keys require numeric comparison, “last wins” buffers the remaining mapping to select entries before passing them to Serde. Quoted keys and keys tagged `!!str` remain strings, so `"0xB"` and `"11"` are distinct keys. Duplicate checking uses YAML key identity; the target Rust map can still combine distinct YAML keys if they become equal after deserialization.
 

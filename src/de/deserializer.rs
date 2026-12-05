@@ -18,11 +18,10 @@ use super::events::{
     with_deferred_recursive_aliases,
 };
 use super::key_nodes::{
-    KeyFingerprint, KeyNode, PendingEntry, apply_duplicate_key_policy_to_entries,
-    capture_node_with_integer_syntax, capture_simple_tagged_node_as_map_events,
-    capture_value_events, is_empty_mapping_key_fingerprint, is_merge_key,
-    pending_entries_from_live_events, tag_name_key_event, tagged_enum_variant_name,
-    validate_no_merge_keys_in_node_events,
+    KeyFingerprint, KeyNode, PendingEntry, apply_duplicate_key_policy_to_entries, capture_key_node,
+    capture_simple_tagged_node_as_map_events, capture_value_events,
+    is_empty_mapping_key_fingerprint, is_merge_key, pending_entries_from_live_events,
+    tag_name_key_event, tagged_enum_variant_name, validate_no_merge_keys_in_node_events,
 };
 use super::live_events::validate_node_tag_kind;
 #[cfg(feature = "properties")]
@@ -43,9 +42,7 @@ use crate::anchor_store::{self, AnchorKind};
 use crate::budget::BudgetBreach;
 #[cfg(feature = "properties")]
 use crate::de_error::budget_error;
-use crate::location::Location;
-#[cfg(any(feature = "garde", feature = "validator"))]
-use crate::location::Locations;
+use crate::location::{Location, Locations};
 use crate::parse_scalars::{
     NumericSyntax, is_signed_nan, maybe_not_string, parse_int_signed, parse_int_unsigned,
     parse_yaml11_bool, parse_yaml12_bool, parse_yaml12_float, scalar_is_null, scalar_is_nullish,
@@ -911,6 +908,52 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         }
     }
 
+    /// Consume a stream with no documents, or an untagged omitted scalar when opted in.
+    /// Only a real YAML node contributes to container depth.
+    fn take_empty_collection(&mut self) -> Result<Option<Locations>, Error> {
+        if self.ev.take_empty_stream()? {
+            let location = self.ev.last_location();
+            return Ok(Some(Locations {
+                reference_location: location,
+                defined_location: location,
+            }));
+        }
+        if self.cfg.null_as_string
+            && let Some(Ev::Scalar {
+                tag: SfTag::None,
+                style,
+                location,
+                ..
+            }) = self.ev.peek()?
+            && style.is_omitted()
+        {
+            let defined_location = *location;
+            let reference_location = self.ev.reference_location();
+            self.cfg.enter_container(defined_location)?;
+            self.ev.next()?;
+            return Ok(Some(Locations {
+                reference_location,
+                defined_location,
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Attribute visitor errors and validation paths to the current mapping.
+    fn mapping_location_guards(
+        &mut self,
+        locations: Locations,
+    ) -> (MissingFieldLocationGuard, MappingStartGuard) {
+        #[cfg(any(feature = "garde", feature = "validator"))]
+        if let Some(recorder) = self.garde.as_mut() {
+            recorder.map.insert(recorder.current.clone(), locations);
+        }
+        (
+            MissingFieldLocationGuard::new(locations.reference_location),
+            MappingStartGuard::new(locations.defined_location),
+        )
+    }
+
     /// Check for a null scalar without consuming it.
     ///
     /// An explicit `!!null` must still have a null spelling after interpolation.
@@ -1581,7 +1624,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// `!!binary` scalar as a byte *sequence* view when the caller expects a
     /// sequence of u8.
     fn deserialize_seq<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        if self.ev.take_empty_stream()? {
+        if let Some(locations) = self.take_empty_collection()? {
+            let _guard = MissingFieldLocationGuard::new(locations.reference_location);
+            clear_ended_mapping_start();
             return visitor.visit_seq(de::value::SeqDeserializer::<_, Error>::new(
                 std::iter::empty::<()>(),
             ));
@@ -1786,7 +1831,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// Caller: Serde field visitors for maps and for Rust structs
     /// (which Serde also requests via `deserialize_map`).
     fn deserialize_map<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        if self.ev.take_empty_stream()? {
+        if let Some(locations) = self.take_empty_collection()? {
+            let _guards = self.mapping_location_guards(locations);
             struct EmptyMap {
                 location: Location,
             }
@@ -1811,7 +1857,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 }
             }
             return visitor.visit_map(EmptyMap {
-                location: self.ev.last_location(),
+                location: locations.defined_location,
             });
         }
         let map_location = match self.ev.peek()? {
@@ -1822,11 +1868,11 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         let child_cfg = self.cfg.enter_container(map_location)?;
         let struct_mode = matches!(self.map_kind, MapKind::Struct);
         let mut map_start_comments = Vec::new();
-        let tag_entry = match self.map_kind {
+        let tag_entry = match &mut self.map_kind {
             MapKind::Tagged(name) => {
                 self.ev.strip_peeked_node_tag()?;
                 Some(TagEntry {
-                    name: Some(name),
+                    name: Some(std::mem::take(name)),
                     location: map_location,
                     in_key: self.in_key,
                 })
@@ -1841,26 +1887,10 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 None
             }
         };
-
-        // Ensure Serde's structural errors (which have no natural span) get attributed to the
-        // current container.
-        let _missing_field_guard = MissingFieldLocationGuard::new(map_reference_location);
-        // A missing field itself is reported at this mapping's start, as serde_yaml does.
-        let _mapping_start_guard = MappingStartGuard::new(map_location);
-
-        #[cfg(any(feature = "garde", feature = "validator"))]
-        if let Some(recorder) = self.garde.as_mut() {
-            // Record the container itself, not just its leaf scalars, so that missing-field
-            // errors can fall back to a parent structure.
-            let path = recorder.current.clone();
-            recorder.map.insert(
-                path,
-                Locations {
-                    reference_location: map_reference_location,
-                    defined_location: map_location,
-                },
-            );
-        }
+        let _guards = self.mapping_location_guards(Locations {
+            reference_location: map_reference_location,
+            defined_location: map_location,
+        });
 
         fn collect_last_wins_entries<'de>(
             ev: &mut dyn Events<'de>,
@@ -1885,8 +1915,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             Some(_) => {
                                 let mut key_comments = std::mem::take(&mut first_key_comments);
                                 key_comments.extend(ev.take_leading_comments_for_next_node()?);
-                                let key =
-                                    capture_node_with_integer_syntax(ev, cfg.numeric_syntax())?;
+                                let key = capture_key_node(ev, &cfg)?;
                                 (key, key_comments)
                             }
                             None => return Err(eof_with_loc(ev)),
@@ -1935,11 +1964,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     });
                 }
 
-                let mut explicit_entries = apply_duplicate_key_policy_to_entries(
-                    explicit_entries,
-                    cfg.dup_policy,
-                    cfg.merge_keys,
-                )?;
+                let mut explicit_entries =
+                    apply_duplicate_key_policy_to_entries(explicit_entries, &cfg)?;
                 let mut seen = prior_seen.clone();
                 seen.reserve(explicit_entries.len());
                 for entry in &explicit_entries {
@@ -2182,7 +2208,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             match self.cfg.dup_policy {
                                 DuplicateKeyPolicy::Error => {
                                     if is_duplicate {
-                                        let key = key.stringy_scalar_value().map(|s| s.to_owned());
+                                        let key = key
+                                            .stringy_scalar_value(self.cfg.null_as_string)
+                                            .map(|s| s.to_owned());
                                         return Err(Error::DuplicateMappingKey { key, location });
                                     }
                                 }
@@ -2197,7 +2225,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         }
 
                         #[cfg(any(feature = "garde", feature = "validator"))]
-                        let key_path_segment = key.stringy_scalar_value().map(ToOwned::to_owned);
+                        let key_path_segment = key
+                            .stringy_scalar_value(self.cfg.null_as_string)
+                            .map(ToOwned::to_owned);
                         let events = key.take_events();
                         let kemn = is_empty_mapping_key_fingerprint(&fingerprint);
                         let Some(key_seed) = seed.take() else {
@@ -2266,10 +2296,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             let mut key_comments =
                                 std::mem::take(&mut self.pending_first_key_comments);
                             key_comments.extend(self.ev.take_leading_comments_for_next_node()?);
-                            let mut key_node = capture_node_with_integer_syntax(
-                                self.ev,
-                                self.cfg.numeric_syntax(),
-                            )?;
+                            let mut key_node = capture_key_node(self.ev, &self.cfg)?;
                             if is_merge_key(&key_node) {
                                 match self.cfg.merge_keys {
                                     MergeKeyPolicy::Merge => {
@@ -2306,11 +2333,12 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                                 key_node.validate_field_name_tag()?;
                             }
 
+                            let fingerprint = key_node.fingerprint();
                             if matches!(self.cfg.dup_policy, DuplicateKeyPolicy::LastWins)
-                                && key_node.fingerprint().contains_integer()
+                                && fingerprint.requires_last_wins_buffering()
                             {
-                                // Integer identity can differ from the key's spelling in the
-                                // target map, so select the winning YAML entries before Serde.
+                                // Select the winner before the target map can distinguish
+                                // equivalent keys by spelling or by their inferred type.
                                 self.pending = collect_last_wins_entries(
                                     self.ev,
                                     key_comments,
@@ -2327,14 +2355,14 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                                 continue;
                             }
 
-                            let fingerprint = key_node.fingerprint();
                             let is_duplicate = self.seen.contains(&fingerprint);
                             match self.cfg.dup_policy {
                                 DuplicateKeyPolicy::Error => {
                                     if is_duplicate {
                                         let location = key_node.location();
-                                        let key =
-                                            key_node.stringy_scalar_value().map(|s| s.to_owned());
+                                        let key = key_node
+                                            .stringy_scalar_value(self.cfg.null_as_string)
+                                            .map(|s| s.to_owned());
                                         return Err(Error::DuplicateMappingKey { key, location });
                                     }
                                 }
@@ -2354,8 +2382,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                                 remembers_seen_keys(&self.cfg).then(|| fingerprint.into_owned());
                             let location = key_node.location();
                             #[cfg(any(feature = "garde", feature = "validator"))]
-                            let key_path_segment =
-                                key_node.stringy_scalar_value().map(ToOwned::to_owned);
+                            let key_path_segment = key_node
+                                .stringy_scalar_value(self.cfg.null_as_string)
+                                .map(ToOwned::to_owned);
                             let events = key_node.take_events();
                             let Some(key_seed) = seed.take() else {
                                 return Err(Error::InternalSeedReusedForMapKey { location });

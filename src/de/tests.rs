@@ -438,6 +438,28 @@ fn internal_tag_visitor_is_recognized() {
 
 #[cfg(any(feature = "garde", feature = "validator"))]
 #[test]
+fn rejected_map_start_does_not_record_a_mapping_location() {
+    use super::error::DocumentLocationGuard;
+    use super::live_events::LiveEvents;
+    use super::path_map::{PathKey, PathRecorder};
+    use serde::Deserialize;
+    use std::collections::BTreeMap;
+
+    let _document = DocumentLocationGuard::enter();
+    let opts = Options::default();
+    let cfg = Cfg::from_options(&opts);
+    let mut events = LiveEvents::from_str("scalar", opts);
+    let mut paths = PathRecorder::new();
+    let de = super::YamlDeserializer::new_with_path_recorder(&mut events, cfg, &mut paths);
+    assert!(BTreeMap::<String, String>::deserialize(de).is_err());
+
+    assert!(paths.map.locations_for(&PathKey::new()).is_none());
+    let missing = <Error as serde::de::Error>::missing_field("required");
+    assert!(missing.location().is_none());
+}
+
+#[cfg(any(feature = "garde", feature = "validator"))]
+#[test]
 fn local_tags_as_maps_records_payload_locations() {
     use super::live_events::LiveEvents;
     use super::path_map::{PathKey, PathRecorder};
@@ -487,16 +509,18 @@ fn key_fingerprint_helpers_normalize_string_like_tags() {
     );
 
     let stringy = scalar_key_node("hello", SfTag::Other, ScalarStyle::plain(), loc(8, 1));
-    assert_eq!(stringy.stringy_scalar_value(), Some("hello"));
+    assert_eq!(stringy.stringy_scalar_value(false), Some("hello"));
 
     let binary = scalar_key_node("SGVsbG8=", SfTag::Binary, ScalarStyle::plain(), loc(8, 2));
-    assert_eq!(binary.stringy_scalar_value(), None);
+    assert_eq!(binary.stringy_scalar_value(false), None);
     let mut replay = replay_events(vec![
         seq_start(SfTag::None, None, loc(8, 3)),
         seq_end(loc(8, 4)),
     ]);
     assert_eq!(
-        capture_node(&mut replay).unwrap().stringy_scalar_value(),
+        capture_node(&mut replay)
+            .unwrap()
+            .stringy_scalar_value(false),
         None
     );
 }
