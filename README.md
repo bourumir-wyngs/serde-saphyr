@@ -273,6 +273,26 @@ Explicit `!!null` tags still reject string targets, and `no_schema: true` still 
 quoting null-like strings. Mapping-key comparison and the skipping of null documents
 in multi-document APIs are unchanged.
 
+#### Empty plain scalars for collection fields
+
+Enable `empty_into_collection` for `serde_yaml` compatibility when a sequence,
+tuple, map, or struct is read from an omitted value such as `items:`. This also
+applies to `---` in single-document APIs. The option defaults to `false`.
+
+```rust
+let options = serde_saphyr::options! { empty_into_collection: true };
+let values: std::collections::BTreeMap<String, Vec<u32>> =
+    serde_saphyr::from_str_with_options("items:\n", options).unwrap();
+assert!(values["items"].is_empty());
+```
+
+Tuples receive zero elements and are subject to their usual length checks.
+Struct fields follow Serde's missing-field rules, so optional fields become
+`None`, defaults apply, and a required field produces a missing-field error.
+A tag alone, such as `items: !!null`, also leaves the scalar empty. Written nulls
+such as `items: ~` and `items: null`, and quoted empty strings such as `items: ""`,
+are rejected for collection targets with either setting.
+
 ### YAML changes in 3.0.0
 
 Version 3.0 changes YAML interpretation and serialization, even where the same Rust
@@ -517,7 +537,7 @@ where an ordinary number or boolean is intended. Local robotics tags can still
 select matching typed enum variants before their payloads are interpreted; include
 processing and strict tag rejection retain their separate requirements.
 
-YAML null no longer constructs empty sequences, mappings, or mapping-based structs.
+By default, YAML null is rejected for sequences, mappings, and mapping-based structs.
 This covers blank values, `~`, `null`, `Null`, `NULL`, and standard-tagged nulls.
 Write the intended collection explicitly:
 
@@ -536,12 +556,14 @@ absent field; it does not make a present null valid for a collection field.
 For compatibility, single-document APIs accept a stream with no documents (empty,
 whitespace-only, or comment-only input) as an empty collection or a struct whose fields
 can all be omitted. An explicit empty document (`---`) has a null root and follows the
-null rules above. Multi-document APIs return no items for a stream with no documents.
+null rules above. Enable [`empty_into_collection`](#empty-plain-scalars-for-collection-fields)
+to accept an empty plain scalar for a collection target. Multi-document APIs return no items
+for a stream with no documents.
 
 `SerializerOptions::empty_as_braces` is deprecated since `2.1.0`: leave it at
 its default `true` to write `[]` and `{}`. The retained `false` setting emits blank
 values for empty block collections without tags or anchors; those values are null
-and no longer round-trip into collection types.
+and fail to round-trip into collection types with the default deserializer options.
 
 Implicit null recognition uses only the standard plain spellings: empty, `~`,
 `null`, `Null`, and `NULL`. Mixed capitalization such as `NulL` remains a string,

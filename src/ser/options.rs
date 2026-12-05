@@ -72,11 +72,12 @@ pub struct SerializerOptions {
     ///
     /// Deprecated: omit this setting to retain the default. Setting it to `false` emits
     /// blank values for empty block collections without tags or anchors. These are YAML
-    /// null values, so deserializing them back into collection types returns an error.
+    /// null values, so deserializing them back into collection types returns an error
+    /// with the default deserializer options.
     /// The setting remains supported for compatibility.
     #[deprecated(
         since = "2.1.0",
-        note = "leave this at its default true; false emits null for empty block collections without tags or anchors, preventing round-trips"
+        note = "leave this at its default true; false emits null for empty block collections without tags or anchors, preventing round-trips with default deserializer options"
     )]
     pub empty_as_braces: bool,
     /// Number of spaces to indent per nesting level when emitting block-style collections (2 by default).

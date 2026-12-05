@@ -22,6 +22,8 @@ pub(crate) struct Cfg {
     pub(crate) strict_booleans: bool,
     /// Preserve plain null-like text when a string target is requested.
     pub(crate) null_as_string: bool,
+    /// Present an omitted scalar as empty when a collection is requested.
+    pub(crate) empty_into_collection: bool,
     /// If true, ROS-compliant angle resolver is enabled
     pub(crate) angle_conversions: bool,
     /// Ignore !!binary for string
@@ -69,6 +71,7 @@ impl Cfg {
             lowercase_radix_prefixes_only: options.lowercase_radix_prefixes_only,
             strict_booleans: options.strict_booleans,
             null_as_string: options.null_as_string,
+            empty_into_collection: options.empty_into_collection,
             angle_conversions: options.angle_conversions,
             ignore_binary_tag_for_string: options.ignore_binary_tag_for_string,
             no_schema: options.no_schema,

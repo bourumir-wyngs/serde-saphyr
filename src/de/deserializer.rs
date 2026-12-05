@@ -911,6 +911,28 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         }
     }
 
+    /// Consume a stream with no documents, or an omitted scalar requested as a collection.
+    fn take_empty_collection(&mut self) -> Result<bool, Error> {
+        if self.ev.take_empty_stream()? {
+            return Ok(true);
+        }
+        // A synthetic tag mapping still needs to emit its key and payload.
+        if self.cfg.empty_into_collection
+            && !matches!(self.map_kind, MapKind::Tagged(_))
+            && let Some(Ev::Scalar {
+                style, location, ..
+            }) = self.ev.peek()?
+            && style.is_omitted()
+        {
+            // The parser can spell an omitted scalar as "~". Its style distinguishes
+            // an omission from a written tilde, including during alias replay.
+            self.cfg.enter_container(*location)?;
+            let _ = self.ev.next()?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Check for a null scalar without consuming it.
     ///
     /// An explicit `!!null` must still have a null spelling after interpolation.
@@ -1581,7 +1603,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// `!!binary` scalar as a byte *sequence* view when the caller expects a
     /// sequence of u8.
     fn deserialize_seq<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        if self.ev.take_empty_stream()? {
+        if self.take_empty_collection()? {
+            clear_ended_mapping_start();
             return visitor.visit_seq(de::value::SeqDeserializer::<_, Error>::new(
                 std::iter::empty::<()>(),
             ));
@@ -1786,7 +1809,32 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// Caller: Serde field visitors for maps and for Rust structs
     /// (which Serde also requests via `deserialize_map`).
     fn deserialize_map<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        if self.ev.take_empty_stream()? {
+        let map_location = match self.ev.peek()? {
+            Some(ev) => ev.location(),
+            None => self.ev.last_location(),
+        };
+        let map_reference_location = self.ev.reference_location();
+        // Ensure Serde's structural errors (which have no natural span) get attributed to the
+        // current container.
+        let _missing_field_guard = MissingFieldLocationGuard::new(map_reference_location);
+        // A missing field itself is reported at this mapping's start, as serde_yaml does.
+        let _mapping_start_guard = MappingStartGuard::new(map_location);
+
+        #[cfg(any(feature = "garde", feature = "validator"))]
+        if let Some(recorder) = self.garde.as_mut() {
+            // Record the container itself, not just its leaf scalars, so that missing-field
+            // errors can fall back to a parent structure.
+            let path = recorder.current.clone();
+            recorder.map.insert(
+                path,
+                Locations {
+                    reference_location: map_reference_location,
+                    defined_location: map_location,
+                },
+            );
+        }
+
+        if self.take_empty_collection()? {
             struct EmptyMap {
                 location: Location,
             }
@@ -1811,14 +1859,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 }
             }
             return visitor.visit_map(EmptyMap {
-                location: self.ev.last_location(),
+                location: map_location,
             });
         }
-        let map_location = match self.ev.peek()? {
-            Some(ev) => ev.location(),
-            None => self.ev.last_location(),
-        };
-        let map_reference_location = self.ev.reference_location();
         let child_cfg = self.cfg.enter_container(map_location)?;
         let struct_mode = matches!(self.map_kind, MapKind::Struct);
         let mut map_start_comments = Vec::new();
@@ -1841,26 +1884,6 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 None
             }
         };
-
-        // Ensure Serde's structural errors (which have no natural span) get attributed to the
-        // current container.
-        let _missing_field_guard = MissingFieldLocationGuard::new(map_reference_location);
-        // A missing field itself is reported at this mapping's start, as serde_yaml does.
-        let _mapping_start_guard = MappingStartGuard::new(map_location);
-
-        #[cfg(any(feature = "garde", feature = "validator"))]
-        if let Some(recorder) = self.garde.as_mut() {
-            // Record the container itself, not just its leaf scalars, so that missing-field
-            // errors can fall back to a parent structure.
-            let path = recorder.current.clone();
-            recorder.map.insert(
-                path,
-                Locations {
-                    reference_location: map_reference_location,
-                    defined_location: map_location,
-                },
-            );
-        }
 
         fn collect_last_wins_entries<'de>(
             ev: &mut dyn Events<'de>,

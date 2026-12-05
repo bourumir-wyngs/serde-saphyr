@@ -2,6 +2,11 @@
 
 ## 3.0.0-rc.3 Unreleased
 
+For `serde_yaml` compatibility, enable `Options::empty_into_collection` to
+read an omitted value such as `items:` as an empty sequence or mapping.
+This also applies to tuples, structs, and the root of an explicit empty
+document (`---`). The option defaults to `false`.
+
 Native diagnostic titles and unnamed root sources now use the formatter's
 `Localizer` for the severity labels (`error`, `note`) and the default source
 names (`<input>` for strings and slices, `input` for readers).

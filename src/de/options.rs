@@ -686,6 +686,17 @@ pub struct Options {
     /// are unaffected. Applies to included YAML as well.
     #[cfg_attr(feature = "serde_derived_types", serde(default))]
     pub block_scalar_indent_at_least_one: bool,
+
+    /// Accept an empty plain scalar as an empty sequence or mapping for
+    /// `serde_yaml` compatibility. Defaults to `false`.
+    ///
+    /// For example, `items:` can supply an empty `Vec` or map, and a document
+    /// containing only `---` can supply a struct with all fields omitted.
+    /// Serde applies the usual tuple length checks and struct field defaults
+    /// or missing-field errors. Explicit nulls such as `~` and `null`, and
+    /// quoted empty strings, remain errors for these targets.
+    #[cfg_attr(feature = "serde_derived_types", serde(default))]
+    pub empty_into_collection: bool,
 }
 
 #[cfg(feature = "include")]
@@ -931,6 +942,7 @@ impl Default for Options {
             non_finite_float_policy: NonFiniteFloatPolicy::default(),
             local_tags_as_maps: false,
             block_scalar_indent_at_least_one: false,
+            empty_into_collection: false,
         }
     }
 }
@@ -977,6 +989,7 @@ impl std::fmt::Debug for Options {
             )
             .field("strict_booleans", &self.strict_booleans)
             .field("null_as_string", &self.null_as_string)
+            .field("empty_into_collection", &self.empty_into_collection)
             .field(
                 "ignore_binary_tag_for_string",
                 &self.ignore_binary_tag_for_string,
@@ -1112,6 +1125,7 @@ mod tests {
         let fields = fields.as_object_mut().unwrap();
         assert_eq!(fields.shift_remove("local_tags_as_maps"), Some(true.into()));
         fields.shift_remove("block_scalar_indent_at_least_one");
+        fields.shift_remove("empty_into_collection");
 
         let sequence = serde_json::Value::Array(fields.values().cloned().collect());
         let restored: Options = serde_json::from_value(sequence).unwrap();
@@ -1192,11 +1206,13 @@ mod tests {
             fields.shift_remove("block_scalar_indent_at_least_one"),
             Some(true.into()),
         );
+        fields.shift_remove("empty_into_collection");
 
         let sequence = serde_json::Value::Array(fields.values().cloned().collect());
         let restored: Options = serde_json::from_value(sequence).unwrap();
         assert!(!restored.block_scalar_indent_at_least_one);
         assert!(restored.local_tags_as_maps);
+        assert!(!restored.empty_into_collection);
     }
 
     #[cfg(feature = "serde_derived_types")]

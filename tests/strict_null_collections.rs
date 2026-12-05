@@ -2,7 +2,7 @@
 
 use rstest::rstest;
 use serde::{Deserialize, de::DeserializeOwned};
-use serde_saphyr::DuplicateKeyPolicy;
+use serde_saphyr::{DuplicateKeyPolicy, Error, from_str_with_options, options};
 use std::{collections::BTreeMap, fmt::Debug};
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -158,4 +158,113 @@ fn replayed_null_is_not_an_empty_collection(
             .items,
         None
     );
+}
+
+#[test]
+fn empty_into_collection_accepts_empty_documents_and_omitted_values() {
+    #[track_caller]
+    fn check<T: DeserializeOwned + PartialEq + Debug>(expected: T) {
+        let opts = options! { empty_into_collection: true };
+        assert_eq!(
+            from_str_with_options::<T>("---", opts.clone()).unwrap(),
+            expected
+        );
+        let field = from_str_with_options::<Field<T>>("items:\n", opts).unwrap();
+        assert_eq!(field.items, expected);
+    }
+
+    check(Vec::<String>::new());
+    check(BTreeMap::<String, String>::new());
+    check([0u8; 0]);
+    check(EmptyTuple());
+    check(Defaulted { items: Vec::new() });
+    check(Field::<Option<String>> { items: None });
+    check(None::<Vec<String>>);
+    check(serde_json::Value::Null);
+}
+
+#[test]
+fn empty_into_collection_preserves_missing_field_and_tuple_length_errors() {
+    let opts = options! { empty_into_collection: true };
+    let missing = from_str_with_options::<Field<Field<String>>>("other: 1\nitems:", opts.clone())
+        .unwrap_err();
+    assert!(matches!(
+        missing.without_snippet(),
+        Error::SerdeMissingField { field: "items", .. }
+    ));
+    assert_eq!(missing.location().unwrap().line(), 2);
+    let short = from_str_with_options::<(u8, u8)>("---", opts).unwrap_err();
+    assert!(matches!(
+        short.without_snippet(),
+        Error::SerdeInvalidLength { len: 0, .. }
+    ));
+}
+
+#[test]
+fn empty_into_collection_rejects_spelled_nulls_and_empty_strings() {
+    let opts = options! { empty_into_collection: true };
+    for yaml in [
+        "~",
+        "null",
+        "Null",
+        "NULL",
+        "!!null null",
+        "!!null ~",
+        "''",
+        "\"\"",
+        "|\n",
+        ">\n",
+    ] {
+        assert!(
+            from_str_with_options::<Vec<u8>>(yaml, opts.clone()).is_err(),
+            "{yaml:?}"
+        );
+        assert!(
+            from_str_with_options::<BTreeMap<String, u8>>(yaml, opts.clone()).is_err(),
+            "{yaml:?}"
+        );
+        assert!(
+            from_str_with_options::<EmptyTuple>(yaml, opts.clone()).is_err(),
+            "{yaml:?}"
+        );
+        assert!(
+            from_str_with_options::<Defaulted>(yaml, opts.clone()).is_err(),
+            "{yaml:?}"
+        );
+    }
+}
+
+#[test]
+fn empty_into_collection_accepts_tag_only_plain_scalars() {
+    let opts = options! { empty_into_collection: true };
+    for yaml in ["!!null", "!!str"] {
+        let seq = from_str_with_options::<Vec<u8>>(yaml, opts.clone()).unwrap();
+        let map = from_str_with_options::<BTreeMap<String, u8>>(yaml, opts.clone()).unwrap();
+        assert!(seq.is_empty(), "{yaml}");
+        assert!(map.is_empty(), "{yaml}");
+    }
+}
+
+#[test]
+fn empty_into_collection_keeps_local_tags_on_untyped_values() {
+    let opts = options! { empty_into_collection: true, local_tags_as_maps: true };
+    let value = from_str_with_options::<serde_json::Value>("!Stop", opts).unwrap();
+    assert_eq!(value, serde_json::json!({"Stop": null}));
+}
+
+#[test]
+fn empty_into_collection_preserves_replayed_scalar_spelling() {
+    let opts = options! {
+        empty_into_collection: true,
+        duplicate_keys: DuplicateKeyPolicy::LastWins,
+    };
+    for spelling in ["", "~", "null"] {
+        let yaml = format!("anchor: &value {spelling}\nitems: [first]\nitems: *value\n");
+        let field = from_str_with_options::<Field<Vec<String>>>(&yaml, opts.clone());
+        if spelling.is_empty() {
+            assert_eq!(field.unwrap().items, Vec::<String>::new());
+        } else {
+            assert!(field.is_err(), "{yaml:?}");
+        }
+    }
 }
