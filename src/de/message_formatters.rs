@@ -24,6 +24,10 @@ pub struct DefaultMessageFormatter;
 /// Alias for the default developer-oriented formatter.
 pub type DeveloperMessageFormatter = DefaultMessageFormatter;
 
+fn display_mapping_key(key: &str) -> &str {
+    if key.is_empty() { "''" } else { key }
+}
+
 #[cfg(any(feature = "garde", feature = "validator"))]
 fn format_validation_issue_lines(
     l10n: &dyn Localizer,
@@ -260,7 +264,7 @@ fn default_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) 
         Error::UnexpectedContainerEndWhileReadingKeyNode { .. } => {
             Cow::Borrowed("unexpected container end while reading key")
         }
-        Error::DuplicateMappingKey { key, .. } => match key {
+        Error::DuplicateMappingKey { key, .. } => match key.as_deref().map(display_mapping_key) {
             Some(k) => Cow::Owned(format!(
                 "duplicate mapping key: {k}, set DuplicateKeyPolicy in Options if acceptable"
             )),
@@ -555,7 +559,7 @@ fn user_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) -> 
         Error::RecursiveReferencesRequireWeakTypes { .. } => {
             Cow::Borrowed("Recursive reference not allowed here")
         }
-        Error::DuplicateMappingKey { key, .. } => match key {
+        Error::DuplicateMappingKey { key, .. } => match key.as_deref().map(display_mapping_key) {
             Some(k) => Cow::Owned(format!("duplicate mapping key `{k}` is not allowed here")),
             None => Cow::Borrowed("duplicate mapping key not allowed here"),
         },
@@ -695,6 +699,10 @@ mod tests {
     #[case::merge_key_not_allowed(
         Error::MergeKeyNotAllowed { location: loc() },
         "YAML merge keys are not allowed by configured policy"
+    )]
+    #[case::duplicate_empty_mapping_key(
+        Error::DuplicateMappingKey { key: Some(String::new()), location: loc() },
+        "duplicate mapping key: '', set DuplicateKeyPolicy in Options if acceptable"
     )]
     #[case::unexpected_sequence_end(
         Error::UnexpectedSequenceEnd { location: loc() },
@@ -1132,6 +1140,10 @@ mod tests {
     #[case::merge_key_not_allowed(
         Error::MergeKeyNotAllowed { location: loc() },
         "merge key not allowed here"
+    )]
+    #[case::duplicate_empty_mapping_key(
+        Error::DuplicateMappingKey { key: Some(String::new()), location: loc() },
+        "duplicate mapping key `''` is not allowed here"
     )]
     #[case::recursive_references_require_weak_types(
         Error::RecursiveReferencesRequireWeakTypes { location: loc() },

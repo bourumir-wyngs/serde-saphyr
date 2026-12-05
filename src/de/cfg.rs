@@ -20,7 +20,7 @@ pub(crate) struct Cfg {
     pub(crate) lowercase_radix_prefixes_only: bool,
     /// If true, accept only the six YAML 1.2 Core boolean spellings.
     pub(crate) strict_booleans: bool,
-    /// Preserve plain null-like text when a string target is requested.
+    /// Preserve null-like text for strings and keys, and accept omitted nodes as empty collections.
     pub(crate) null_as_string: bool,
     /// If true, ROS-compliant angle resolver is enabled
     pub(crate) angle_conversions: bool,
