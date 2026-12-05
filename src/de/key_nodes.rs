@@ -17,7 +17,8 @@ use super::options::{DuplicateKeyPolicy, MergeKeyPolicy};
 use super::tags::SfTag;
 use crate::location::Location;
 use crate::parse_scalars::{
-    NumericSyntax, parse_int_signed, parse_int_unsigned, scalar_is_null, yaml_trim,
+    NumericSyntax, is_null_spelling, parse_int_signed, parse_int_unsigned, scalar_is_null,
+    yaml_trim,
 };
 use crate::tag::{local_enum_variant_name, simple_enum_variant_name};
 
@@ -69,6 +70,8 @@ pub(super) enum KeyFingerprint<'a> {
     RecursiveAlias { anchor: usize },
     /// Parsed integer identity, independent of spelling. Zero is never negative.
     Integer { negative: bool, magnitude: u128 },
+    /// A null spelling compared as text under `null_as_string`. Serde may still infer null.
+    NullLikeString(Cow<'a, str>),
     /// Scalar fingerprint (value plus tag identity).
     Scalar {
         value: Cow<'a, str>,
@@ -90,14 +93,16 @@ pub(super) enum KeyFingerprint<'a> {
 }
 
 impl KeyFingerprint<'_> {
-    /// Whether integer equality can differ from the spelling delivered to Serde.
-    pub(super) fn contains_integer(&self) -> bool {
+    /// Whether equal YAML keys can deserialize as different keys in the target map.
+    pub(super) fn requires_last_wins_buffering(&self) -> bool {
         match self {
-            Self::Integer { .. } => true,
-            Self::Sequence { elements, .. } => elements.iter().any(Self::contains_integer),
-            Self::Mapping { entries, .. } => entries
-                .iter()
-                .any(|(key, value)| key.contains_integer() || value.contains_integer()),
+            Self::Integer { .. } | Self::NullLikeString(_) => true,
+            Self::Sequence { elements, .. } => {
+                elements.iter().any(Self::requires_last_wins_buffering)
+            }
+            Self::Mapping { entries, .. } => entries.iter().any(|(key, value)| {
+                key.requires_last_wins_buffering() || value.requires_last_wins_buffering()
+            }),
             Self::Scalar { .. } | Self::RecursiveAlias { .. } | Self::Default => false,
         }
     }
@@ -226,10 +231,18 @@ impl<'a> KeyNode<'a> {
         Ok(())
     }
 
-    /// Original scalar text for diagnostics, independent of the comparison fingerprint.
-    pub(super) fn stringy_scalar_value(&self) -> Option<&str> {
+    /// Scalar text for diagnostics and validation paths, including omitted string keys.
+    pub(super) fn stringy_scalar_value(&self, null_as_string: bool) -> Option<&str> {
         match self.events() {
-            [Ev::Scalar { value, tag, .. }] if tag.can_parse_into_string() => Some(value),
+            [
+                Ev::Scalar {
+                    value, tag, style, ..
+                },
+            ] if tag.can_parse_into_string() => Some(if null_as_string && style.is_omitted() {
+                ""
+            } else {
+                value
+            }),
             _ => None,
         }
     }
@@ -364,23 +377,20 @@ pub(super) fn capture_value_events<'a>(
 
 #[cfg(test)]
 pub(super) fn capture_node<'a>(ev: &mut dyn Events<'a>) -> Result<KeyNode<'a>, Error> {
-    capture_node_with_integer_syntax(ev, NumericSyntax::default())
+    capture_key_node(ev, &Cfg::from_options(&super::Options::default()))
 }
 
-/// Capture a mapping key and compute its fingerprint using the configured integer syntax.
-pub(super) fn capture_node_with_integer_syntax<'a>(
+/// Capture a mapping key and compute its fingerprint using the configured scalar rules.
+pub(super) fn capture_key_node<'a>(
     ev: &mut dyn Events<'a>,
-    syntax: NumericSyntax,
+    cfg: &Cfg,
 ) -> Result<KeyNode<'a>, Error> {
-    with_deferred_recursive_aliases(ev, |ev| capture_node_inner(ev, syntax))
+    with_deferred_recursive_aliases(ev, |ev| capture_node_inner(ev, cfg))
 }
 
-/// Recursively capture `ev` with `syntax` applied to every scalar fingerprint.
+/// Recursively capture `ev` with the same scalar rules at every depth.
 /// Return the node or a structural error.
-fn capture_node_inner<'a>(
-    ev: &mut dyn Events<'a>,
-    syntax: NumericSyntax,
-) -> Result<KeyNode<'a>, Error> {
+fn capture_node_inner<'a>(ev: &mut dyn Events<'a>, cfg: &Cfg) -> Result<KeyNode<'a>, Error> {
     // Fill live lookahead before capturing origin: pumping the next event can enter
     // or leave an alias-injection frame.
     let _ = ev.peek()?;
@@ -407,7 +417,21 @@ fn capture_node_inner<'a>(
             anchor,
             location,
         } => {
-            let integer_fingerprint = integer_key_fingerprint(&value, tag, style, syntax);
+            // Keep the recorded event intact so typed keys still see the original node.
+            let fingerprint = if cfg.null_as_string
+                && is_null_spelling(&value)
+                && canonical_scalar_key_tag(tag, &raw_tag)
+                    == CanonicalKeyTag::Semantic(SfTag::String)
+            {
+                let text = if style.is_omitted() {
+                    Cow::Borrowed("")
+                } else {
+                    value.clone()
+                };
+                Some(KeyFingerprint::NullLikeString(text))
+            } else {
+                integer_key_fingerprint(&value, tag, style, cfg.numeric_syntax())
+            };
             let scalar_ev = Ev::Scalar {
                 value,
                 tag,
@@ -418,7 +442,7 @@ fn capture_node_inner<'a>(
                 location,
             };
             let events = RecordedEvents::from_event(scalar_ev, origin);
-            if let Some(fingerprint) = integer_fingerprint {
+            if let Some(fingerprint) = fingerprint {
                 return Ok(KeyNode::Fingerprinted {
                     fingerprint,
                     events,
@@ -454,7 +478,7 @@ fn capture_node_inner<'a>(
                         break;
                     }
                     Some(_) => {
-                        let mut child = capture_node_inner(ev, syntax)?;
+                        let mut child = capture_node_inner(ev, cfg)?;
                         let fp = child.take_fingerprint();
                         let child_events = child.take_events();
                         elements.push(fp);
@@ -507,9 +531,9 @@ fn capture_node_inner<'a>(
                         break;
                     }
                     Some(_) => {
-                        let mut key = capture_node_inner(ev, syntax)?;
+                        let mut key = capture_node_inner(ev, cfg)?;
                         let key_fp = key.take_fingerprint();
-                        let mut value = capture_node_inner(ev, syntax)?;
+                        let mut value = capture_node_inner(ev, cfg)?;
                         let value_fp = value.take_fingerprint();
                         entries.push((key_fp, value_fp));
                         let key_events = key.take_events();
@@ -737,16 +761,15 @@ pub(super) fn validate_no_merge_keys_in_node_events(events: &[Ev<'_>]) -> Result
     }
 }
 
-pub(super) fn apply_duplicate_key_policy_to_entries(
-    mut entries: Vec<PendingEntry<'_>>,
-    duplicate_keys: DuplicateKeyPolicy,
-    merge_keys: MergeKeyPolicy,
-) -> Result<Vec<PendingEntry<'_>>, Error> {
-    if matches!(duplicate_keys, DuplicateKeyPolicy::PassThrough) {
+pub(super) fn apply_duplicate_key_policy_to_entries<'a>(
+    mut entries: Vec<PendingEntry<'a>>,
+    cfg: &Cfg,
+) -> Result<Vec<PendingEntry<'a>>, Error> {
+    if matches!(cfg.dup_policy, DuplicateKeyPolicy::PassThrough) {
         return Ok(entries);
     }
 
-    let last_wins = matches!(duplicate_keys, DuplicateKeyPolicy::LastWins);
+    let last_wins = matches!(cfg.dup_policy, DuplicateKeyPolicy::LastWins);
     if last_wins {
         entries.reverse();
     }
@@ -760,15 +783,18 @@ pub(super) fn apply_duplicate_key_policy_to_entries(
             continue;
         }
 
-        if matches!(duplicate_keys, DuplicateKeyPolicy::Error) {
-            let key = entry.key.stringy_scalar_value().map(ToOwned::to_owned);
+        if matches!(cfg.dup_policy, DuplicateKeyPolicy::Error) {
+            let key = entry
+                .key
+                .stringy_scalar_value(cfg.null_as_string)
+                .map(ToOwned::to_owned);
             return Err(Error::DuplicateMappingKey {
                 key,
                 location: entry.key.location(),
             });
         }
 
-        if matches!(merge_keys, MergeKeyPolicy::Error) {
+        if matches!(cfg.merge_keys, MergeKeyPolicy::Error) {
             validate_no_merge_keys_in_node_events(&entry.value)?;
         }
     }
@@ -984,7 +1010,7 @@ pub(super) fn collect_entries_from_map<'a>(
             }
             Some(_) => {
                 let key_comments = ev.take_leading_comments_for_next_node()?;
-                let key = capture_node_with_integer_syntax(ev, cfg.numeric_syntax())?;
+                let key = capture_key_node(ev, &cfg)?;
                 if is_merge_key(&key) {
                     match cfg.merge_keys {
                         MergeKeyPolicy::Merge => {
@@ -1026,8 +1052,7 @@ pub(super) fn collect_entries_from_map<'a>(
         }
     }
 
-    let mut entries =
-        apply_duplicate_key_policy_to_entries(fields, cfg.dup_policy, cfg.merge_keys)?;
+    let mut entries = apply_duplicate_key_policy_to_entries(fields, &cfg)?;
     for mut nested in merges {
         entries.append(&mut nested);
     }

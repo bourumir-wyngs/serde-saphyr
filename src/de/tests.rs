@@ -487,16 +487,18 @@ fn key_fingerprint_helpers_normalize_string_like_tags() {
     );
 
     let stringy = scalar_key_node("hello", SfTag::Other, ScalarStyle::plain(), loc(8, 1));
-    assert_eq!(stringy.stringy_scalar_value(), Some("hello"));
+    assert_eq!(stringy.stringy_scalar_value(false), Some("hello"));
 
     let binary = scalar_key_node("SGVsbG8=", SfTag::Binary, ScalarStyle::plain(), loc(8, 2));
-    assert_eq!(binary.stringy_scalar_value(), None);
+    assert_eq!(binary.stringy_scalar_value(false), None);
     let mut replay = replay_events(vec![
         seq_start(SfTag::None, None, loc(8, 3)),
         seq_end(loc(8, 4)),
     ]);
     assert_eq!(
-        capture_node(&mut replay).unwrap().stringy_scalar_value(),
+        capture_node(&mut replay)
+            .unwrap()
+            .stringy_scalar_value(false),
         None
     );
 }

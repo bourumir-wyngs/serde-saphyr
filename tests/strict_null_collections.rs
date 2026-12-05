@@ -159,3 +159,86 @@ fn replayed_null_is_not_an_empty_collection(
         None
     );
 }
+
+fn null_as_string() -> serde_saphyr::Options {
+    serde_saphyr::options! { null_as_string: true }
+}
+
+fn assert_omitted_collection<T: DeserializeOwned + Debug + PartialEq>(expected: T) {
+    let root = serde_saphyr::from_str_with_options::<T>("---", null_as_string()).unwrap();
+    assert_eq!(root, expected);
+    let field =
+        serde_saphyr::from_reader_with_options::<_, Field<T>>(&b"items:\n"[..], null_as_string())
+            .unwrap();
+    assert_eq!(field.items, expected);
+}
+
+#[test]
+fn null_as_string_accepts_omitted_nodes_as_empty_collections() {
+    assert_omitted_collection(Vec::<String>::new());
+    assert_omitted_collection(BTreeMap::<String, String>::new());
+    assert_omitted_collection::<[String; 0]>([]);
+    assert_omitted_collection(EmptyTuple());
+    assert_omitted_collection(Defaulted { items: Vec::new() });
+    assert_omitted_collection(Field::<Option<u32>> { items: None });
+
+    let optional: Option<Vec<String>> =
+        serde_saphyr::from_str_with_options("---", null_as_string()).unwrap();
+    assert_eq!(optional, None);
+    let untyped: serde_json::Value =
+        serde_saphyr::from_str_with_options("items:", null_as_string()).unwrap();
+    assert_eq!(untyped, serde_json::json!({ "items": null }));
+}
+
+#[test]
+fn omitted_collection_still_reports_required_fields_and_tuple_lengths() {
+    let error =
+        serde_saphyr::from_str_with_options::<Field<u32>>("---", null_as_string()).unwrap_err();
+    assert!(matches!(
+        error.without_snippet(),
+        serde_saphyr::Error::SerdeMissingField { field: "items", .. }
+    ));
+    let error =
+        serde_saphyr::from_str_with_options::<Field<(u32, u32)>>("items:", null_as_string())
+            .unwrap_err();
+    assert!(matches!(
+        error.without_snippet(),
+        serde_saphyr::Error::SerdeInvalidLength { len: 0, .. }
+    ));
+}
+
+#[rstest]
+#[case::tilde("~")]
+#[case::null("null")]
+#[case::title_case("Null")]
+#[case::uppercase("NULL")]
+#[case::explicit_null("!!null")]
+#[case::explicit_string("!!str")]
+#[case::quoted_empty("''")]
+#[case::empty_block("|\n")]
+fn null_as_string_keeps_written_scalars_out_of_collections(#[case] scalar: &str) {
+    let yaml = format!("items: {scalar}\n");
+    assert!(
+        serde_saphyr::from_str_with_options::<Field<Vec<String>>>(&yaml, null_as_string()).is_err()
+    );
+    assert!(
+        serde_saphyr::from_str_with_options::<Field<BTreeMap<String, u32>>>(
+            &yaml,
+            null_as_string()
+        )
+        .is_err()
+    );
+}
+
+#[rstest]
+#[case::alias("source: &empty\nitems: *empty\n")]
+#[case::last_wins("items: [first]\nitems:\n")]
+fn replay_preserves_omitted_collection_values(#[case] yaml: &str) {
+    let options = serde_saphyr::options! {
+        null_as_string: true,
+        duplicate_keys: DuplicateKeyPolicy::LastWins,
+    };
+    let field: Field<Vec<String>> =
+        serde_saphyr::from_slice_with_options(yaml.as_bytes(), options).unwrap();
+    assert!(field.items.is_empty());
+}

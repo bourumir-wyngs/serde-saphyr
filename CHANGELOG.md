@@ -6,6 +6,18 @@ Native diagnostic titles and unnamed root sources now use the formatter's
 `Localizer` for the severity labels (`error`, `note`) and the default source
 names (`<input>` for strings and slices, `input` for readers).
 
+### Null handling with `null_as_string`
+
+With `null_as_string: true`, duplicate key checks and struct field matching use
+the spelling of plain null-like keys. For example, `null` and `'null'` in the same
+mapping are duplicates, and `Null` matches a field named `Null`. The option
+remains disabled by default.
+
+The same option accepts an empty plain scalar (`items:` or a document containing
+only `---`) as an empty sequence or mapping for collection targets. Tuples check
+the sequence length, and structs apply Serde's missing-field rules. Written null
+spellings such as `~` and `null` remain errors for these targets.
+
 ### Alias diagnostics
 
 Deserialization and validation errors now mark the alias use and anchor

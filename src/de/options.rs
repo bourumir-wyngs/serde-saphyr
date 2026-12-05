@@ -42,9 +42,9 @@ pub enum DuplicateKeyPolicy {
     /// First key wins: later duplicate pairs are skipped (key+value are consumed and ignored).
     FirstWins,
     /// Last key wins: retain the later value. Struct fields are buffered and
-    /// collapsed before Serde sees them. Maps stream until an integer-containing
-    /// key requires numeric comparison, then buffer the remaining entries to
-    /// retain the last key's original spelling and value.
+    /// collapsed before Serde sees them. Maps buffer the remaining entries when a
+    /// key contains an integer or a null-like spelling compared as text under
+    /// [`Options::null_as_string`], preserving the last key and value.
     LastWins,
     /// Forward repeated explicit mapping entries to the receiving Serde visitor.
     ///
@@ -437,6 +437,16 @@ pub struct Options {
     /// Applies to both mapping keys and values, including `String`, `&str`, and
     /// `Cow<str>`. Borrowed targets retain the usual input borrowing requirements.
     /// Default: false (reject null-like scalars for string targets).
+    ///
+    /// With this option enabled, duplicate checks and merges compare null-like keys
+    /// by their exact text, including in composite keys. Plain `null` matches
+    /// `'null'` and an omitted key matches `''`. Struct field names use the same
+    /// text, so plain `null` can select a field renamed to `"null"`.
+    ///
+    /// An untagged omitted node (`items:` or a document containing only `---`)
+    /// also supplies an empty sequence or mapping when requested. Tuples apply their
+    /// usual length checks and structs apply Serde's missing-field rules. Written
+    /// `~` and `null` remain invalid for collection targets.
     ///
     /// Explicit `!!null` tags remain errors for string targets. `Option<T>`, unit,
     /// and implicit type inference (`deserialize_any`, including untyped values,

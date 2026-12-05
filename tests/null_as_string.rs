@@ -273,18 +273,131 @@ fn repeated_null_keys_are_rejected() {
 }
 
 #[test]
-fn omitted_and_tilde_keys_keep_their_existing_equality() {
-    // The parser uses the same null marker for omitted keys and literal `~`.
-    // Rendering the omitted key as empty text must not change key equality.
+fn omitted_and_tilde_keys_have_distinct_text() {
     let yaml = "?\n: first\n~: second\n";
     let baseline = serde_saphyr::from_str::<BTreeMap<Option<()>, String>>(yaml).unwrap_err();
-    let opted_in = from_str_with_options::<BTreeMap<String, String>>(yaml, enabled()).unwrap_err();
-    for error in [baseline, opted_in] {
+    assert!(matches!(
+        baseline.without_snippet(),
+        Error::DuplicateMappingKey { .. }
+    ));
+    let values: BTreeMap<&str, &str> = from_str_with_options(yaml, enabled()).unwrap();
+    assert_eq!(values, BTreeMap::from([("", "first"), ("~", "second")]));
+}
+
+#[rstest]
+#[case::null("null")]
+#[case::title_null("Null")]
+#[case::upper_null("NULL")]
+#[case::tilde("~")]
+#[case::empty("")]
+fn plain_and_quoted_null_keys_compare_by_text_when_enabled(#[case] text: &str) {
+    type Map = BTreeMap<Option<String>, u32>;
+    let plain = format!("? {text}\n: 1\n");
+    let quoted = format!("'{text}': 2\n");
+    let both = BTreeMap::from([(None, 1), (Some(text.to_owned()), 2)]);
+    for (yaml, first_key, last_key) in [
+        (format!("{plain}{quoted}"), None, Some(text.to_owned())),
+        (format!("{quoted}{plain}"), Some(text.to_owned()), None),
+    ] {
+        assert_eq!(serde_saphyr::from_str::<Map>(&yaml).unwrap(), both);
+        let error = from_str_with_options::<Map>(&yaml, enabled()).unwrap_err();
+        assert!(matches!(
+            error.without_snippet(),
+            Error::DuplicateMappingKey { key: Some(key), .. } if key == text
+        ));
+        for (policy, winner) in [
+            (DuplicateKeyPolicy::FirstWins, first_key),
+            (DuplicateKeyPolicy::LastWins, last_key),
+        ] {
+            let expected = BTreeMap::from([(winner.clone(), both[&winner])]);
+            let options = serde_saphyr::options! { null_as_string: true, duplicate_keys: policy };
+            assert_eq!(
+                from_str_with_options::<Map>(&yaml, options).unwrap(),
+                expected
+            );
+        }
+        let pass_through = serde_saphyr::options! {
+            null_as_string: true,
+            duplicate_keys: DuplicateKeyPolicy::PassThrough,
+        };
+        assert_eq!(
+            from_str_with_options::<Map>(&yaml, pass_through).unwrap(),
+            both
+        );
+    }
+}
+
+#[test]
+fn explicit_tags_keep_their_key_identity() {
+    for string_key in ["!!str null", "! null"] {
+        let yaml = format!("null: 1\n{string_key}: 2\n");
+        let error = from_str_with_options::<BTreeMap<String, u32>>(&yaml, enabled()).unwrap_err();
         assert!(matches!(
             error.without_snippet(),
             Error::DuplicateMappingKey { .. }
         ));
     }
+    let yaml = "null: 1\n!!null null: 2\n";
+    from_str_with_options::<serde::de::IgnoredAny>(yaml, enabled()).unwrap();
+}
+
+#[test]
+fn null_like_field_names_follow_duplicate_policy() {
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Fields {
+        #[serde(rename = "null")]
+        named_null: u32,
+        #[serde(rename = "")]
+        empty: u32,
+    }
+
+    let single = "null: 1\n?\n: 3\n";
+    assert!(serde_saphyr::from_str::<Fields>(single).is_err());
+    let fields: Fields = from_str_with_options(single, enabled()).unwrap();
+    assert_eq!(
+        fields,
+        Fields {
+            named_null: 1,
+            empty: 3
+        }
+    );
+
+    let yaml = format!("{single}'null': 2\n'': 4\n");
+    let error = from_str_with_options::<Fields>(&yaml, enabled()).unwrap_err();
+    assert!(matches!(
+        error.without_snippet(),
+        Error::DuplicateMappingKey { .. }
+    ));
+    for (policy, expected) in [
+        (DuplicateKeyPolicy::FirstWins, fields),
+        (
+            DuplicateKeyPolicy::LastWins,
+            Fields {
+                named_null: 2,
+                empty: 4,
+            },
+        ),
+    ] {
+        let options = serde_saphyr::options! { null_as_string: true, duplicate_keys: policy };
+        assert_eq!(
+            from_reader_with_options::<_, Fields>(yaml.as_bytes(), options).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn composite_null_like_keys_compare_by_text_during_merge() {
+    let yaml = "<<: { ['null']: 1 }\n? [null]\n: 2\n";
+    type Map = BTreeMap<Vec<Option<String>>, u32>;
+    assert_eq!(
+        serde_saphyr::from_str::<Map>(yaml).unwrap(),
+        BTreeMap::from([(vec![Some("null".into())], 1), (vec![None], 2)])
+    );
+    assert_eq!(
+        from_str_with_options::<Map>(yaml, enabled()).unwrap(),
+        BTreeMap::from([(vec![None], 2)])
+    );
 }
 
 #[rstest]
