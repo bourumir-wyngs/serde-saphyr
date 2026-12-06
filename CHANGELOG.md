@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.0.0 Unreleased
+## 3.0.0
 
 Native diagnostic titles and unnamed root sources now use the formatter's
 `Localizer` for the severity labels (`error`, `note`) and the default source
