@@ -70,6 +70,8 @@ pub(super) enum KeyFingerprint<'a> {
     RecursiveAlias { anchor: usize },
     /// Parsed integer identity, independent of spelling. Zero is never negative.
     Integer { negative: bool, magnitude: u128 },
+    /// A resolved YAML null, independent of spelling.
+    Null,
     /// A null spelling compared as text under `null_as_string`. Serde may still infer null.
     NullLikeString(Cow<'a, str>),
     /// Scalar fingerprint (value plus tag identity).
@@ -96,7 +98,7 @@ impl KeyFingerprint<'_> {
     /// Whether equal YAML keys can deserialize as different keys in the target map.
     pub(super) fn requires_last_wins_buffering(&self) -> bool {
         match self {
-            Self::Integer { .. } | Self::NullLikeString(_) => true,
+            Self::Integer { .. } | Self::Null | Self::NullLikeString(_) => true,
             Self::Sequence { elements, .. } => {
                 elements.iter().any(Self::requires_last_wins_buffering)
             }
@@ -255,19 +257,11 @@ impl<'a> KeyNode<'a> {
                     tag,
                     raw_tag,
                     value,
-                    style,
                     ..
                 }) = events.first()
                 {
-                    // Resolve implicit nulls before normalizing string-like tags. The
-                    // recorded scalar keeps its original text and style for replay.
-                    let tag = if *tag == SfTag::None && scalar_is_null(tag, value, style) {
-                        SfTag::Null
-                    } else {
-                        *tag
-                    };
                     Cow::Owned(KeyFingerprint::Scalar {
-                        tag: canonical_scalar_key_tag(tag, raw_tag),
+                        tag: canonical_scalar_key_tag(*tag, raw_tag),
                         value: value.clone(),
                     })
                 } else {
@@ -429,6 +423,10 @@ fn capture_node_inner<'a>(ev: &mut dyn Events<'a>, cfg: &Cfg) -> Result<KeyNode<
                     value.clone()
                 };
                 Some(KeyFingerprint::NullLikeString(text))
+            } else if matches!(tag, SfTag::None | SfTag::Null)
+                && scalar_is_null(&tag, &value, &style)
+            {
+                Some(KeyFingerprint::Null)
             } else {
                 integer_key_fingerprint(&value, tag, style, cfg.numeric_syntax())
             };

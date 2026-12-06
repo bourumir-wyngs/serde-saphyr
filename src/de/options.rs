@@ -43,7 +43,7 @@ pub enum DuplicateKeyPolicy {
     FirstWins,
     /// Last key wins: retain the later value. Struct fields are buffered and
     /// collapsed before Serde sees them. Maps buffer the remaining entries when a
-    /// key contains an integer or a null-like spelling compared as text under
+    /// key contains an integer, a null, or a null-like spelling compared as text under
     /// [`Options::null_as_string`], preserving the last key and value.
     LastWins,
     /// Forward repeated explicit mapping entries to the receiving Serde visitor.

@@ -90,6 +90,52 @@ fn null_scalars_remain_null(#[case] yaml: &str) {
     assert_eq!(serde_saphyr::from_str::<Value>(yaml).unwrap(), Value::Null);
 }
 
+#[rstest]
+#[case::tilde("~")]
+#[case::title_case("Null")]
+#[case::uppercase("NULL")]
+#[case::omitted("")]
+#[case::explicit("!!null '~'")]
+fn equivalent_null_keys_are_duplicates(#[case] other: &str) {
+    let yaml = format!("null: 1\n? {other}\n: 2\n");
+    let error = serde_saphyr::from_str::<BTreeMap<Option<String>, u8>>(&yaml).unwrap_err();
+    assert!(matches!(
+        error.without_snippet(),
+        serde_saphyr::Error::DuplicateMappingKey { .. }
+    ));
+}
+
+#[rstest]
+#[case::explicit_first("{null: 1, <<: {~: 2}}")]
+#[case::explicit_last("{<<: {~: 2}, null: 1}")]
+fn explicit_null_key_overrides_merged_null_key(#[case] yaml: &str) {
+    let map: BTreeMap<Option<String>, u8> = serde_saphyr::from_str(yaml).unwrap();
+    assert_eq!(map, BTreeMap::from([(None, 1)]));
+}
+
+#[test]
+fn duplicate_policy_preserves_winning_null_key_spelling() {
+    use serde_saphyr::DuplicateKeyPolicy;
+
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+    enum Key {
+        #[serde(rename = "null")]
+        Null,
+        #[serde(rename = "~")]
+        Tilde,
+    }
+
+    for (policy, key, value) in [
+        (DuplicateKeyPolicy::FirstWins, Key::Null, 1),
+        (DuplicateKeyPolicy::LastWins, Key::Tilde, 2),
+    ] {
+        let options = serde_saphyr::options! { duplicate_keys: policy };
+        let map: BTreeMap<Key, u8> =
+            serde_saphyr::from_str_with_options("{null: 1, ~: 2}", options).unwrap();
+        assert_eq!(map, BTreeMap::from([(key, value)]));
+    }
+}
+
 #[test]
 fn anchored_null_like_strings_preserve_mapping_values() {
     let yaml = "\
