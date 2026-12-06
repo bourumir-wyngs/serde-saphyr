@@ -429,7 +429,9 @@ pub struct Options {
     /// `true`, `True`, `TRUE`, `false`, `False`, and `FALSE`.
     /// Other spellings, including YAML 1.1 forms such as `yes`/`no`/`on`/`off`,
     /// are rejected for boolean targets and are not inferred as booleans.
-    /// Default: false (accept YAML 1.1 boolean forms).
+    /// The default accepts YAML 1.1 boolean forms for values and typed boolean keys.
+    /// When inferring a mapping key, `y`, `n`, `yes`, `no`, `on`, and `off`
+    /// (in any case) remain strings unless [`Self::no_schema`] is enabled.
     pub strict_booleans: bool,
     /// Preserve plain null-like scalars (`null`, `Null`, `NULL`, `~`, and empty)
     /// as their text when deserializing directly into a string target.

@@ -45,8 +45,8 @@ use crate::de_error::budget_error;
 use crate::location::{Location, Locations};
 use crate::parse_scalars::{
     NumericSyntax, is_signed_nan, maybe_not_string, parse_int_signed, parse_int_unsigned,
-    parse_yaml11_bool, parse_yaml12_bool, parse_yaml12_float, scalar_is_null, scalar_is_nullish,
-    try_parse_float_incl_overflow, yaml_trim,
+    parse_true_false_ignore_case, parse_yaml11_bool, parse_yaml12_bool, parse_yaml12_float,
+    scalar_is_null, scalar_is_nullish, try_parse_float_incl_overflow, yaml_trim,
 };
 
 struct TupleLenExpected {
@@ -1079,12 +1079,16 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             };
         }
 
-        // Try booleans.
-        if self.cfg.strict_booleans {
-            if let Some(b) = parse_yaml12_bool(effective) {
-                return visitor.visit_bool(b);
-            }
-        } else if let Some(b) = parse_yaml11_bool(effective) {
+        let boolean = if self.cfg.strict_booleans {
+            parse_yaml12_bool(effective)
+        } else if self.in_key && !self.cfg.no_schema {
+            // Internally tagged and untagged enums buffer field names through deserialize_any.
+            // Keep names like `y` and `on` available when Serde selects the variant.
+            parse_true_false_ignore_case(yaml_trim(effective))
+        } else {
+            parse_yaml11_bool(effective)
+        };
+        if let Some(b) = boolean {
             return visitor.visit_bool(b);
         }
 

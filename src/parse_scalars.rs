@@ -29,6 +29,17 @@ pub(crate) fn parse_yaml12_bool(s: &str) -> Option<bool> {
     }
 }
 
+/// Parse a trimmed `true` or `false` with the default case-insensitive matching.
+pub(crate) fn parse_true_false_ignore_case(text: &str) -> Option<bool> {
+    if text.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if text.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// Parse a YAML 1.1 boolean from a &str (handles the "Norway problem").
 ///
 /// Accepted TRUE literals (case-insensitive): "y", "yes", "true", "on"
@@ -41,20 +52,16 @@ pub(crate) fn parse_yaml12_bool(s: &str) -> Option<bool> {
 /// This is also a scalar-classification probe; callers supply error context.
 pub(crate) fn parse_yaml11_bool(s: &str) -> Option<bool> {
     let t = yaml_trim(s);
-    if t.eq_ignore_ascii_case("true")
-        || t.eq_ignore_ascii_case("yes")
-        || t.eq_ignore_ascii_case("y")
-        || t.eq_ignore_ascii_case("on")
+    if t.eq_ignore_ascii_case("yes") || t.eq_ignore_ascii_case("y") || t.eq_ignore_ascii_case("on")
     {
         Some(true)
-    } else if t.eq_ignore_ascii_case("false")
-        || t.eq_ignore_ascii_case("no")
+    } else if t.eq_ignore_ascii_case("no")
         || t.eq_ignore_ascii_case("n")
         || t.eq_ignore_ascii_case("off")
     {
         Some(false)
     } else {
-        None
+        parse_true_false_ignore_case(t)
     }
 }
 

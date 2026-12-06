@@ -1,6 +1,7 @@
 #![cfg(all(feature = "serialize", feature = "deserialize"))]
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Deserialize, PartialEq)]
 struct Flag {
@@ -12,6 +13,52 @@ fn non_strict_accepts_yaml11_bool_literals() {
     let y = "enabled: yes\n";
     let got: Flag = serde_saphyr::from_str(y).expect("non-strict should accept yes");
     assert_eq!(got, Flag { enabled: true });
+}
+
+#[test]
+fn untagged_enum_accepts_yaml11_boolean_field_names() {
+    #[derive(Debug, Deserialize, PartialEq)]
+    #[serde(untagged)]
+    enum Switch {
+        Named {
+            #[serde(alias = "n", alias = "yes", alias = "no", alias = "on", alias = "off")]
+            y: bool,
+        },
+    }
+
+    for name in ["y", "n", "yes", "no", "on", "off"] {
+        let yaml = format!("{name}: yes");
+        let parsed: Switch = serde_saphyr::from_str(&yaml).unwrap();
+        assert_eq!(parsed, Switch::Named { y: true }, "{yaml}");
+    }
+}
+
+#[test]
+fn buffered_boolean_keys_accept_true_false_and_explicit_tags() {
+    #[derive(Debug, Deserialize, PartialEq)]
+    #[serde(untagged)]
+    enum Buffered {
+        Flags(BTreeMap<bool, u8>),
+    }
+
+    for yaml in [
+        "true: 1\nfalse: 2",
+        "tRuE: 1\nfAlSe: 2",
+        "!!bool y: 1\n!!bool n: 2",
+    ] {
+        let flags: Buffered = serde_saphyr::from_str(yaml).unwrap();
+        assert_eq!(
+            flags,
+            Buffered::Flags(BTreeMap::from([(true, 1), (false, 2)])),
+            "{yaml}"
+        );
+    }
+}
+
+#[test]
+fn typed_boolean_keys_accept_yaml11_spellings() {
+    let flags: BTreeMap<bool, u8> = serde_saphyr::from_str("on: 1\noff: 2").unwrap();
+    assert_eq!(flags, BTreeMap::from([(true, 1), (false, 2)]));
 }
 
 #[test]

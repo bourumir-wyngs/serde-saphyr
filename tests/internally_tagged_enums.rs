@@ -6,6 +6,24 @@ use serde::Deserialize;
 enum Shape {
     Circle { radius: f32 },
     Rectangle { width: f32, height: f32 },
+    Point { x: f32, y: f32 },
+}
+
+#[test]
+fn internally_tagged_enum_accepts_bare_y_field() {
+    let shape: Shape = serde_saphyr::from_str("type: point\nx: 1\ny: 2").unwrap();
+    assert_eq!(shape, Shape::Point { x: 1.0, y: 2.0 });
+}
+
+#[test]
+fn no_schema_requires_quoting_yaml11_boolean_field_names_in_tagged_enums() {
+    let options = serde_saphyr::options! { no_schema: true };
+    let bare_key = "type: point\nx: 1\ny: 2";
+    assert!(serde_saphyr::from_str_with_options::<Shape>(bare_key, options.clone()).is_err());
+
+    let quoted_key = "type: point\nx: 1\n'y': 2";
+    let shape: Shape = serde_saphyr::from_str_with_options(quoted_key, options).unwrap();
+    assert_eq!(shape, Shape::Point { x: 1.0, y: 2.0 });
 }
 
 #[test]
