@@ -2675,11 +2675,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         de.deserialize_map(visitor)
     }
 
-    /// Deserialize an externally-tagged enum in either `Variant` or `{ Variant: value }` form.
-    ///
-    /// `Visitor` origin: From Serde for the target enum type.
-    /// Flow: We surface an `EnumAccess` (`EA`) that provides the variant
-    /// name, and a `VariantAccess` (`VA`) that reads the payload (unit/newtype/tuple/struct).
+    /// Deserialize an externally tagged enum. A bare scalar names a unit variant.
+    /// A YAML tag or a single-entry mapping can supply a variant with a payload.
     fn deserialize_enum<V: Visitor<'de>>(
         mut self,
         name: &'static str,
@@ -2758,11 +2755,12 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 {
                     self.ev.strip_peeked_node_tag()?;
                     return visitor.visit_enum(EA {
-                        ev: self.ev,
-                        cfg: self.cfg,
                         variant: EnumScalarId::from_name(tag_name, location),
-                        map_mode: false,
-                        tagged_payload: true,
+                        payload: VA {
+                            ev: self.ev,
+                            cfg: self.cfg,
+                            map_mode: false,
+                        },
                     });
                 }
 
@@ -2856,10 +2854,12 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         #[cfg(feature = "properties")]
                         self.ev.property_interpolation().clone(),
                     ));
-                    return visitor.visit_enum(TaggedEA {
-                        replay,
-                        cfg: self.cfg,
+                    return visitor.visit_enum(EA {
                         variant: EnumScalarId::from_name(tag_name, start_loc),
+                        payload: TaggedVA {
+                            replay,
+                            cfg: self.cfg,
+                        },
                     });
                 }
                 if let Some(event) = self.ev.peek()? {
@@ -2893,40 +2893,59 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             });
         }
 
-        struct EA<'de, 'e> {
-            ev: &'e mut dyn Events<'de>,
-            cfg: Cfg,
+        struct EA<'de, A> {
             variant: EnumScalarId<'de>,
-            map_mode: bool,
-            tagged_payload: bool,
+            payload: A,
         }
 
-        impl<'de, 'e> de::EnumAccess<'de> for EA<'de, 'e> {
+        impl<'de, A: de::VariantAccess<'de, Error = Error>> de::EnumAccess<'de> for EA<'de, A> {
             type Error = Error;
-            type Variant = VA<'de, 'e>;
+            type Variant = A;
 
             /// Provide the variant identifier to Serde and return a `VariantAccess`.
             fn variant_seed<Vv>(self, seed: Vv) -> Result<(Vv::Value, Self::Variant), Error>
             where
                 Vv: de::DeserializeSeed<'de>,
             {
-                let EA {
-                    ev,
-                    cfg,
-                    variant,
-                    map_mode,
-                    tagged_payload,
-                } = self;
-                let v = seed.deserialize(variant.into_deserializer())?;
-                Ok((
-                    v,
-                    VA {
-                        ev,
-                        cfg,
-                        map_mode,
-                        tagged_payload,
-                    },
-                ))
+                let v = seed.deserialize(self.variant.into_deserializer())?;
+                Ok((v, self.payload))
+            }
+        }
+
+        /// A bare scalar is the entire enum node.
+        struct UnitVariantAccess(Location);
+
+        impl UnitVariantAccess {
+            fn expected_payload(self, expected: &'static str) -> Error {
+                <Error as de::Error>::invalid_type(de::Unexpected::UnitVariant, &expected)
+                    .with_location(self.0)
+            }
+        }
+
+        impl<'de> de::VariantAccess<'de> for UnitVariantAccess {
+            type Error = Error;
+
+            fn unit_variant(self) -> Result<(), Error> {
+                Ok(())
+            }
+
+            fn newtype_variant_seed<T: de::DeserializeSeed<'de>>(
+                self,
+                _: T,
+            ) -> Result<T::Value, Error> {
+                Err(self.expected_payload("newtype variant"))
+            }
+
+            fn tuple_variant<V: Visitor<'de>>(self, _: usize, _: V) -> Result<V::Value, Error> {
+                Err(self.expected_payload("tuple variant"))
+            }
+
+            fn struct_variant<V: Visitor<'de>>(
+                self,
+                _: &'static [&'static str],
+                _: V,
+            ) -> Result<V::Value, Error> {
+                Err(self.expected_payload("struct variant"))
             }
         }
 
@@ -2934,7 +2953,6 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             ev: &'e mut dyn Events<'de>,
             cfg: Cfg,
             map_mode: bool,
-            tagged_payload: bool,
         }
 
         impl VA<'_, '_> {
@@ -2953,7 +2971,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         impl<'de> de::VariantAccess<'de> for VA<'de, '_> {
             type Error = Error;
 
-            /// Handle unit variants: `Variant` or `{ Variant: null/~ }`.
+            /// Handle unit variants with an explicit payload.
             fn unit_variant(mut self) -> Result<(), Error> {
                 if self.map_mode {
                     if YamlDeserializer::new(self.ev, self.cfg).peek_null_value()? {
@@ -2970,10 +2988,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         }),
                         None => Err(eof_with_loc(self.ev)),
                     }
-                } else if self.tagged_payload {
-                    de::Deserialize::deserialize(YamlDeserializer::new(self.ev, self.cfg))
                 } else {
-                    Ok(())
+                    de::Deserialize::deserialize(YamlDeserializer::new(self.ev, self.cfg))
                 }
             }
 
@@ -3036,31 +3052,6 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             }
         }
 
-        struct TaggedEA<'de> {
-            replay: Box<ReplayEvents<'de>>,
-            cfg: Cfg,
-            variant: EnumScalarId<'de>,
-        }
-
-        impl<'de> de::EnumAccess<'de> for TaggedEA<'de> {
-            type Error = Error;
-            type Variant = TaggedVA<'de>;
-
-            fn variant_seed<Vv>(self, seed: Vv) -> Result<(Vv::Value, Self::Variant), Error>
-            where
-                Vv: de::DeserializeSeed<'de>,
-            {
-                let v = seed.deserialize(self.variant.into_deserializer())?;
-                Ok((
-                    v,
-                    TaggedVA {
-                        replay: self.replay,
-                        cfg: self.cfg,
-                    },
-                ))
-            }
-        }
-
         struct TaggedVA<'de> {
             replay: Box<ReplayEvents<'de>>,
             cfg: Cfg,
@@ -3102,21 +3093,19 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             }
         }
 
-        let access = match mode {
-            Mode::Unit(variant) => EA {
-                ev: self.ev,
-                cfg: self.cfg,
+        match mode {
+            Mode::Unit(variant) => visitor.visit_enum(EA {
+                payload: UnitVariantAccess(variant.location),
                 variant,
-                map_mode: false,
-                tagged_payload: false,
-            },
-            Mode::Map(variant, variant_location) => EA {
-                ev: self.ev,
-                cfg: self.cfg,
+            }),
+            Mode::Map(variant, variant_location) => visitor.visit_enum(EA {
                 variant: EnumScalarId::from_name(variant, variant_location),
-                map_mode: true,
-                tagged_payload: false,
-            },
+                payload: VA {
+                    ev: self.ev,
+                    cfg: self.cfg,
+                    map_mode: true,
+                },
+            }),
             Mode::TaggedNewtype(variant, replay_buf) => {
                 let replay = Box::new(ReplayEvents::new(
                     replay_buf,
@@ -3124,15 +3113,15 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     self.ev.property_interpolation().clone(),
                 ));
                 // We need to use a replay source for the payload
-                return visitor.visit_enum(TaggedEA {
-                    replay,
-                    cfg: self.cfg,
+                visitor.visit_enum(EA {
                     variant,
-                });
+                    payload: TaggedVA {
+                        replay,
+                        cfg: self.cfg,
+                    },
+                })
             }
-        };
-
-        visitor.visit_enum(access)
+        }
     }
 
     /// Deserialize an identifier (e.g., struct field name); treated as string.

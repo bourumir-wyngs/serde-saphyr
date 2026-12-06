@@ -21,6 +21,39 @@ fn enum_unit_from_scalar() {
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
+enum Command {
+    Count(u32),
+    Pair(u32, u32),
+    Set { value: u32 },
+    End,
+}
+
+#[rstest::rstest]
+#[case("[Count, 7, End]")]
+#[case("[Pair, [3, 4], End]")]
+#[case("[Set, {value: 7}, End]")]
+fn bare_variant_rejects_a_sibling_payload(#[case] yaml: &str) {
+    let err = serde_saphyr::from_str::<Vec<Command>>(yaml).unwrap_err();
+    let location = err.location().expect("bare variant location");
+    assert_eq!((location.line(), location.column()), (1, 2));
+}
+
+#[test]
+fn bare_variant_rejects_a_payload_in_the_next_document() {
+    let err = serde_saphyr::from_str::<Command>("Count\n---\n7").unwrap_err();
+    let location = err.location().expect("bare variant location");
+    assert_eq!((location.line(), location.column()), (1, 1));
+}
+
+#[rstest::rstest]
+#[case("[!Count 7, End]")]
+#[case("[{Count: 7}, End]")]
+fn explicit_variant_payload_preserves_the_next_element(#[case] yaml: &str) {
+    let commands = serde_saphyr::from_str::<Vec<Command>>(yaml).unwrap();
+    assert_eq!(commands, [Command::Count(7), Command::End]);
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
 enum Status {
     Ok(u32),
     Err { code: i32 },
