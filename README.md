@@ -14,7 +14,6 @@
 
 [![Socket](https://socket.dev/api/badge/cargo/package/serde-saphyr)](https://socket.dev/cargo/package/serde-saphyr)
 [![dependency status](https://deps.rs/crate/serde-saphyr/latest/status.svg)](https://deps.rs/crate/serde-saphyr/latest)
-[![crates.io](https://img.shields.io/crates/v/serde-saphyr.svg)](https://crates.io/crates/serde-saphyr)
 [![crates.io](https://img.shields.io/crates/d/serde-saphyr.svg)](https://crates.io/crates/serde-saphyr)
 
 **serde-saphyr** is a strongly typed YAML deserializer built on top of [`granit-parser`](https://crates.io/crates/granit-parser).
@@ -57,7 +56,7 @@ See [release history](https://github.com/bourumir-wyngs/serde-saphyr/releases) o
 
 ### Testing
 
-The test suite currently includes over 4000 passing tests. For [YAML Test Suite v2022-01-17](https://github.com/yaml/yaml-test-suite/releases/tag/v2022-01-17), all 350 active test IDs and all 402 active cases from the [`data-2022-01-17` release](https://github.com/yaml/yaml-test-suite/releases/tag/data-2022-01-17) are represented (9C9N is intentionally relaxed to keep the library compatible with PyYAML and ruamel.yaml). Although we made a reasonable effort, accidental omissions or conversion errors remain possible. Some additional cases are taken from the original serde-yaml tests.
+The test suite currently includes over 5000 passing tests. The intention is to stabilize the code. For the [YAML Test Suite](https://github.com/yaml/yaml-test-suite/releases/tag/v2022-01-17), all 350 active test IDs and all 402 active cases from the [tested data release](https://github.com/yaml/yaml-test-suite/releases/tag/data-2022-01-17) are represented (9C9N is intentionally relaxed to keep the library compatible with PyYAML and ruamel.yaml). Although we made a reasonable effort, accidental omissions or conversion errors remain possible. Some additional cases are taken from the original serde-yaml tests.
 
 ### Project relationship
 
@@ -65,21 +64,7 @@ The test suite currently includes over 4000 passing tests. For [YAML Test Suite 
 
 ## Getting started
 
-`serde-saphyr` requires Rust 1.89 or newer. This minimum supported Rust version (MSRV) is tested in CI.
-
 ### Usage
-
-This branch targets the `3.0.0-rc.1` prerelease. To test this exact candidate after
-it is published, opt in explicitly:
-
-```toml
-[dependencies]
-serde-saphyr = "=3.0.0-rc.1"
-```
-
-Ordinary `"2"` and `"3"` requirements do not select this prerelease. See
-[Cargo's prerelease rules](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#pre-releases)
-and [YAML changes in 3.0.0](#yaml-changes-in-300) before upgrading.
 
 ```rust
 use serde::Deserialize;
@@ -112,28 +97,17 @@ let yaml_input = r#"
 }
 ```
 
-### Using serializer or deserializer specifically
+### Crate features
 
-To speed up compilation, you can link only the deserializer or only the serializer (along with their respective dependencies). The `serialize`, `deserialize`, and `comments` features are enabled by default.
+The default features are `serialize` for writing YAML, `deserialize` for reading YAML, and
+`comments` for capturing and emitting comments. Serialization and deserialization can be used independently.
 
-If you only need one side, you can disable default features and enable only the API surface you use:
-
-```toml
-serde-saphyr = { version = "=3.0.0-rc.1", default-features = false, features = ["deserialize"] }
-```
-or
-```toml
-serde-saphyr = { version = "=3.0.0-rc.1", default-features = false, features = ["serialize"] }
-```
-Disabling both will produce a "Invalid feature configuration" error (such configuration makes no sense).
-
-These configurations omit comment support. Add `"comments"` to the feature list to use
-`Commented<T>`, `CommentPosition`, or comment-specific options and budget fields. The feature
-also enables granit-parser's `comments` feature when deserialization is enabled;
-serialization alone does not pull in granit-parser. YAML comments are still accepted and
-validated when the feature is disabled, but their text is not retained.
-
-The optional `huge_documents` feature switches span storage from `u32` indices to a packed 48-bit internal representation so spans can cover YAML inputs far beyond 4 GiB without widening every coordinate to a full `u64`. Public getters still return `u64`, and values beyond the packed range saturate instead of wrapping.
+- `include` supports custom resolvers for `!include`. `include_fs` provides a filesystem resolver.
+- `properties` interpolates values in YAML scalars. `robotics` supports angle and time expressions.
+- `garde` and `validator` provide declarative validation. `miette` adds graphical diagnostics.
+- `figment` and `figment2` provide YAML configuration sources for the corresponding crates.
+- `huge_documents` tracks byte spans in YAML inputs larger than 4 GiB.
+- `serde_derived_types` adds Serde support to the crate’s configuration, budget, and report types.
 
 ### Migrating from serde_yaml
 
@@ -265,8 +239,8 @@ This also supports `&str` and `Cow<str>`. Borrowing retains the usual input cons
 use an in-memory input such as `from_str_with_options` or `from_slice_with_options`,
 and `#[serde(borrow)]` on `Cow<str>` fields when borrowing is wanted.
 
-With `null_as_string: true`, a single plain `null` key already matched a struct
-field renamed with `#[serde(rename = "null")]`. In 3.0, when both `null` and
+With `null_as_string: true`, a plain `null` key matches a struct
+field renamed with `#[serde(rename = "null")]`. When both `null` and
 `'null'` appear in the same struct mapping, the configured duplicate key policy
 applies. The default `Error` policy rejects the pair. `FirstWins` keeps the
 first value and `LastWins` keeps the last. See [Duplicate keys](#duplicate-keys).
@@ -293,15 +267,15 @@ as strings. Null values inside it remain JSON null. Explicit `!!null` tags still
 reject string targets, and `no_schema: true` still requires quoting null-like
 strings. Multi-document APIs continue to skip untagged null documents.
 
-### YAML changes in 3.0.0
+<a name="yaml-changes-in-300"></a>
 
-Version 3.0 changes YAML interpretation and serialization, even where the same Rust
-code still compiles. Existing documents can produce different values or errors,
-and some serialized output changes. These rules are the defaults in
-`3.0.0-rc.1`; there is no legacy local-type-alias mode. Test existing configuration
-files and stored YAML, not just compilation, before upgrading from 2.x.
+### YAML migration guide
 
-Check the following options when upgrading from 2.2.0.
+When upgrading, test existing configuration files and stored YAML against the new
+reader and writer. Changes to scalar parsing, tag handling, and serialization can
+affect those documents even when the Rust code still compiles. See the
+[changelog](https://github.com/bourumir-wyngs/serde-saphyr/blob/master/CHANGELOG.md)
+for the changes between specific releases.
 
 - With `null_as_string: true`, each untagged plain null spelling (`null`, `Null`,
   `NULL`, `~`, or an omitted key) now compares equal to its quoted text, including
@@ -346,7 +320,7 @@ there is no option to restore the previous coercion.
 #### Local type aliases are removed
 
 Earlier releases treated the following local application tags as aliases of
-standard YAML types. Version 3.0 removes those aliases:
+standard YAML types. Use the standard spelling where a type annotation is intended.
 
 | Former local alias | Use for a standard type annotation |
 | --- | --- |
@@ -371,7 +345,7 @@ enum tags; this change adds the former aliases to that category.
 This can silently change successfully parsed values. For example, when the target
 is `serde_json::Value` with default options:
 
-| Input | Previous alias behavior | 3.0 behavior |
+| Input | Previous alias behavior | Current behavior |
 | --- | --- | --- |
 | `!str 123` | String `"123"` | Number `123` |
 | `!int '123'` | Number `123` | String `"123"` |
@@ -441,7 +415,7 @@ successful result in `Some`. This does not depend on whether `T` is an enum.
 For an enum with unit variant `Timestamp`, newtype variant `Count(u32)`, and
 newtype variant `Maybe(Option<u32>)`, using their lowercase local selectors:
 
-| Input | Result as `Option<E>` in 3.0 |
+| Input | Result as `Option<E>` |
 | --- | --- |
 | Untagged empty scalar, `null`, or `~` | `None` |
 | `!!null` | `None` |
@@ -491,15 +465,16 @@ it matters; do not rely on the previous alias-based duplicate detection.
 
 #### Multi-document APIs retain tagged null-like documents
 
-As in 2.1 and 2.2, application-tagged scalar documents reach the target
-deserializer even when their payload is empty or null-like. In 3.0 this also
-applies to former local type aliases such as `!null`. String, byte, reader, and
-validation APIs follow the same rule for local and global application tags.
+Application-tagged scalar documents reach the target deserializer even when their
+payload is empty or null-like. This includes former local type aliases such as
+`!null`. String, byte, reader, and validation APIs follow the same rule for
+local and global application tags.
+
 The multi-document null filter skips untagged null scalars, including those
 produced by `DockerComposeWithNulls` interpolation, and resolved standard-null scalars.
 
-For example, `--- !null` was skipped as a null document in 2.2. It can now
-select a unit enum variant named `null`, including through `Option<E>`.
+For example, readers that treated `!null` as a type alias skipped `--- !null`.
+That document can now select a unit enum variant named `null`, including through `Option<E>`.
 A retained document with an unknown selector or invalid payload can now report
 an error. Review assumptions about document counts and ignored invalid data when upgrading.
 
@@ -513,7 +488,7 @@ A matching local tag on a unit enum variant now writes only the tag:
 ```
 
 ```yaml
-# Written in 3.0:
+# Current output
 !timestamp
 ```
 
@@ -527,9 +502,9 @@ Actual fields keep their serialized payloads: `!count 42`, `!maybe null`, and
 `!maybe 42` are not shortened. Empty tuple and struct variants retain `[]` and `{}`
 respectively. Ordinary enum serialization without an explicit matching local tag
 is unchanged. Update exact-output snapshots for tag-only units, and test old readers
-before exchanging new output with applications still using 2.x.
+before exchanging new output with applications that use earlier releases.
 
-#### Additional scalar and collection corrections since 2.0
+#### Additional scalar and collection changes
 
 Recognized scalar tags are checked consistently for numeric, boolean, character,
 and enum targets. Incompatible tags no longer disappear during conversion. For
@@ -564,8 +539,7 @@ whitespace-only, or comment-only input) as an empty collection or a struct whose
 can all be omitted. An explicit empty document (`---`) has a null root and follows the
 null rules above. Multi-document APIs return no items for a stream with no documents.
 
-`SerializerOptions::empty_as_braces` is deprecated since `2.1.0`: leave it at
-its default `true` to write `[]` and `{}`. The retained `false` setting emits blank
+`SerializerOptions::empty_as_braces` is deprecated. Leave it at its default `true` to write `[]` and `{}`. The retained `false` setting emits blank
 values for empty block collections without tags or anchors. Reading those blank
 values into collection types requires `null_as_string: true`.
 
@@ -585,16 +559,15 @@ values, duplicate and merged keys, document streams, empty collections, and exac
 serialized-output assertions. Test with both the intended Rust types and generic
 values where your application uses them; those paths need not coerce scalars alike.
 
-### Migrating from 1.x
+### API migration notes
 
-When upgrading from 1.x, also apply the [YAML changes in 3.0.0](#yaml-changes-in-300)
-above. The following API migration notes describe the earlier 2.0 transition.
+#### Borrowed values and alias errors
 
-Version 2.0 lets `from_multiple`, `from_slice_multiple`, and their `_with_options` variants
-deserialize values that borrow from the input by changing their bound from `DeserializeOwned`
-to `Deserialize<'de>`. These functions retain their names, single type parameter, and `Vec<T>`
-returns and are not deprecated. Ordinary calls such as `from_multiple::<Config>(input)` and
-generic callers with `T: DeserializeOwned` continue to work.
+`from_multiple`, `from_slice_multiple`, and their `_with_options` variants accept
+`T: Deserialize<'de>`, so returned values can borrow from the input. The functions
+still take a single type parameter and return a `Vec<T>`. Ordinary calls such as
+`from_multiple::<Config>(input)` and generic callers with `T: DeserializeOwned`
+continue to work.
 
 Direct function pointers or callbacks that must accept arbitrary input lifetimes may need a
 forwarding closure:
@@ -611,7 +584,7 @@ let parse_bytes: fn(&[u8]) -> Result<Vec<String>, Error> =
 The new `from_str_multiple`, `from_bytes_multiple`, and their `_with_options` variants also
 support borrowing and let you choose a collection implementing `Default + Extend<T>`.
 
-Version 2.0 keeps `Error::AliasError` and adds a mandatory `error: Box<Error>` field containing
+`Error::AliasError` has a mandatory `error: Box<Error>` field containing
 the original error. Manual constructors must supply it, and patterns listing every field
 must add `error` or `..`. The `msg` field remains available as a deprecated compatibility
 string populated from `error.to_string()`.
@@ -619,7 +592,7 @@ string populated from `error.to_string()`.
 Rendering passes the original error through alias and snippet wrappers to the active
 formatter. Plain messages compose the alias definition and use locations once using the
 active localizer; snippet and `miette` diagnostics use their location labels without
-embedding plain-text location suffixes. Since version 2.1, `Error::WithSnippet`
+embedding plain-text location suffixes. `Error::WithSnippet`
 forwards the wrapped error's `source()` to avoid duplicate messages in error chains.
 Use `without_snippet()` to inspect the wrapped error itself. As an exception,
 `Error::AliasError` and its snippet wrappers return the wrapped error directly,
@@ -641,9 +614,7 @@ fn report(err: &Error) {
 }
 ```
 
-### Migrating from 0.0.x
-
-Version 1.0 removes the APIs that were deprecated during the 0.0.x series and makes a few intentional naming and extensibility changes:
+#### API replacements and constructor changes
 
 - Replace the removed `to_writer` and `to_writer_with_options` functions with `to_fmt_writer*` for `std::fmt::Write` targets or `to_io_writer*` for `std::io::Write` targets.
 - Construct configuration with `options!`, `budget!`, `ser_options!`, `alias_limits!`, and `render_options!`. Configuration and public request/result structs are non-exhaustive so fields can be added compatibly; use constructors such as `ResolvedInclude::new` when returning include content. Fields themselves are no longer deprecated.
@@ -655,29 +626,14 @@ Version 1.0 removes the APIs that were deprecated during the 0.0.x series and ma
 
 ### Executable
 
-serde-saphyr comes with a simple executable (CLI) that can be used to check the budget of a given YAML file, and can also be used as a YAML validator, printing the YAML error line, column numbers, and excerpt.
-
-The CLI includes filesystem-backed `!include` support, so it must be built with the
-`include_fs` feature. To install and run it (no Rust knowledge required):
+The `serde-saphyr` CLI checks a YAML file against its budget and reports validation errors
+with a line number, column, and excerpt. It uses `include_fs` for filesystem-backed includes.
 
 ```bash
-cargo install serde-saphyr --version 3.0.0-rc.1 --features include_fs
-
-# binary name is the package name by default
 serde-saphyr path/to/file.yaml
 ```
 
-To enable **fancy error reporting** (graphical diagnostics) via the optional `miette` integration, install/build the CLI with the `miette` feature enabled:
-
-```bash
-# install with miette enabled
-cargo install serde-saphyr --version 3.0.0-rc.1 --features miette,include_fs
-
-# or run from a git checkout
-cargo run --features miette,include_fs -- path/to/file.yaml
-```
-
-If you want to keep the previous plain-text error output even when built with `miette`, pass `--plain`:
+With `miette`, the CLI displays graphical diagnostics. Use `--plain` for plain-text output.
 
 ```bash
 serde-saphyr --plain path/to/file.yaml
@@ -1231,7 +1187,7 @@ scalars as strings and collections as ordinary sequences or mappings, without ch
 how their children resolve. For example, `! [12, ! 12]` contains a number and a string.
 This behavior is unchanged by `%TAG` directives; bare `!!` is not another spelling of it.
 
-See [YAML changes in 3.0.0](#yaml-changes-in-300) for the complete migration guide.
+See the [YAML migration guide](#yaml-migration-guide) for examples of upgrading existing documents.
 
 Migration: replace former local type aliases with standard tags (`!int` becomes `!!int`,
 `!binary` becomes `!!binary`, and so on); quote strings or use `!!str`. Tags such as
@@ -1270,13 +1226,9 @@ Tagged enums written as `!!EnumName VARIANT` are also supported, but only for si
 
 ### Comments
 
-Comment support requires the default-enabled `comments` feature. With
-`default-features = false`, enable it explicitly when using `Commented<T>`, `CommentPosition`,
-`Options::emit_comments`, `SerializerOptions::comment_position`,
-`Budget::{max_total_comment_bytes, max_buffered_comment_events}`,
-`BudgetReport::total_comment_bytes`, or `BudgetBreach::CommentBytes`. These APIs are absent
-without the feature, so using them produces a compile error. Ordinary YAML parsing continues
-to accept and validate comments.
+The default `comments` feature provides `Commented<T>`, comment positioning, and
+comment-specific options and budgets. The parser accepts and validates YAML comments
+even when comment capture is disabled.
 
 - As granit-parser now supports comments, the wrapper [Commented](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Commented.html) will also capture the relevant YAML comment into its field when deserializing YAML.
 - Comment capture is enabled by default. Set `emit_comments: false` in [`Options`](https://docs.rs/serde-saphyr/latest/serde_saphyr/options/struct.Options.html) to recognize and validate YAML comments without retaining their text or emitting parser comment events. In this mode, deserialized `Commented<T>` values have an empty comment string. Comment bytes are still consumed and validated, so this is not an input-size or processing-time limit.
@@ -1327,8 +1279,7 @@ If expanding an error hint would include a non-empty property-map value, the rep
 keeps its original source text instead. For example, `${MISSING:?configure ${SECRET}}`
 reports `configure ${SECRET}` without exposing the value of `SECRET`.
 
-`properties` is gated behind the `properties` feature flag.
-Once enabled, pass a property map through `Options::with_properties(...)`:
+Supply the property map with `Options::with_properties(...)`.
 
 ```rust
 use serde::Deserialize;
@@ -1481,7 +1432,9 @@ a: 1
 b: 2
 ```
 
-`!include` is gated behind the `include` feature flag. If it is not enabled, or the resolver is not set, this tag has no special treatment; with `reject_unsupported_tags: true`, it is rejected as unsupported. The `include` feature allows resolvers that do not access the filesystem. For the most common case, where files are included from the filesystem, `include_fs` must be enabled as well. Then the most common way to enable includes looks like this:
+The `include` feature resolves `!include` through the configured resolver. Without include
+support or a resolver, the tag follows the usual unsupported-tag policy.
+The `include_fs` feature provides `SafeFileResolver` for includes under a filesystem root.
 
 ```rust,no_run
 use serde::Deserialize;
@@ -1623,8 +1576,6 @@ error: line 3 column 23: invalid here, validation error: length (min=2, value="x
   |
 ```
 
-The integration of garde is feature-gated and disabled by default. Use `serde-saphyr = { version = "=3.0.0-rc.1", features = ["garde"] }` (or `features = ["validator"]`) in `Cargo.toml` to enable it.
-
 If you prefer to validate without validation crates, use the [`Spanned<T>`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Spanned.html) wrapper to retain YAML locations for manual checks. Location information can be lost when Serde buffers values, as described in the [limitations](#unsupported-features) below.
 
 ### Custom messages
@@ -1655,8 +1606,8 @@ It avoids an intermediate string for the complete output.
 
 #### Use a custom formatter with `miette`
 
-If you want fancy diagnostics via `miette`, you can convert a `serde-saphyr` error to a
-`miette::Report` while still controlling the message text via a custom formatter:
+With the optional `miette` feature, you can convert a `serde-saphyr` error to a
+`miette::Report` and supply a custom formatter for the message text.
 
 ```rust
 use serde_saphyr::{MessageFormatter, UserMessageFormatter};
@@ -1683,8 +1634,6 @@ fn main() {
 # #[cfg(not(feature = "miette"))]
 # fn main() {}
 ```
-
-This requires enabling the crate’s `miette` feature.
 
 For a complete custom formatter/localizer example, see `examples/pirate_formatter.rs`. For an
 end-to-end `miette` example, see `examples/miette.rs`.
@@ -1777,7 +1726,9 @@ These settings can be changed in [SerializerOptions](https://docs.rs/serde-saphy
 
 ### Robotics
 
-The feature-gated "robotics" capability enables parsing of YAML extensions commonly used in robotics ([ROS](https://www.ros.org/blog/why-ros/)). These extensions support conversion functions (deg, rad) and simple mathematical expressions such as deg(180), rad(pi), `1 + 2*(3 - 4/5)`, or rad(pi/2). This capability is gated behind the `robotics` feature and is not enabled by default. Additionally, **angle_conversions** must be set to true in the [Options](https://docs.rs/serde-saphyr/latest/serde_saphyr/options/struct.Options.html). Just adding the robotics feature is not enough to activate this mode of parsing. This parser is still just a simple expression calculator implemented directly in Rust, not some hook into a language interpreter.
+The optional `robotics` feature supports YAML conventions used in [ROS](https://www.ros.org/blog/why-ros/).
+With `angle_conversions: true` in [`Options`](https://docs.rs/serde-saphyr/latest/serde_saphyr/options/struct.Options.html),
+the built-in Rust parser evaluates expressions such as `deg(180)`, `rad(pi/2)`, and `1 + 2*(3 - 4/5)`.
 
 ```yaml
 rad_tag: !radians 0.15 # value in radians, stays in radians

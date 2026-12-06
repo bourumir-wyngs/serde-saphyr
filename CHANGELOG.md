@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.0.0-rc.3 Unreleased
+## 3.0.0 Unreleased
 
 Native diagnostic titles and unnamed root sources now use the formatter's
 `Localizer` for the severity labels (`error`, `note`) and the default source
@@ -52,7 +52,7 @@ error: line 2 column 7: invalid u16
   |
 ```
 
-**After (rc.3)**
+**After (3.0.0)**
 
 ```text
 error: line 2 column 7: invalid u16
@@ -94,7 +94,7 @@ note: line 1 column 19:
   |                   ^
 ```
 
-**After (rc.3)**
+**After (3.0.0)**
 
 ```text
 error: line 1 column 1: invalid u16
@@ -113,6 +113,18 @@ error: line 1 column 1: invalid u16
 1 | service: !include service.yaml
   |                   ^ included from here
 ```
+
+### Fixed
+
+- Inferred mapping keys such as `yes`, `n`, and `off` stay strings by default. Typed boolean keys
+  still accept these YAML 1.1 spellings.
+- A bare enum name is valid only for a unit variant. A variant that needs data now reports an
+  error without consuming the next sequence item or document.
+- After a validation error, the document iterator continues with the next YAML document, including
+  when reading a `Commented<T>` root.
+- By default, null keys such as `null`, `~`, and an omitted key compare equal during duplicate
+  detection and merges. With `null_as_string: true`, untagged keys still compare by spelling.
+- `Tagged<E>` now preserves the literal `!` when writing an escaped local tag such as `!%21int 7`.
 
 ## 3.0.0-rc.2
 

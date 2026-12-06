@@ -1,4 +1,4 @@
-name: API 2.0.0 compatibility
+name: API compatibility
 
 on:
   push:
