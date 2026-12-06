@@ -483,6 +483,23 @@ fn bang_prefixed_tag_selected_variants_serialize_as_their_payloads() {
 }
 
 #[test]
+fn escaped_local_int_tag_round_trips() {
+    #[derive(Debug, Deserialize, PartialEq, Serialize)]
+    enum Value {
+        #[serde(rename = "int")]
+        Int(u32),
+    }
+
+    let value: Tagged<Value> = from_str("!%21int 7").unwrap();
+    assert_eq!(value, Tagged(Value::Int(7), Some("!!int".into())));
+
+    let yaml = to_string(&value).unwrap();
+    assert_eq!(yaml, "!%21int 7\n");
+    assert_eq!(from_str::<Tagged<Value>>(&yaml).unwrap(), value);
+    assert!(from_str::<Tagged<Value>>("!!int 7").is_err());
+}
+
+#[test]
 fn unrelated_tag_keeps_the_external_enum_wrapper() {
     #[derive(Debug, Deserialize, PartialEq, Serialize)]
     enum Value {

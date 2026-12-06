@@ -40,16 +40,10 @@ pub(crate) fn local_enum_variant_name(tag: &str) -> Option<&str> {
 /// Local tags can select typed enum variants and therefore are not core type tags here.
 #[cfg(feature = "serialize")]
 pub(crate) fn yaml_core_type_tag_name(tag: &str) -> Option<&str> {
-    let candidate = if let Some(stripped) = tag.strip_prefix(YAML_TAG_NAMESPACE) {
-        stripped
-    } else {
-        tag.strip_prefix("!!")?
-    };
+    let candidate = tag.strip_prefix(YAML_TAG_NAMESPACE)?;
 
     // Only intentional application extensions retain the historical bang-prefixed URI.
-    if tag.starts_with(YAML_TAG_NAMESPACE)
-        && matches!(candidate, "!time" | "!include" | "!degrees" | "!radians")
-    {
+    if matches!(candidate, "!time" | "!include" | "!degrees" | "!radians") {
         return candidate.strip_prefix('!');
     }
 
@@ -136,12 +130,12 @@ mod tests {
             "degrees",
             "radians",
         ] {
-            for tag in [format!("!!{name}"), format!("{YAML_TAG_NAMESPACE}{name}")] {
-                assert_eq!(yaml_core_type_tag_name(&tag), Some(name), "tag: {tag}");
-            }
+            let core = format!("{YAML_TAG_NAMESPACE}{name}");
+            assert_eq!(yaml_core_type_tag_name(&core), Some(name), "tag: {core}");
 
-            let local = format!("!{name}");
-            assert_eq!(yaml_core_type_tag_name(&local), None, "tag: {local}");
+            for local in [format!("!{name}"), format!("!!{name}")] {
+                assert_eq!(yaml_core_type_tag_name(&local), None, "tag: {local}");
+            }
             let historical = format!("{YAML_TAG_NAMESPACE}!{name}");
             let expected =
                 matches!(name, "time" | "include" | "degrees" | "radians").then_some(name);
