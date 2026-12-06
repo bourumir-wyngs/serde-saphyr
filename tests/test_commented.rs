@@ -553,6 +553,19 @@ fn commented_deserialize_root_sequence_leading_comment_belongs_to_container() {
 }
 
 #[test]
+fn nested_commented_root_leaves_next_documents_error_for_next_read() {
+    let mut input = "first # tail\n---\n*missing\n".as_bytes();
+    let mut docs = serde_saphyr::read::<_, Commented<Commented<String>>>(&mut input);
+
+    assert_eq!(
+        docs.next().unwrap().unwrap(),
+        Commented(Commented("first".into(), "tail".into()), String::new())
+    );
+    assert!(docs.next().unwrap().is_err());
+    assert!(docs.next().is_none());
+}
+
+#[test]
 fn commented_deserialize_root_map_leading_comment_belongs_to_container() {
     #[derive(Debug, Deserialize, PartialEq)]
     struct Inner {

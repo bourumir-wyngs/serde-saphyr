@@ -995,8 +995,8 @@ impl<'a> LiveEvents<'a> {
     /// - Injects recorded buffers on aliases, enforcing alias-bomb hardening limits and budget.
     /// - Maintains `last_location` for better error messages.
     ///
-    /// Returns Some(event) when an event is produced, or Ok(None) on true EOF.
-    fn next_impl(&mut self) -> Result<Option<Ev<'a>>, Error> {
+    /// Returns `None` at EOF, or at a document end when collecting trailing comments.
+    fn next_impl(&mut self, stop_at_document_end: bool) -> Result<Option<Ev<'a>>, Error> {
         // 1) Serve from injected buffers first (alias replay)
         //
         // Important subtlety: we keep an exhausted injection frame on the stack until
@@ -1394,7 +1394,7 @@ impl<'a> LiveEvents<'a> {
                         idx: 0,
                         reference_location: location,
                     });
-                    return self.next_impl();
+                    return self.next_impl(stop_at_document_end);
                 }
 
                 Event::DocumentStart { .. } => {
@@ -1404,9 +1404,11 @@ impl<'a> LiveEvents<'a> {
                     continue;
                 }
                 Event::DocumentEnd { .. } => {
-                    // On document end, skip the parser marker.
                     self.reset_document_state();
                     self.last_location = location;
+                    if stop_at_document_end {
+                        return Ok(None);
+                    }
                     continue;
                 }
 
@@ -1457,6 +1459,17 @@ impl<'a> LiveEvents<'a> {
         }
 
         Ok(None)
+    }
+
+    fn fill_lookahead(&mut self, stop_at_document_end: bool) -> Result<(), Error> {
+        if self.look.is_none() {
+            self.look = self.next_impl(stop_at_document_end)?;
+            #[cfg(feature = "comments")]
+            {
+                self.look_leading_comments = std::mem::take(&mut self.produced_leading_comments);
+            }
+        }
+        Ok(())
     }
 
     /// Ensure the anchors vec is large enough for `anchor_id`.
@@ -1699,7 +1712,7 @@ impl<'de> Events<'de> for LiveEvents<'de> {
             self.remember_consumed_event(&ev);
             return Ok(Some(ev));
         }
-        let mut event = self.next_impl()?;
+        let mut event = self.next_impl(false)?;
         if !self.defer_recursive_aliases
             && let Some(ev) = event.as_mut()
         {
@@ -1719,13 +1732,7 @@ impl<'de> Events<'de> for LiveEvents<'de> {
             return Err(err);
         }
 
-        if self.look.is_none() {
-            self.look = self.next_impl()?;
-            #[cfg(feature = "comments")]
-            {
-                self.look_leading_comments = std::mem::take(&mut self.produced_leading_comments);
-            }
-        }
+        self.fill_lookahead(false)?;
         if !self.defer_recursive_aliases
             && let Some(ev) = self.look.as_mut()
         {
@@ -1807,7 +1814,11 @@ impl<'de> Events<'de> for LiveEvents<'de> {
 
     #[cfg(feature = "comments")]
     fn take_trailing_comments_after_node(&mut self) -> Result<Vec<Cow<'de, str>>, Error> {
-        let _ = self.peek()?;
+        // Nested Commented wrappers can ask again after the inner wrapper reached
+        // DocumentEnd, which clears the last consumed event.
+        if self.last_consumed_event_kind.is_some() {
+            self.fill_lookahead(true)?;
+        }
         Ok(self.take_pending_trailing_comments_where(|kind| {
             kind == PendingTrailingCommentKind::AfterConsumedNode
         }))

@@ -608,6 +608,25 @@ fn read_with_options_valid_validates_each_document_in_iterator() {
     assert!(it.next().is_none(), "iterator must end after an error");
 }
 
+#[cfg(feature = "comments")]
+#[test]
+fn commented_root_validation_error_preserves_next_document() {
+    let mut reader = "a: ''\n---\na: ok\n".as_bytes();
+    let mut it = serde_saphyr::read_valid::<_, serde_saphyr::Commented<Root>>(&mut reader);
+
+    let err = it.next().unwrap().unwrap_err();
+    assert!(matches!(
+        err.without_snippet(),
+        Error::ValidationError {
+            source: ValidationSource::Garde,
+            ..
+        }
+    ));
+    let second = it.next().expect("must yield the second document").unwrap();
+    assert_eq!(second.0.a, "ok");
+    assert!(it.next().is_none());
+}
+
 #[cfg(feature = "include")]
 #[test]
 fn reader_garde_validation_in_text_include_has_snippet() {

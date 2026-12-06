@@ -313,6 +313,25 @@ fn read_with_options_validate_validates_each_document_in_iterator() {
     assert!(it.next().is_none(), "iterator must end after an error");
 }
 
+#[cfg(feature = "comments")]
+#[rstest::rstest]
+#[case("a: ''\n---\na: ok\n", "")]
+#[case("a: ''\n...\n# next root\n---\na: ok\n", "next root")]
+fn commented_root_validation_error_preserves_next_document(
+    #[case] yaml: &str,
+    #[case] comment: &str,
+) {
+    let mut reader = yaml.as_bytes();
+    let mut it = serde_saphyr::read_validate::<_, serde_saphyr::Commented<Root>>(&mut reader);
+
+    let err = it.next().unwrap().unwrap_err();
+    assert_validator_validation_error_shape(&err);
+    let second = it.next().expect("must yield the second document").unwrap();
+    assert_eq!(second.0.a, "ok");
+    assert_eq!(second.1, comment);
+    assert!(it.next().is_none());
+}
+
 #[cfg(feature = "include")]
 #[test]
 fn reader_validator_validation_in_text_include_has_snippet() {

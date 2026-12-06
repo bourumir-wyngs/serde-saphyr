@@ -439,6 +439,11 @@ where
                         let value = match value_res {
                             Ok(Some(v)) => v,
                             Ok(None) => continue,
+                            // Validation runs after the complete value has been read.
+                            // Resume from the same cursor as for a valid document.
+                            Err(e) if e.without_snippet().is_validation_error() => {
+                                return Some(Err(e));
+                            }
                             Err(e) if e.is_property_interpolation_budget_breach() => {
                                 self.finished = true;
                                 let _ = self.src.finish();
