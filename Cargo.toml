@@ -101,7 +101,7 @@ tempfile = "3.27"
 rstest = { version = ">=0.26, <0.30" }
 proptest = { version = "1", default-features = false, features = ["std"] }
 typetag = "0.2"
-divan = { version = "5.0.2", package = "codspeed-divan-compat" }
+divan = { version = "6", package = "codspeed-divan-compat" }
 
 [package.metadata]
 status = "actively developed"
