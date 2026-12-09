@@ -466,7 +466,7 @@ fn local_extension_tags_select_variants_with_collection_payloads(#[case] tag: &s
     };
     let yaml = format!("!{tag} [1, 2]");
     assert_eq!(from_str::<Extension>(&yaml).unwrap(), expected);
-    let opts = options! { angle_conversions: true };
+    let opts = options! { angle_conversions: cfg!(feature = "robotics") };
     assert_eq!(
         from_str_with_options::<Extension>(&yaml, opts).unwrap(),
         expected
@@ -508,7 +508,10 @@ fn discarded_robotics_selectors_defer_shape_checks(
     }
     let value: BTreeMap<String, Extension> = from_str_with_options(
         "value: !time [1, 2]\nvalue: !time [3, 4]\n",
-        options! { duplicate_keys: duplicate_keys, angle_conversions: true },
+        options! {
+            duplicate_keys: duplicate_keys,
+            angle_conversions: cfg!(feature = "robotics"),
+        },
     )
     .unwrap();
     assert_eq!(

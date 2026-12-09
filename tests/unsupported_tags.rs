@@ -12,6 +12,7 @@ fn strict_options() -> serde_saphyr::Options {
     options! { reject_unsupported_tags: true }
 }
 
+#[cfg(feature = "robotics")]
 fn strict_robotics_options() -> serde_saphyr::Options {
     options! {
         reject_unsupported_tags: true,
@@ -278,12 +279,6 @@ fn strict_mode_rejects_inactive_robotics_tags() {
     ] {
         let error = from_str_with_options::<f64>(yaml, strict_options()).unwrap_err();
         assert_unsupported_tag(&error, expected_tag);
-
-        #[cfg(not(feature = "robotics"))]
-        {
-            let error = from_str_with_options::<f64>(yaml, strict_robotics_options()).unwrap_err();
-            assert_unsupported_tag(&error, expected_tag);
-        }
     }
 }
 

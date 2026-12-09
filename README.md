@@ -510,8 +510,8 @@ Recognized scalar tags are checked consistently for numeric, boolean, character,
 and enum targets. Incompatible tags no longer disappear during conversion. For
 example, do not use standard `!!timestamp` as a numeric duration annotation.
 The local tags `!time`, `!degrees`, and `!radians` select conversions only with
-the `robotics` feature and `angle_conversions: true`. Otherwise they follow
-the same rules as `!custom`. Enabled conversions also run for skipped and
+the `robotics` feature and `angle_conversions: true`. With conversions off they
+follow the same rules as `!custom`. Enabled conversions also run for skipped and
 flattened values, so invalid tagged payloads can fail in paths that previously
 ignored them. Local robotics tags can still select matching typed enum variants
 before their payloads are interpreted. Include processing and strict tag
@@ -1725,13 +1725,18 @@ These settings can be changed in [SerializerOptions](https://docs.rs/serde-saphy
 
 ### Robotics
 
-Local tags `!time`, `!degrees`, and `!radians` behave like `!custom` unless both
-the `robotics` feature and `angle_conversions: true` are enabled. By default,
-`!degrees 90` reads as the integer `90` in a generic value and as `"90"` in a
-`String`. With both switches enabled, a generic value holds π/2 radians.
-If your application relies on units, enable both switches and use
-`reject_unsupported_tags: true` to catch unsupported tags. Global forms such as
-`!!degrees` retain their existing conversion requirements.
+With `angle_conversions: false` (the default), local tags `!time`, `!degrees`,
+and `!radians` behave like `!custom`, even when the `robotics` feature is enabled.
+For example, `!degrees 90` reads as the integer `90` in a generic value and as
+`"90"` in a `String`. Strict tag checking rejects these names. With both switches
+enabled, a generic value holds π/2 radians. Global forms such as `!!degrees`
+retain their existing conversion requirements.
+
+Requesting conversions without the `robotics` feature is a configuration error.
+The `options!` macro rejects a literal `angle_conversions: true` at compile time.
+For a runtime setting, deserialization returns `Error::InvalidOptions` before
+reading any YAML, even for an empty document. Reader iterators yield the error
+once on their first call to `next()`.
 
 The optional `robotics` feature supports YAML conventions used in [ROS](https://www.ros.org/blog/why-ros/).
 With `angle_conversions: true` in [`Options`](https://docs.rs/serde-saphyr/latest/serde_saphyr/options/struct.Options.html),

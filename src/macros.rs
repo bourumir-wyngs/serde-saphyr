@@ -5,6 +5,10 @@
 
 /// Construct [`crate::Options`] from `Default` and a list of field assignments.
 ///
+/// A literal `angle_conversions: true` requires the `robotics` feature at
+/// compile time. For other expressions the deserializer checks the resulting
+/// value before reading the input.
+///
 /// Example:
 ///
 /// ```rust
@@ -18,6 +22,14 @@
 /// };
 /// # }
 /// ```
+#[cfg_attr(
+    not(feature = "robotics"),
+    doc = r#"
+```compile_fail
+let _ = serde_saphyr::options! { angle_conversions: true };
+```
+"#
+)]
 #[cfg(feature = "deserialize")]
 #[macro_export]
 macro_rules! options {
@@ -36,6 +48,26 @@ macro_rules! options {
     };
 }
 
+// Select the definition in this crate. A cfg in the expansion would test
+// the downstream crate's features instead of serde-saphyr's.
+#[doc(hidden)]
+#[cfg(feature = "robotics")]
+#[macro_export]
+macro_rules! __serde_saphyr_enable_angle_conversions {
+    () => {
+        true
+    };
+}
+
+#[doc(hidden)]
+#[cfg(not(feature = "robotics"))]
+#[macro_export]
+macro_rules! __serde_saphyr_enable_angle_conversions {
+    () => {
+        compile_error!("angle_conversions: true requires the serde-saphyr `robotics` feature")
+    };
+}
+
 /// Implementation detail for [`options!`].
 ///
 /// This is `#[macro_export]` so that `$crate::...` can resolve it from expansions in
@@ -46,6 +78,11 @@ macro_rules! __serde_saphyr_options_apply {
     // End.
     ($opt:ident,) => {};
     ($opt:ident) => {};
+
+    ($opt:ident, angle_conversions : true $(, $($rest:tt)*)? ) => {{
+        $opt.angle_conversions = $crate::__serde_saphyr_enable_angle_conversions!();
+        $( $crate::__serde_saphyr_options_apply!($opt, $($rest)*); )?
+    }};
 
     // Generic field assignment.
     ($opt:ident, $field:ident : $value:expr $(, $($rest:tt)*)? ) => {{

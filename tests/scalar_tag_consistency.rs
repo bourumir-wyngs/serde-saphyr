@@ -4,7 +4,7 @@ use rstest::rstest;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
-use serde_saphyr::{Options, Tagged, from_reader_with_options, from_str_with_options};
+use serde_saphyr::{Tagged, from_reader_with_options, from_str_with_options};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Deserialize)]
@@ -49,7 +49,7 @@ fn core_tags_preserve_typed_and_flattened_values() {
 #[rstest]
 fn semantic_tags_do_not_become_integers_or_booleans(
     #[values("!!timestamp", "!!time", "!!degrees", "!!radians", "!!binary")] tag: &str,
-    #[values(false, true)] angle_conversions: bool,
+    #[values(false, cfg!(feature = "robotics"))] angle_conversions: bool,
 ) {
     let options = serde_saphyr::options! { angle_conversions: angle_conversions };
     let integer = format!("{tag} 10");
@@ -82,13 +82,51 @@ fn disabled_semantic_tags_fail_in_typed_skipped_and_flattened_fields(
     assert!(serde_saphyr::from_reader::<_, Field<u32>>(yaml.as_bytes()).is_err());
 }
 
-fn inactive_options() -> impl Iterator<Item = Options> {
-    [
-        Options::default(),
-        #[cfg(not(feature = "robotics"))]
-        serde_saphyr::options! { angle_conversions: true },
-    ]
-    .into_iter()
+#[cfg(not(feature = "robotics"))]
+#[test]
+fn missing_robotics_feature_fails_before_reading_input() {
+    use serde_saphyr::{
+        Error, from_multiple_with_options, from_slice_multiple_with_options, from_slice_with_options,
+        read_with_options, with_deserializer_from_str_with_options,
+    };
+
+    fn check(error: Error) {
+        assert!(matches!(
+            error,
+            Error::InvalidOptions { msg, .. }
+                if msg.contains("angle_conversions") && msg.contains("robotics")
+        ));
+    }
+
+    let enabled = true;
+    let options = serde_saphyr::options! { angle_conversions: enabled };
+    let mut strict = options.clone();
+    strict.reject_unsupported_tags = true;
+    check(from_str_with_options::<Value>("!custom 1", strict).unwrap_err());
+    for yaml in ["", "plain", "[", "!degrees 90", "!custom 1"] {
+        check(from_str_with_options::<Value>(yaml, options.clone()).unwrap_err());
+        check(from_multiple_with_options::<Value>(yaml, options.clone()).unwrap_err());
+    }
+    check(from_slice_with_options::<Value>(&[0xff], options.clone()).unwrap_err());
+    check(from_slice_multiple_with_options::<Value>(&[0xff], options.clone()).unwrap_err());
+
+    let mut called = false;
+    let result = with_deserializer_from_str_with_options("", options.clone(), |_| {
+        called = true;
+        Ok(())
+    });
+    check(result.unwrap_err());
+    assert!(!called);
+
+    let mut reader = std::io::Cursor::new(b"42\n---\n43");
+    check(from_reader_with_options::<_, Value>(&mut reader, options.clone()).unwrap_err());
+    assert_eq!(reader.position(), 0);
+    {
+        let mut stream = read_with_options::<_, Value>(&mut reader, options);
+        check(stream.next().unwrap().unwrap_err());
+        assert!(stream.next().is_none());
+    }
+    assert_eq!(reader.position(), 0);
 }
 
 /// The tagged YAML must yield the expected inferred value and the specified
@@ -105,31 +143,29 @@ fn inactive_local_tags_preserve_scalar_inference(
     #[case] expected: Value,
     #[case] text: &str,
 ) {
-    for options in inactive_options() {
-        let value: Value = from_str_with_options(yaml, options.clone()).unwrap();
-        assert_eq!(value, expected);
-        let string: String = from_reader_with_options(yaml.as_bytes(), options).unwrap();
-        assert_eq!(string, text);
-    }
+    let options = serde_saphyr::Options::default();
+    let value: Value = from_str_with_options(yaml, options.clone()).unwrap();
+    assert_eq!(value, expected);
+    let string: String = from_reader_with_options(yaml.as_bytes(), options).unwrap();
+    assert_eq!(string, text);
 }
 
 #[test]
 fn inactive_local_tags_preserve_identity_and_allow_collections() {
     let yaml = "a: &n !degrees 90\nb: *n\nc: !time [1, 2]\nd: !radians {x: 3}\n";
-    for options in inactive_options() {
-        let value: Value = from_str_with_options(yaml, options.clone()).unwrap();
-        assert_eq!(value, json!({"a": 90, "b": 90, "c": [1, 2], "d": {"x": 3}}));
-        from_str_with_options::<Skipped>(yaml, options.clone()).unwrap();
-        from_str_with_options::<IgnoredAny>(yaml, options.clone()).unwrap();
-        let scalars = "a: !time 1.5\nb: !degrees 90\nc: !radians text";
-        let strings: BTreeMap<String, String> =
-            from_str_with_options(scalars, options.clone()).unwrap();
-        assert_eq!(strings["a"], "1.5");
-        assert_eq!(strings["b"], "90");
-        assert_eq!(strings["c"], "text");
-        let tagged: Tagged<f64> = from_str_with_options("!degrees 90", options).unwrap();
-        assert_eq!(tagged, Tagged(90.0, Some("!degrees".to_owned())));
-    }
+    let options = serde_saphyr::Options::default();
+    let value: Value = from_str_with_options(yaml, options.clone()).unwrap();
+    assert_eq!(value, json!({"a": 90, "b": 90, "c": [1, 2], "d": {"x": 3}}));
+    from_str_with_options::<Skipped>(yaml, options.clone()).unwrap();
+    from_str_with_options::<IgnoredAny>(yaml, options.clone()).unwrap();
+    let scalars = "a: !time 1.5\nb: !degrees 90\nc: !radians text";
+    let strings: BTreeMap<String, String> =
+        from_str_with_options(scalars, options.clone()).unwrap();
+    assert_eq!(strings["a"], "1.5");
+    assert_eq!(strings["b"], "90");
+    assert_eq!(strings["c"], "text");
+    let tagged: Tagged<f64> = from_str_with_options("!degrees 90", options).unwrap();
+    assert_eq!(tagged, Tagged(90.0, Some("!degrees".to_owned())));
 }
 
 #[cfg(feature = "robotics")]
@@ -151,7 +187,7 @@ fn active_local_tags_reject_incompatible_targets(
 fn timestamp_is_not_a_numeric_robotics_time(
     #[values("!!timestamp 10", "!!timestamp 01:02:03", "!!timestamp 2026-10-20")] yaml: &str,
 ) {
-    let options = serde_saphyr::options! { angle_conversions: true };
+    let options = serde_saphyr::options! { angle_conversions: cfg!(feature = "robotics") };
     assert!(serde_saphyr::from_str_with_options::<f32>(yaml, options.clone()).is_err());
     assert!(serde_saphyr::from_str_with_options::<f64>(yaml, options.clone()).is_err());
     assert!(serde_saphyr::from_str_with_options::<Value>(yaml, options).is_err());
@@ -163,7 +199,7 @@ fn semantic_tags_do_not_become_null(
     #[values("null", "~", "")] payload: &str,
 ) {
     let yaml = format!("{tag} {payload}");
-    let options = serde_saphyr::options! { angle_conversions: true };
+    let options = serde_saphyr::options! { angle_conversions: cfg!(feature = "robotics") };
     assert!(serde_saphyr::from_str_with_options::<Option<f64>>(&yaml, options.clone()).is_err());
     assert!(serde_saphyr::from_str_with_options::<Option<Value>>(&yaml, options.clone()).is_err());
     assert!(serde_saphyr::from_str_with_options::<()>(&yaml, options).is_err());

@@ -8,6 +8,12 @@ use crate::budget::EnforcingPolicy;
 use crate::de_error::AnonymousSource;
 use crate::live_events::LiveEvents;
 
+/// Report invalid options before inspecting the input, even for non-UTF-8 bytes.
+pub(super) fn validated_utf8<'a>(bytes: &'a [u8], options: &Options) -> Result<&'a str, Error> {
+    options.validate()?;
+    std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8Input)
+}
+
 #[cfg(all(feature = "deserialize", feature = "include"))]
 pub(crate) fn resolver_from_options<'a>(
     options: &Options,
@@ -466,6 +472,7 @@ where
     T: serde_core::Deserialize<'de>,
     C: Default + Extend<T>,
 {
+    options.validate()?;
     let snippet_ctx = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
     let cfg = crate::de::Cfg::from_options(&options);
     let mut src = LiveEvents::from_str(input, options);
@@ -574,7 +581,7 @@ pub fn from_slice_with_options<'de, T>(bytes: &'de [u8], options: Options) -> Re
 where
     T: serde_core::Deserialize<'de>,
 {
-    let s = std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8Input)?;
+    let s = validated_utf8(bytes, &options)?;
     from_str_with_options(s, options)
 }
 
@@ -747,7 +754,7 @@ where
     T: serde_core::Deserialize<'de>,
     C: Default + Extend<T>,
 {
-    let s = std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8Input)?;
+    let s = validated_utf8(bytes, &options)?;
     from_str_multiple_with_options::<T, C>(s, options)
 }
 
