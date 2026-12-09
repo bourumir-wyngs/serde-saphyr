@@ -240,7 +240,10 @@ fn untagged_enum_reads_a_local_extension_as_a_map() {
     }
 
     let yaml = "!time [1, 2]";
-    assert!(from_str::<Reading>(yaml).is_err());
+    let Reading::Map(map) = from_str::<Reading>(yaml).unwrap();
+    assert_eq!(map["time"], [1, 2]);
+    #[cfg(feature = "robotics")]
+    assert!(from_str_with_options::<Reading>(yaml, options! { angle_conversions: true }).is_err());
     let opts = options! { local_tags_as_maps: true };
     let Reading::Map(map) = from_str_with_options(yaml, opts).unwrap();
     assert_eq!(map["time"], [1, 2]);
@@ -463,6 +466,11 @@ fn local_extension_tags_select_variants_with_collection_payloads(#[case] tag: &s
     };
     let yaml = format!("!{tag} [1, 2]");
     assert_eq!(from_str::<Extension>(&yaml).unwrap(), expected);
+    let opts = options! { angle_conversions: true };
+    assert_eq!(
+        from_str_with_options::<Extension>(&yaml, opts).unwrap(),
+        expected
+    );
 
     let opts = options! { local_tags_as_maps: true };
     let value: Value = from_str_with_options(&yaml, opts).unwrap();
@@ -472,12 +480,14 @@ fn local_extension_tags_select_variants_with_collection_payloads(#[case] tag: &s
     );
 }
 
+#[cfg(feature = "robotics")]
 #[rstest]
 #[case("!time [1, 2]")]
 #[case("!degrees {value: 1}")]
 #[case("!radians []")]
 fn ordinary_consumers_validate_robotics_collection_shapes(#[case] yaml: &str) {
-    let error = from_str::<serde_json::Value>(yaml).unwrap_err();
+    let opts = options! { angle_conversions: true };
+    let error = from_str_with_options::<Value>(yaml, opts).unwrap_err();
     assert!(matches!(
         error.without_snippet(),
         Error::UnsupportedTag { .. }
@@ -498,7 +508,7 @@ fn discarded_robotics_selectors_defer_shape_checks(
     }
     let value: BTreeMap<String, Extension> = from_str_with_options(
         "value: !time [1, 2]\nvalue: !time [3, 4]\n",
-        options! { duplicate_keys: duplicate_keys },
+        options! { duplicate_keys: duplicate_keys, angle_conversions: true },
     )
     .unwrap();
     assert_eq!(

@@ -105,7 +105,7 @@ pub(crate) enum TagNodeKind {
     Mapping,
 }
 
-fn non_core_tag(tag: &Tag) -> SfTag {
+fn non_core_tag(tag: &Tag, local_robotics: bool) -> SfTag {
     // Only the robotics extensions retain their historical bang-prefixed global aliases.
     // Include tags (and their fragments) have already been handled by parse_include_tag.
     if let Some(suffix) = tag.suffix_in_namespace(YAML_TAG_NAMESPACE) {
@@ -119,11 +119,13 @@ fn non_core_tag(tag: &Tag) -> SfTag {
         };
     }
 
+    // Only claim local names when conversions are active. Other keeps the
+    // resolved tag available to Tagged<T>, enum selectors and strict mode.
     match tag.suffix_in_namespace("!").as_deref() {
         Some("") => SfTag::NonSpecific,
-        Some("time") => SfTag::Time,
-        Some("degrees") => SfTag::Degrees,
-        Some("radians") => SfTag::Radians,
+        Some("time") if local_robotics => SfTag::Time,
+        Some("degrees") if local_robotics => SfTag::Degrees,
+        Some("radians") if local_robotics => SfTag::Radians,
         _ => SfTag::Other,
     }
 }
@@ -167,7 +169,7 @@ impl SfTag {
         }
     }
 
-    pub(crate) fn from_optional_cow(tag: &Option<Cow<Tag>>) -> SfTag {
+    pub(crate) fn from_optional_cow(tag: &Option<Cow<Tag>>, local_robotics: bool) -> SfTag {
         match parse_include_tag(tag) {
             IncludeTag::Plain | IncludeTag::WithFragment(_) | IncludeTag::InvalidFragment => {
                 return SfTag::Include;
@@ -189,7 +191,7 @@ impl SfTag {
                     return SfTag::Value;
                 }
 
-                non_core_tag(cow)
+                non_core_tag(cow, local_robotics)
             }
             None => SfTag::None,
         }
@@ -273,7 +275,7 @@ mod tests {
     use std::borrow::Cow;
 
     fn sf_tag(tag: Tag) -> SfTag {
-        SfTag::from_optional_cow(&Some(Cow::Owned(tag)))
+        SfTag::from_optional_cow(&Some(Cow::Owned(tag)), true)
     }
 
     #[rstest]

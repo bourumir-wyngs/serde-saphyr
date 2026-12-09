@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Treat local `!time`, `!degrees`, and `!radians` as unknown application tags
+  unless both the `robotics` feature and `angle_conversions` are enabled
+  ([#304](https://github.com/bourumir-wyngs/serde-saphyr/issues/304)).
+  For example, a default untyped read of `!degrees 90` now returns the integer
+  `90`. Strict tag checking still rejects these names when conversions are inactive.
+
 ## 3.0.0
 
 Native diagnostic titles and unnamed root sources now use the formatter's

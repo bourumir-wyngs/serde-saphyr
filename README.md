@@ -508,15 +508,14 @@ before exchanging new output with applications that use earlier releases.
 
 Recognized scalar tags are checked consistently for numeric, boolean, character,
 and enum targets. Incompatible tags no longer disappear during conversion. For
-example, do not use standard `!!timestamp` as a numeric duration annotation or
-`!time` on a boolean. The robotics tags `!time`, `!degrees`, and `!radians` require
-the `robotics` feature and `angle_conversions: true` for floating-point conversions
-and untyped reads. Enabled conversions also run for skipped and flattened values;
-invalid tagged payloads can therefore fail in paths that previously ignored them.
-Use `!time` for durations in seconds, not `!!timestamp`, and remove annotations
-where an ordinary number or boolean is intended. Local robotics tags can still
-select matching typed enum variants before their payloads are interpreted; include
-processing and strict tag rejection retain their separate requirements.
+example, do not use standard `!!timestamp` as a numeric duration annotation.
+The local tags `!time`, `!degrees`, and `!radians` select conversions only with
+the `robotics` feature and `angle_conversions: true`. Otherwise they follow
+the same rules as `!custom`. Enabled conversions also run for skipped and
+flattened values, so invalid tagged payloads can fail in paths that previously
+ignored them. Local robotics tags can still select matching typed enum variants
+before their payloads are interpreted. Include processing and strict tag
+rejection retain their separate requirements.
 
 By default, sequences, tuples, maps, and mapping-based structs reject blank values,
 `~`, `null`, `Null`, `NULL`, and standard-tagged nulls. Write the intended collection
@@ -1213,9 +1212,9 @@ select enum variants. YAML 1.1 `!!merge` and `!!value` tags remain accepted only
 scalar mapping keys, `<<` and `=` respectively; using either tag on a value, a collection, or any
 other scalar is rejected in strict mode. Standard scalar, sequence, and mapping tags
 are accepted only on matching node kinds, even when `reject_unsupported_tags` is false.
-Local robotics tag shape checks are deferred until a non-enum consumer is known. Robotics-only
-`!degrees`, `!radians`, and `!time` tags require the `robotics` crate feature and
-`angle_conversions: true` to convert their payloads to floats. With
+With the `robotics` feature and `angle_conversions: true`, shape checks for
+`!degrees`, `!radians`, and `!time` wait until a non-enum consumer is known.
+Otherwise these local names follow the usual unknown-tag policy. With
 `local_tags_as_maps: true`, an untyped visitor reads the local tag as a map key.
 
 Likewise, in strict mode, `!include` is accepted only when the `include` crate feature is enabled
@@ -1725,6 +1724,14 @@ These settings can be changed in [SerializerOptions](https://docs.rs/serde-saphy
 ## Feature-gated domain extensions
 
 ### Robotics
+
+Local tags `!time`, `!degrees`, and `!radians` behave like `!custom` unless both
+the `robotics` feature and `angle_conversions: true` are enabled. By default,
+`!degrees 90` reads as the integer `90` in a generic value and as `"90"` in a
+`String`. With both switches enabled, a generic value holds π/2 radians.
+If your application relies on units, enable both switches and use
+`reject_unsupported_tags: true` to catch unsupported tags. Global forms such as
+`!!degrees` retain their existing conversion requirements.
 
 The optional `robotics` feature supports YAML conventions used in [ROS](https://www.ros.org/blog/why-ros/).
 With `angle_conversions: true` in [`Options`](https://docs.rs/serde-saphyr/latest/serde_saphyr/options/struct.Options.html),

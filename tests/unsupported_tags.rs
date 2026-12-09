@@ -67,8 +67,8 @@ fn known_tags_reject_incompatible_node_kinds_in_all_modes() {
         ("!!map [1]", "!!map"),
         ("!!merge [value]", "!!merge"),
         ("!!value {key: value}", "!!value"),
-        ("!degrees [180]", "!degrees"),
-        ("!radians {value: 0.5}", "!radians"),
+        ("!!degrees [180]", "!!degrees"),
+        ("!!radians {value: 0.5}", "!!radians"),
     ] {
         let error = from_str::<IgnoredAny>(yaml).unwrap_err();
         assert_unsupported_tag(&error, expected_tag);
@@ -268,19 +268,22 @@ fn strict_mode_rejects_merge_and_value_outside_exact_scalar_mapping_keys() {
 }
 
 #[test]
-fn strict_mode_rejects_robotics_tags_without_angle_conversions() {
-    for (yaml, expected_tag) in [("!degrees 180", "!degrees"), ("!radians 0.5", "!radians")] {
+fn strict_mode_rejects_inactive_robotics_tags() {
+    for (yaml, expected_tag) in [
+        ("!time 1.5", "!time"),
+        ("!degrees 180", "!degrees"),
+        ("!radians 0.5", "!radians"),
+        ("!degrees [180]", "!degrees"),
+        ("!radians {value: 0.5}", "!radians"),
+    ] {
         let error = from_str_with_options::<f64>(yaml, strict_options()).unwrap_err();
         assert_unsupported_tag(&error, expected_tag);
-    }
-}
 
-#[cfg(not(feature = "robotics"))]
-#[test]
-fn strict_mode_rejects_robotics_tags_without_compiled_support() {
-    for (yaml, expected_tag) in [("!degrees 180", "!degrees"), ("!radians 0.5", "!radians")] {
-        let error = from_str_with_options::<f64>(yaml, strict_robotics_options()).unwrap_err();
-        assert_unsupported_tag(&error, expected_tag);
+        #[cfg(not(feature = "robotics"))]
+        {
+            let error = from_str_with_options::<f64>(yaml, strict_robotics_options()).unwrap_err();
+            assert_unsupported_tag(&error, expected_tag);
+        }
     }
 }
 

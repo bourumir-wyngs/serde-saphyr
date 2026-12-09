@@ -385,7 +385,7 @@ pub(crate) struct LiveEvents<'a> {
     /// Retain scalar tag spellings for struct field-name diagnostics.
     preserve_original_tags: bool,
 
-    /// Whether robotics-only angle tags are supported in strict mode.
+    /// Whether robotics conversions are available and enabled.
     angle_conversions: bool,
 
     /// Structural context used to constrain YAML 1.1 key-only tags in strict mode.
@@ -452,7 +452,7 @@ impl<'a> LiveEvents<'a> {
         let pending_error = options.validate().err();
         let reject_unsupported_tags = options.reject_unsupported_tags;
         let preserve_original_tags = options.reject_tagged_field_names;
-        let angle_conversions = options.angle_conversions;
+        let angle_conversions = cfg!(feature = "robotics") && options.angle_conversions;
         let require_indent = options.require_indent;
         #[cfg(feature = "properties")]
         let property_interpolation = PropertyInterpolation::new(
@@ -551,7 +551,7 @@ impl<'a> LiveEvents<'a> {
         let pending_error = options.validate().err();
         let reject_unsupported_tags = options.reject_unsupported_tags;
         let preserve_original_tags = options.reject_tagged_field_names;
-        let angle_conversions = options.angle_conversions;
+        let angle_conversions = cfg!(feature = "robotics") && options.angle_conversions;
         let require_indent = options.require_indent;
         #[cfg(feature = "properties")]
         let property_interpolation = PropertyInterpolation::new(
@@ -670,9 +670,7 @@ impl<'a> LiveEvents<'a> {
             SfTag::Other => false,
             SfTag::Merge => position == NodePosition::MappingKey && scalar_value == Some("<<"),
             SfTag::Value => position == NodePosition::MappingKey && scalar_value == Some("="),
-            SfTag::Time | SfTag::Degrees | SfTag::Radians => {
-                self.angle_conversions && cfg!(feature = "robotics")
-            }
+            SfTag::Time | SfTag::Degrees | SfTag::Radians => self.angle_conversions,
             SfTag::Include => self.parser.has_resolver(),
             SfTag::None
             | SfTag::Int
@@ -1111,7 +1109,7 @@ impl<'a> LiveEvents<'a> {
                     #[cfg(feature = "include")]
                     let mut anchor_id = anchor_id;
 
-                    let tag_s = SfTag::from_optional_cow(&tag);
+                    let tag_s = SfTag::from_optional_cow(&tag, self.angle_conversions);
 
                     #[cfg(feature = "include")]
                     if tag_s == SfTag::Include && self.parser.has_resolver() {
@@ -1179,7 +1177,7 @@ impl<'a> LiveEvents<'a> {
                 Event::SequenceStart { anchor_id, tag, .. } => {
                     #[cfg(feature = "include")]
                     let mut anchor_id = anchor_id;
-                    let tag_s = SfTag::from_optional_cow(&tag);
+                    let tag_s = SfTag::from_optional_cow(&tag, self.angle_conversions);
                     let raw_tag = tag.as_ref().map(|t| Cow::Owned(t.to_string()));
                     self.validate_container_tag(
                         tag_s,
@@ -1254,7 +1252,7 @@ impl<'a> LiveEvents<'a> {
                 }
 
                 Event::MappingStart { anchor_id, tag, .. } => {
-                    let tag_s = SfTag::from_optional_cow(&tag);
+                    let tag_s = SfTag::from_optional_cow(&tag, self.angle_conversions);
                     let raw_tag = tag.as_ref().map(|t| Cow::Owned(t.to_string()));
                     self.validate_container_tag(
                         tag_s,
