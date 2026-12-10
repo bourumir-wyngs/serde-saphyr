@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 3.0.1 Unreleased
+
+- `!!timestamp` can be parsed into a `String`.
 
 - Treat local `!time`, `!degrees`, and `!radians` as unknown application tags
   when `angle_conversions` is false, including builds with the `robotics` feature

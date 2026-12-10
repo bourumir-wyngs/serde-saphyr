@@ -648,7 +648,10 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         let result = if binary {
             visitor.visit_string(decode_binary_string(&view.effective, location)?)
         } else {
-            if !(view.tag.can_parse_into_string() || view.tag == SfTag::Binary) {
+            // Preserve timestamp text for string visitors without changing deserialize_any.
+            if !(view.tag.can_parse_into_string()
+                || matches!(view.tag, SfTag::Binary | SfTag::TimeStamp))
+            {
                 return Err(Error::TaggedScalarCannotDeserializeIntoString { location });
             }
             let ctx = view.redaction_ctx();
