@@ -230,6 +230,12 @@ impl<R: Read> ReaderSnippetContext<R> {
             return err;
         };
 
+        // A configuration error has no YAML source. Fetching a snippet can
+        // read ahead and block on a stream that has not supplied any data.
+        if matches!(err.without_snippet(), Error::InvalidOptions { .. }) {
+            return err;
+        }
+
         match shared_ring.get_recent() {
             Ok(snapshot) => {
                 let (lines, start_line) = snapshot.snippet_lines();

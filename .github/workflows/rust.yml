@@ -63,6 +63,9 @@ jobs:
           cargo fetch --locked
           cargo fetch --locked --manifest-path fuzz/Cargo.toml
 
+      - name: Test validating readers without robotics
+        run: cargo test --locked --offline --no-default-features --features garde,validator --test reader_errors
+
       - name: Compile documentation examples
         run: |
           cargo test --locked --offline --doc --all-features
