@@ -86,8 +86,8 @@ fn disabled_semantic_tags_fail_in_typed_skipped_and_flattened_fields(
 #[test]
 fn missing_robotics_feature_fails_before_reading_input() {
     use serde_saphyr::{
-        Error, from_multiple_with_options, from_slice_multiple_with_options, from_slice_with_options,
-        read_with_options, with_deserializer_from_str_with_options,
+        Error, from_multiple_with_options, from_slice_multiple_with_options,
+        from_slice_with_options, read_with_options, with_deserializer_from_str_with_options,
     };
 
     fn check(error: Error) {
