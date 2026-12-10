@@ -1,4 +1,4 @@
-use super::api::{ReaderSnippetContext, StrSnippetContext};
+use super::api::{ReaderSnippetContext, StrSnippetContext, validated_utf8};
 use super::deserializer::with_root_redaction_unless_null;
 use super::with_deserializer::{enforce_single_document_and_finish, run_with_document_scope};
 use crate::budget::EnforcingPolicy;
@@ -60,6 +60,7 @@ where
     T: DeserializeOwned,
     F: FnOnce(&T, &PathMap) -> Result<(), Error>,
 {
+    options.validate()?;
     let snippet_ctx = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
     let cfg = crate::de::Cfg::from_options(&options);
     let mut src = LiveEvents::from_str(input, options);
@@ -164,6 +165,7 @@ where
     T: DeserializeOwned,
     F: Fn(&T, &PathMap) -> Result<(), Error>,
 {
+    options.validate()?;
     let snippet_ctx = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
     let cfg = crate::de::Cfg::from_options(&options);
     let mut src = LiveEvents::from_str(input, options);
@@ -270,7 +272,7 @@ pub fn from_slice_with_options_valid<T: DeserializeOwned + garde::Validate>(
 where
     <T as garde::Validate>::Context: Default,
 {
-    let s = std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8Input)?;
+    let s = validated_utf8(bytes, &options)?;
     from_str_with_options_valid(s, options)
 }
 
@@ -287,7 +289,7 @@ where
     T: DeserializeOwned + garde::Validate,
     <T as garde::Validate>::Context: Default,
 {
-    let s = std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8Input)?;
+    let s = validated_utf8(bytes, &options)?;
     from_multiple_with_options_valid(s, options)
 }
 
@@ -314,6 +316,7 @@ where
     T: DeserializeOwned,
     F: FnOnce(&T, &PathMap) -> Result<(), Error>,
 {
+    options.validate()?;
     let cfg = crate::de::Cfg::from_options(&options);
     let (mut src, snippet_ctx) =
         ReaderSnippetContext::from_reader(reader, options, EnforcingPolicy::AllContent);
@@ -597,7 +600,7 @@ pub fn from_slice_with_options_validate<T: DeserializeOwned + ValidatorValidate>
     bytes: &[u8],
     options: Options,
 ) -> Result<T, Error> {
-    let s = std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8Input)?;
+    let s = validated_utf8(bytes, &options)?;
     from_str_with_options_validate(s, options)
 }
 
@@ -613,7 +616,7 @@ pub fn from_slice_multiple_with_options_validate<T>(
 where
     T: DeserializeOwned + ValidatorValidate,
 {
-    let s = std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8Input)?;
+    let s = validated_utf8(bytes, &options)?;
     from_multiple_with_options_validate(s, options)
 }
 

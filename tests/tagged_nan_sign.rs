@@ -20,7 +20,11 @@ enum BufferedFloat {
 #[case("-.NaN", true)]
 #[case("-.NAN", true)]
 fn explicit_float_preserves_nan_sign(#[case] scalar: &str, #[case] negative: bool) {
-    for angle_conversions in [false, true] {
+    for angle_conversions in [
+        false,
+        #[cfg(feature = "robotics")]
+        true,
+    ] {
         let options = serde_saphyr::options! {
             angle_conversions: angle_conversions,
             non_finite_float_policy: NonFiniteFloatPolicy::PassThrough,

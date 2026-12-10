@@ -88,9 +88,52 @@ fn from_reader_propagates_io_error() {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "garde", derive(garde::Validate))]
+#[cfg_attr(feature = "validator", derive(validator::Validate))]
 struct Simple {
     #[allow(dead_code)]
+    #[cfg_attr(feature = "garde", garde(skip))]
     id: u8,
+}
+
+#[cfg(any(feature = "garde", feature = "validator"))]
+fn assert_invalid_options_before_reading(options: serde_saphyr::Options) {
+    fn check(mut stream: impl Iterator<Item = Result<Simple, Error>>) {
+        let err = stream.next().unwrap().unwrap_err();
+        assert!(matches!(err, Error::InvalidOptions { .. }));
+        assert!(stream.next().is_none());
+    }
+
+    let mut reader = io::Cursor::new(b"id: 7");
+    #[cfg(feature = "garde")]
+    {
+        use serde_saphyr::read_with_options_valid;
+        check(read_with_options_valid(&mut reader, options.clone()));
+        assert_eq!(reader.position(), 0);
+    }
+    #[cfg(feature = "validator")]
+    {
+        use serde_saphyr::read_with_options_validate;
+        check(read_with_options_validate(&mut reader, options));
+        assert_eq!(reader.position(), 0);
+    }
+}
+
+#[cfg(any(feature = "garde", feature = "validator"))]
+#[test]
+fn validating_readers_reject_invalid_indentation_without_reading() {
+    assert_invalid_options_before_reading(serde_saphyr::options! {
+        require_indent: serde_saphyr::RequireIndent::Divisible(0),
+    });
+}
+
+#[cfg(all(not(feature = "robotics"), any(feature = "garde", feature = "validator")))]
+#[test]
+fn validating_readers_reject_unavailable_conversions_without_reading() {
+    let enabled = true;
+    assert_invalid_options_before_reading(serde_saphyr::options! {
+        angle_conversions: enabled,
+    });
 }
 
 #[test]

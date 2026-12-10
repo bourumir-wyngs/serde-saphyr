@@ -134,9 +134,24 @@ fn merge_containers_ignore_application_tag_names(#[case] yaml: &str) {
 #[case("<<: !degrees [{x: 1}]")]
 #[case("<<: [!radians {x: 1}]")]
 #[case("<<: {<<: !time {x: 1}}")]
-#[case("<<: !!int {x: 1}")]
-fn merge_containers_validate_standard_and_robotics_shapes(#[case] yaml: &str) {
-    let error = serde_saphyr::from_str::<BTreeMap<String, u8>>(yaml).unwrap_err();
+fn inactive_robotics_tags_allow_merge_containers(#[case] yaml: &str) {
+    let actual: BTreeMap<String, u8> = serde_saphyr::from_str(yaml).unwrap();
+    assert_eq!(actual, BTreeMap::from([("x".into(), 1)]));
+
+    #[cfg(feature = "robotics")]
+    {
+        let opts = options! { angle_conversions: true };
+        let error = from_str_with_options::<BTreeMap<String, u8>>(yaml, opts).unwrap_err();
+        assert!(matches!(
+            error.without_snippet(),
+            Error::UnsupportedTag { .. }
+        ));
+    }
+}
+
+#[test]
+fn merge_containers_validate_standard_tag_shapes() {
+    let error = serde_saphyr::from_str::<BTreeMap<String, u8>>("<<: !!int {x: 1}").unwrap_err();
     assert!(matches!(
         error.without_snippet(),
         Error::UnsupportedTag { .. }

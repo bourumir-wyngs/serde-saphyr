@@ -385,7 +385,7 @@ pub(crate) struct LiveEvents<'a> {
     /// Retain scalar tag spellings for struct field-name diagnostics.
     preserve_original_tags: bool,
 
-    /// Whether robotics-only angle tags are supported in strict mode.
+    /// Whether robotics conversions are available and enabled.
     angle_conversions: bool,
 
     /// Structural context used to constrain YAML 1.1 key-only tags in strict mode.
@@ -671,7 +671,13 @@ impl<'a> LiveEvents<'a> {
             SfTag::Merge => position == NodePosition::MappingKey && scalar_value == Some("<<"),
             SfTag::Value => position == NodePosition::MappingKey && scalar_value == Some("="),
             SfTag::Time | SfTag::Degrees | SfTag::Radians => {
-                self.angle_conversions && cfg!(feature = "robotics")
+                if !self.angle_conversions {
+                    return Err(Error::RoboticsTagDisabled {
+                        tag: tag(),
+                        location,
+                    });
+                }
+                true
             }
             SfTag::Include => self.parser.has_resolver(),
             SfTag::None
@@ -1111,7 +1117,7 @@ impl<'a> LiveEvents<'a> {
                     #[cfg(feature = "include")]
                     let mut anchor_id = anchor_id;
 
-                    let tag_s = SfTag::from_optional_cow(&tag);
+                    let tag_s = SfTag::from_optional_cow(&tag, self.angle_conversions);
 
                     #[cfg(feature = "include")]
                     if tag_s == SfTag::Include && self.parser.has_resolver() {
@@ -1146,7 +1152,11 @@ impl<'a> LiveEvents<'a> {
                     )?;
 
                     let raw_tag = tag.as_ref().map(|tag| Cow::Owned(tag.to_string()));
-                    let original_tag = if self.preserve_original_tags {
+                    // In permissive mode a disabled global tag can be diagnosed later,
+                    // when a scalar consumer requests its value.
+                    let original_tag = if self.preserve_original_tags
+                        || (tag_s.is_robotics() && !self.angle_conversions)
+                    {
                         tag.as_deref()
                             .map(Tag::original)
                             .filter(|original| Some(original.as_str()) != raw_tag.as_deref())
@@ -1179,7 +1189,7 @@ impl<'a> LiveEvents<'a> {
                 Event::SequenceStart { anchor_id, tag, .. } => {
                     #[cfg(feature = "include")]
                     let mut anchor_id = anchor_id;
-                    let tag_s = SfTag::from_optional_cow(&tag);
+                    let tag_s = SfTag::from_optional_cow(&tag, self.angle_conversions);
                     let raw_tag = tag.as_ref().map(|t| Cow::Owned(t.to_string()));
                     self.validate_container_tag(
                         tag_s,
@@ -1254,7 +1264,7 @@ impl<'a> LiveEvents<'a> {
                 }
 
                 Event::MappingStart { anchor_id, tag, .. } => {
-                    let tag_s = SfTag::from_optional_cow(&tag);
+                    let tag_s = SfTag::from_optional_cow(&tag, self.angle_conversions);
                     let raw_tag = tag.as_ref().map(|t| Cow::Owned(t.to_string()));
                     self.validate_container_tag(
                         tag_s,
