@@ -1732,6 +1732,10 @@ These settings can be changed in [SerializerOptions](https://docs.rs/serde-saphy
 
 ### Robotics
 
+The optional `robotics` feature supports YAML conventions used in [ROS](https://www.ros.org/blog/why-ros/).
+To enable conversions, turn on the Cargo feature and set `angle_conversions: true`
+in [`Options`](https://docs.rs/serde-saphyr/latest/serde_saphyr/options/struct.Options.html).
+
 With `angle_conversions: false` (the default), local tags `!time`, `!degrees`,
 and `!radians` behave like `!custom`, even when the `robotics` feature is enabled.
 For example, `!degrees 90` reads as the integer `90` in a generic value and as
@@ -1747,9 +1751,8 @@ For a runtime setting, deserialization returns `Error::InvalidOptions` before
 reading any YAML, even for an empty document. Reader iterators yield the error
 once on their first call to `next()`.
 
-The optional `robotics` feature supports YAML conventions used in [ROS](https://www.ros.org/blog/why-ros/).
-With `angle_conversions: true` in [`Options`](https://docs.rs/serde-saphyr/latest/serde_saphyr/options/struct.Options.html),
-the built-in Rust parser evaluates expressions such as `deg(180)`, `rad(pi/2)`, and `1 + 2*(3 - 4/5)`.
+With conversions enabled, the built-in Rust parser evaluates expressions such as
+`deg(180)`, `rad(pi/2)`, and `1 + 2*(3 - 4/5)`.
 
 ```yaml
 rad_tag: !radians 0.15 # value in radians, stays in radians

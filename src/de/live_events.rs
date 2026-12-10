@@ -452,7 +452,7 @@ impl<'a> LiveEvents<'a> {
         let pending_error = options.validate().err();
         let reject_unsupported_tags = options.reject_unsupported_tags;
         let preserve_original_tags = options.reject_tagged_field_names;
-        let angle_conversions = cfg!(feature = "robotics") && options.angle_conversions;
+        let angle_conversions = options.angle_conversions;
         let require_indent = options.require_indent;
         #[cfg(feature = "properties")]
         let property_interpolation = PropertyInterpolation::new(
@@ -551,7 +551,7 @@ impl<'a> LiveEvents<'a> {
         let pending_error = options.validate().err();
         let reject_unsupported_tags = options.reject_unsupported_tags;
         let preserve_original_tags = options.reject_tagged_field_names;
-        let angle_conversions = cfg!(feature = "robotics") && options.angle_conversions;
+        let angle_conversions = options.angle_conversions;
         let require_indent = options.require_indent;
         #[cfg(feature = "properties")]
         let property_interpolation = PropertyInterpolation::new(

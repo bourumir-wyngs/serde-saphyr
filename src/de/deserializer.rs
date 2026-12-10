@@ -832,8 +832,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
                 location,
                 ..
             }) => {
-                let conversions = cfg!(feature = "robotics") && self.cfg.angle_conversions;
-                if tag.is_robotics() && !conversions {
+                if tag.is_robotics() && !self.cfg.angle_conversions {
                     return Err(Error::RoboticsTagDisabled {
                         tag: original_tag
                             .map(String::from)

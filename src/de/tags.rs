@@ -279,6 +279,20 @@ mod tests {
     }
 
     #[rstest]
+    #[case("time", SfTag::Time)]
+    #[case("degrees", SfTag::Degrees)]
+    #[case("radians", SfTag::Radians)]
+    fn only_local_robotics_tags_depend_on_conversions(#[case] name: &str, #[case] expected: SfTag) {
+        let local = Some(Cow::Owned(Tag::new("!", name)));
+        let global = Some(Cow::Owned(Tag::new("tag:yaml.org,2002:", name)));
+
+        assert_eq!(SfTag::from_optional_cow(&local, false), SfTag::Other);
+        assert_eq!(SfTag::from_optional_cow(&local, true), expected);
+        assert_eq!(SfTag::from_optional_cow(&global, false), expected);
+        assert_eq!(SfTag::from_optional_cow(&global, true), expected);
+    }
+
+    #[rstest]
     #[case::local_time(("!", "time", "!"), SfTag::Time)]
     #[case::global_time(("tag:yaml.org,2002:", "time", "!!"), SfTag::Time)]
     #[case::global_local_time(("tag:yaml.org,2002:", "!time", "!!"), SfTag::Time)]

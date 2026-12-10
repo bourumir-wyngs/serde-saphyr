@@ -22,14 +22,6 @@
 /// };
 /// # }
 /// ```
-#[cfg_attr(
-    not(feature = "robotics"),
-    doc = r#"
-```compile_fail
-let _ = serde_saphyr::options! { angle_conversions: true };
-```
-"#
-)]
 #[cfg(feature = "deserialize")]
 #[macro_export]
 macro_rules! options {
