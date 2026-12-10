@@ -1,5 +1,10 @@
 # Changelog
 
+
+## 3.0.1 Unreleased
+
+!!timestamp can be parsed into string
+
 ## 3.0.0
 
 Native diagnostic titles and unnamed root sources now use the formatter's
