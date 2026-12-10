@@ -143,6 +143,14 @@ fn default_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) 
             Cow::Borrowed("YAML merge keys are not allowed by configured policy")
         }
         Error::UnsupportedTag { tag, .. } => Cow::Owned(format!("unsupported tag `{tag}`")),
+        Error::RoboticsTagDisabled { tag, .. } => {
+            let required = if cfg!(feature = "robotics") {
+                "`angle_conversions: true`"
+            } else {
+                "the `robotics` Cargo feature and `angle_conversions: true`"
+            };
+            Cow::Owned(format!("tag `{tag}` requires {required}"))
+        }
         Error::TaggedStructFieldName { tag, .. } => Cow::Owned(format!(
             "tag `{tag}` on a struct field name is not allowed by configured policy"
         )),

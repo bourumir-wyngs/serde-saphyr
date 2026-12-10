@@ -468,7 +468,14 @@ pub struct Options {
     /// Activates YAML conventions common in robotics community. These extensions support
     /// conversion functions (deg, rad) and simple mathematical expressions such as deg(180),
     /// rad(pi), 1 + 2*(3 - 4/5), or rad(pi/2). `robotics` feature must also be enabled.
-    /// The `!degrees`, `!radians`, and `!time` tags select floating-point conversions.
+    /// When false (the default), the local tags `!degrees`, `!radians`, and `!time`
+    /// behave like `!custom`. When true, they select floating-point conversions.
+    ///
+    /// Without the `robotics` feature, a literal `angle_conversions: true` in
+    /// [`crate::options!`] is a compile error. A dynamically enabled option yields
+    /// [`crate::Error::InvalidOptions`] before parsing, even for empty input.
+    /// Reader iterators return the error on their first call to `next()`.
+    ///
     /// `!time` represents a duration in seconds; the standard `!!timestamp` tag does not.
     pub angle_conversions: bool,
     /// If true, values that can be parsed as booleans or numbers are rejected as
@@ -489,11 +496,10 @@ pub struct Options {
     /// only on matching node kinds. These shape checks are independent of this option.
     /// Local robotics tags may instead select typed enum variants; their deferred
     /// collection-shape checks do not run on discarded values, which have no target type.
-    /// Robotics-only `!degrees`, `!radians`, and `!time` tags are
-    /// supported only when the `robotics` crate feature and
-    /// [`Self::angle_conversions`] are both enabled. The `!include` tag is supported
-    /// only when the `include` crate feature is enabled and an include resolver is
-    /// configured.
+    /// Strict mode rejects `!degrees`, `!radians`, and `!time` as unknown tags
+    /// when [`Self::angle_conversions`] is false.
+    /// The `!include` tag requires the `include` crate feature
+    /// and a configured include resolver.
     ///
     /// Default: false (preserve unsupported tags for compatibility with tagged enums
     /// and otherwise ignore them where possible).
@@ -734,6 +740,12 @@ impl Options {
     }
 
     pub(crate) fn validate(&self) -> Result<(), crate::de_error::Error> {
+        #[cfg(not(feature = "robotics"))]
+        if self.angle_conversions {
+            return Err(crate::de_error::Error::invalid_options(
+                "angle_conversions: true requires the serde-saphyr `robotics` feature",
+            ));
+        }
         self.require_indent.validate()
     }
 

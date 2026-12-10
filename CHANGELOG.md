@@ -1,9 +1,17 @@
 # Changelog
 
-
 ## 3.0.1 Unreleased
 
-!!timestamp can be parsed into string
+- `!!timestamp` can be parsed into a `String`.
+
+- Treat local `!time`, `!degrees`, and `!radians` as unknown application tags
+  when `angle_conversions` is false, including builds with the `robotics` feature
+  ([#304](https://github.com/bourumir-wyngs/serde-saphyr/issues/304)).
+  For example, a default untyped read of `!degrees 90` now returns the integer
+  `90`. Strict tag checking still rejects these names when conversions are inactive.
+- Requesting angle conversions without the `robotics` feature now fails even for
+  untagged input. The `options!` macro rejects a literal `angle_conversions: true`
+  at compile time. Dynamic settings return `Error::InvalidOptions` before parsing.
 
 ## 3.0.0
 

@@ -55,7 +55,7 @@ fn all_integer_targets_obey_leading_zero_restriction(
 fn float_targets_obey_leading_zero_restriction(
     #[case] yaml: &str,
     #[values(false, true)] legacy_octal_numbers: bool,
-    #[values(false, true)] angle_conversions: bool,
+    #[values(false, cfg!(feature = "robotics"))] angle_conversions: bool,
 ) {
     let options = serde_saphyr::options! {
         leading_zero_numbers_as_strings: true,
@@ -111,7 +111,7 @@ fn float_conversion_cannot_bypass_integer_syntax_restrictions(
     #[case] scalar: &str,
     #[case] allow_underscores: bool,
     #[case] lowercase_prefixes: bool,
-    #[values(false, true)] angle_conversions: bool,
+    #[values(false, cfg!(feature = "robotics"))] angle_conversions: bool,
 ) {
     let options = serde_saphyr::options! {
         allow_numeric_underscores: allow_underscores,

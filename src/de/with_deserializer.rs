@@ -1,7 +1,7 @@
 use crate::budget::EnforcingPolicy;
 use crate::live_events::LiveEvents;
 
-use super::api::{ReaderSnippetContext, StrSnippetContext};
+use super::api::{ReaderSnippetContext, StrSnippetContext, validated_utf8};
 use super::{Cfg, Error, Events, Options, YamlDeserializer};
 
 pub(crate) fn run_with_document_scope<'de, R, F, W, P>(
@@ -142,6 +142,7 @@ pub fn with_deserializer_from_str_with_options<'de, R, F>(
 where
     for<'e> F: FnOnce(crate::Deserializer<'de, 'e>) -> Result<R, Error>,
 {
+    options.validate()?;
     // A leading BOM is kept: granit-parser skips it, and spans then stay relative to `input`.
     let with_snippet = options.with_snippet;
     let crop_radius = options.crop_radius;
@@ -191,7 +192,7 @@ pub fn with_deserializer_from_slice_with_options<'de, R, F>(
 where
     for<'e> F: FnOnce(crate::Deserializer<'de, 'e>) -> Result<R, Error>,
 {
-    let s = std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8Input)?;
+    let s = validated_utf8(bytes, &options)?;
     with_deserializer_from_str_with_options(s, options, f)
 }
 
@@ -220,6 +221,7 @@ where
     for<'de, 'e> F: FnOnce(crate::Deserializer<'de, 'e>) -> Result<Out, Error>,
     R: std::io::Read,
 {
+    options.validate()?;
     let cfg = Cfg::from_options(&options);
     let (mut src, snippet_ctx) =
         ReaderSnippetContext::from_reader(reader, options, EnforcingPolicy::AllContent);

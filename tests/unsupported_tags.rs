@@ -12,6 +12,7 @@ fn strict_options() -> serde_saphyr::Options {
     options! { reject_unsupported_tags: true }
 }
 
+#[cfg(feature = "robotics")]
 fn strict_robotics_options() -> serde_saphyr::Options {
     options! {
         reject_unsupported_tags: true,
@@ -67,8 +68,8 @@ fn known_tags_reject_incompatible_node_kinds_in_all_modes() {
         ("!!map [1]", "!!map"),
         ("!!merge [value]", "!!merge"),
         ("!!value {key: value}", "!!value"),
-        ("!degrees [180]", "!degrees"),
-        ("!radians {value: 0.5}", "!radians"),
+        ("!!degrees [180]", "!!degrees"),
+        ("!!radians {value: 0.5}", "!!radians"),
     ] {
         let error = from_str::<IgnoredAny>(yaml).unwrap_err();
         assert_unsupported_tag(&error, expected_tag);
@@ -268,18 +269,59 @@ fn strict_mode_rejects_merge_and_value_outside_exact_scalar_mapping_keys() {
 }
 
 #[test]
-fn strict_mode_rejects_robotics_tags_without_angle_conversions() {
-    for (yaml, expected_tag) in [("!degrees 180", "!degrees"), ("!radians 0.5", "!radians")] {
-        let error = from_str_with_options::<f64>(yaml, strict_options()).unwrap_err();
-        assert_unsupported_tag(&error, expected_tag);
+fn disabled_global_robotics_tags_report_the_spelling_and_required_switches() {
+    for (yaml, expected) in [
+        ("!!degrees 90", "!!degrees"),
+        (
+            "!<tag:yaml.org,2002:degrees> 90",
+            "!<tag:yaml.org,2002:degrees>",
+        ),
+        ("!!time 1.5", "!!time"),
+        ("!!radians 0.5", "!!radians"),
+        ("%TAG !r! tag:yaml.org,2002:\n--- !r!degrees 90", "!r!degrees"),
+    ] {
+        for error in [
+            from_str::<f64>(yaml).unwrap_err(),
+            from_str::<serde_json::Value>(yaml).unwrap_err(),
+            from_str::<String>(yaml).unwrap_err(),
+            from_str_with_options::<IgnoredAny>(yaml, strict_options()).unwrap_err(),
+        ] {
+            let error = error.without_snippet();
+            assert!(matches!(
+                error,
+                Error::RoboticsTagDisabled { tag, .. } if tag == expected
+            ));
+            let message = error.to_string();
+            assert!(message.contains(expected), "{message}");
+            assert!(message.contains("angle_conversions: true"), "{message}");
+            assert_eq!(message.contains("`robotics`"), !cfg!(feature = "robotics"));
+            assert!(error.location().is_some());
+        }
     }
 }
 
-#[cfg(not(feature = "robotics"))]
 #[test]
-fn strict_mode_rejects_robotics_tags_without_compiled_support() {
-    for (yaml, expected_tag) in [("!degrees 180", "!degrees"), ("!radians 0.5", "!radians")] {
-        let error = from_str_with_options::<f64>(yaml, strict_robotics_options()).unwrap_err();
+fn disabled_global_tag_allows_recovery_at_the_next_document() {
+    let mut reader = Cursor::new("!!degrees 90\n---\n42\n");
+    let mut stream = serde_saphyr::read::<_, serde_json::Value>(&mut reader);
+    assert!(matches!(
+        stream.next(),
+        Some(Err(Error::RoboticsTagDisabled { .. }))
+    ));
+    assert_eq!(stream.next().unwrap().unwrap(), 42);
+    assert!(stream.next().is_none());
+}
+
+#[test]
+fn strict_mode_rejects_inactive_robotics_tags() {
+    for (yaml, expected_tag) in [
+        ("!time 1.5", "!time"),
+        ("!degrees 180", "!degrees"),
+        ("!radians 0.5", "!radians"),
+        ("!degrees [180]", "!degrees"),
+        ("!radians {value: 0.5}", "!radians"),
+    ] {
+        let error = from_str_with_options::<f64>(yaml, strict_options()).unwrap_err();
         assert_unsupported_tag(&error, expected_tag);
     }
 }
@@ -287,8 +329,14 @@ fn strict_mode_rejects_robotics_tags_without_compiled_support() {
 #[cfg(feature = "robotics")]
 #[test]
 fn strict_mode_converts_robotics_tags_when_enabled() {
-    let degrees = from_str_with_options::<f64>("!degrees 180", strict_robotics_options()).unwrap();
-    assert!((degrees - std::f64::consts::PI).abs() < 1e-12);
+    for yaml in [
+        "!degrees 180",
+        "!!degrees 180",
+        "!<tag:yaml.org,2002:degrees> 180",
+    ] {
+        let degrees = from_str_with_options::<f64>(yaml, strict_robotics_options()).unwrap();
+        assert!((degrees - std::f64::consts::PI).abs() < 1e-12);
+    }
 
     let radians = from_str_with_options::<f64>("!radians 0.5", strict_robotics_options()).unwrap();
     assert!((radians - 0.5).abs() < f64::EPSILON);

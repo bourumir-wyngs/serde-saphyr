@@ -1,0 +1,7 @@
+error: angle_conversions: true requires the serde-saphyr `robotics` feature
+ --> tests/ui/angle_conversions.rs:2:13
+  |
+2 |     let _ = serde_saphyr::options! { angle_conversions: true };
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the macro `$crate::__serde_saphyr_enable_angle_conversions` which comes from the expansion of the macro `serde_saphyr::options` (in Nightly builds, run with -Z macro-backtrace for more info)
