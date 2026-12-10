@@ -681,9 +681,9 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
     ///
     /// `tag` is the node's resolved tag, `expected` is the target's scalar tag,
     /// `ty` names the target in diagnostics, and `location` identifies the node.
-    /// Returns an error for incompatible tags or disabled robotics conversions.
+    /// Returns an error for incompatible targets. Conversion availability is
+    /// checked in `take_scalar_view` while the tag spelling is still available.
     fn validate_scalar_tag(
-        &self,
         tag: SfTag,
         expected: SfTag,
         ty: &'static str,
@@ -693,11 +693,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             || match tag {
                 SfTag::None | SfTag::Other | SfTag::Include | SfTag::Merge | SfTag::Value => true,
                 SfTag::NonSpecific => expected == SfTag::String,
-                tag if tag.is_robotics() => {
-                    expected == SfTag::Float
-                        && cfg!(feature = "robotics")
-                        && self.cfg.angle_conversions
-                }
+                tag if tag.is_robotics() => expected == SfTag::Float,
                 _ => false,
             };
         if compatible {
@@ -813,7 +809,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
                 *tag
             };
             let location = *location;
-            self.validate_scalar_tag(tag, expected, ty, location)?;
+            Self::validate_scalar_tag(tag, expected, ty, location)?;
         }
         // Validate the source before interpolation: Compose uses a synthetic `!`
         // to keep expansions as strings for generic visitors, while plain source
@@ -827,10 +823,21 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             Some(Ev::Scalar {
                 value,
                 tag,
+                raw_tag,
+                original_tag,
                 style,
                 location,
                 ..
             }) => {
+                let conversions = cfg!(feature = "robotics") && self.cfg.angle_conversions;
+                if tag.is_robotics() && !conversions {
+                    return Err(Error::RoboticsTagDisabled {
+                        tag: original_tag
+                            .map(String::from)
+                            .unwrap_or_else(|| raw_tag.unwrap_or_default().into_owned()),
+                        location,
+                    });
+                }
                 let view = ScalarView::new(value, tag, style, location);
                 #[cfg(feature = "properties")]
                 if self.interpolation_possible(tag, style)
@@ -1047,7 +1054,6 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
                     .visit(visitor);
             }
             SfTag::Float | SfTag::Time | SfTag::Degrees | SfTag::Radians => {
-                self.validate_scalar_tag(tag, SfTag::Float, "floating point", location)?;
                 let value = try_parse_float_incl_overflow(
                     effective,
                     location,
@@ -1341,7 +1347,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             }
         }
 
-        self.validate_scalar_tag(view.tag, SfTag::String, "char", location)?;
+        Self::validate_scalar_tag(view.tag, SfTag::String, "char", location)?;
         let mut it = view.effective.chars();
         match (it.next(), it.next()) {
             (Some(c), None) => visitor.visit_char(c),
@@ -2721,7 +2727,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     other => {
                         tagged_enum = other.map(|name| (name, location));
                         let view = self.take_scalar_view()?;
-                        self.validate_scalar_tag(
+                        Self::validate_scalar_tag(
                             view.tag,
                             SfTag::String,
                             "enum variant",
@@ -2769,7 +2775,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 key_de.in_key = true;
                 if matches!(key_de.ev.peek()?, Some(Ev::Scalar { .. })) {
                     let view = key_de.take_scalar_view()?;
-                    key_de.validate_scalar_tag(
+                    Self::validate_scalar_tag(
                         view.tag,
                         SfTag::String,
                         "enum variant",

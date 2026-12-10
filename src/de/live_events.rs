@@ -670,7 +670,15 @@ impl<'a> LiveEvents<'a> {
             SfTag::Other => false,
             SfTag::Merge => position == NodePosition::MappingKey && scalar_value == Some("<<"),
             SfTag::Value => position == NodePosition::MappingKey && scalar_value == Some("="),
-            SfTag::Time | SfTag::Degrees | SfTag::Radians => self.angle_conversions,
+            SfTag::Time | SfTag::Degrees | SfTag::Radians => {
+                if !self.angle_conversions {
+                    return Err(Error::RoboticsTagDisabled {
+                        tag: tag(),
+                        location,
+                    });
+                }
+                true
+            }
             SfTag::Include => self.parser.has_resolver(),
             SfTag::None
             | SfTag::Int
@@ -1144,7 +1152,11 @@ impl<'a> LiveEvents<'a> {
                     )?;
 
                     let raw_tag = tag.as_ref().map(|tag| Cow::Owned(tag.to_string()));
-                    let original_tag = if self.preserve_original_tags {
+                    // In permissive mode a disabled global tag can be diagnosed later,
+                    // when a scalar consumer requests its value.
+                    let original_tag = if self.preserve_original_tags
+                        || (tag_s.is_robotics() && !self.angle_conversions)
+                    {
                         tag.as_deref()
                             .map(Tag::original)
                             .filter(|original| Some(original.as_str()) != raw_tag.as_deref())

@@ -1730,7 +1730,9 @@ and `!radians` behave like `!custom`, even when the `robotics` feature is enable
 For example, `!degrees 90` reads as the integer `90` in a generic value and as
 `"90"` in a `String`. Strict tag checking rejects these names. With both switches
 enabled, a generic value holds π/2 radians. Global forms such as `!!degrees`
-retain their existing conversion requirements.
+and `!<tag:yaml.org,2002:degrees>` always denote robotics conversions. When
+conversions are disabled, the error names the tag and the required option.
+It also names the `robotics` Cargo feature when the build lacks it.
 
 Requesting conversions without the `robotics` feature is a configuration error.
 The `options!` macro rejects a literal `angle_conversions: true` at compile time.

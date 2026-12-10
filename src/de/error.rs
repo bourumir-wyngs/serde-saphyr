@@ -1325,6 +1325,12 @@ pub enum Error {
         location: Location,
     },
 
+    /// A global scalar tag requires robotics conversions that are unavailable or disabled.
+    RoboticsTagDisabled {
+        tag: String,
+        location: Location,
+    },
+
     /// A struct field name's explicit tag violates the enabled
     /// [`crate::Options::reject_tagged_field_names`] policy.
     TaggedStructFieldName {
@@ -1696,6 +1702,7 @@ impl Error {
             | Error::MergeValueNotMapOrSeqOfMaps { location }
             | Error::MergeKeyNotAllowed { location }
             | Error::UnsupportedTag { location, .. }
+            | Error::RoboticsTagDisabled { location, .. }
             | Error::TaggedStructFieldName { location, .. }
             | Error::InvalidBinaryBase64 { location }
             | Error::BinaryNotUtf8 { location }
@@ -1814,6 +1821,7 @@ impl Error {
             | Error::MergeValueNotMapOrSeqOfMaps { location }
             | Error::MergeKeyNotAllowed { location }
             | Error::UnsupportedTag { location, .. }
+            | Error::RoboticsTagDisabled { location, .. }
             | Error::TaggedStructFieldName { location, .. }
             | Error::InvalidBinaryBase64 { location }
             | Error::BinaryNotUtf8 { location }
