@@ -1173,6 +1173,13 @@ apply the corresponding YAML type semantics. Local `!str`, `!int`, `!bool`, `!fl
 `!null`, `!seq`, `!map`, `!timestamp`, and `!binary` are ordinary application tags;
 outside a matching enum context they follow the unsupported-tag policy below.
 
+A `String` field reads `!!timestamp 2026-12-10` as `"2026-12-10"`. An
+`Option<String>` field receives `Some` for a timestamp and `None` for a missing
+field or YAML null. Borrowable scalars also work with `&str`. The reader preserves
+the scalar text, including fractional seconds and UTC offsets, without validating
+the date or converting it to an instant. Untyped reads via `deserialize_any`
+still reject `!!timestamp`.
+
 A matching local tag on a unit enum variant is emitted without a payload:
 `Tagged(E::Timestamp, Some("!timestamp".into()))` writes `!timestamp`, not
 `!timestamp null`. The same form round-trips through `Option<E>`, nested
