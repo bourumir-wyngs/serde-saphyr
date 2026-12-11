@@ -926,12 +926,9 @@ pub fn from_reader_with_options<'a, R: std::io::Read + 'a, T: DeserializeOwned>(
 /// assert_eq!(ids, vec![10, 20]);
 /// ```
 ///
-/// - Each `next()` yields either `Ok(T)` for a successfully deserialized document or `Err(Error)`
-///   if parsing or deserialization fails.
-/// - After a **deserialization error** (e.g., type mismatch, missing field), the iterator
-///   skips to the next document boundary (`---`) and continues.
-/// - After a **syntax error** or **budget/alias limit exceeded**, the iterator ends.
-/// - Null documents without an application tag are skipped and produce no items.
+/// A malformed document yields `Err`. Calling `next()` again attempts to resume
+/// at the next document boundary. Successive malformed documents can each yield an
+/// error. See [`read_with_options`] for an example and the terminal error conditions.
 ///
 /// *Note* Some content of the next document is read before the current parsed document is emitted.
 /// Hence, while streaming is good for safely parsing large files with multiple documents without
@@ -1016,14 +1013,30 @@ where
 /// assert_eq!(ids, vec![10, 20]);
 /// ```
 ///
-/// - Each `next()` yields either `Ok(T)` for a successfully deserialized document or `Err(Error)`
-///   if parsing or deserialization fails.
-/// - After a **deserialization error** (e.g., type mismatch, missing field), the iterator
-///   automatically recovers by skipping to the next document boundary (`---`) and continues
-///   iteration. This allows processing subsequent valid documents even when some fail.
-/// - After a **syntax error** or **budget/alias limit exceeded**, the iterator ends because
-///   the parser state may be unrecoverable.
-/// - Null documents without an application tag are skipped and produce no items.
+/// Each deserialized document yields `Ok(T)`. A syntax error yields `Err(Error)`.
+/// If the caller asks for another item, the parser scans forward to the next YAML
+/// document boundary and attempts to read that document. An indented `---` inside
+/// a block scalar is part of its text. Subsequent errors retain their original
+/// source positions. Deserialization errors such as missing fields also allow
+/// iteration to continue. An I/O or decoding failure, or exhaustion of a
+/// stream-wide limit, ends iteration.
+///
+/// ```rust
+/// let mut input = br#"one
+/// ---
+/// "\q"
+/// ---
+/// "\z"
+/// ---
+/// four
+/// "#.as_slice();
+/// let mut docs = serde_saphyr::read_with_options::<_, String>(&mut input, Default::default());
+/// assert_eq!(docs.next().unwrap().unwrap(), "one");
+/// assert!(docs.next().unwrap().is_err());
+/// assert!(docs.next().unwrap().is_err());
+/// assert_eq!(docs.next().unwrap().unwrap(), "four");
+/// assert!(docs.next().is_none());
+/// ```
 #[cfg(feature = "deserialize")]
 pub fn read_with_options<'a, R, T>(
     reader: &'a mut R, // iterator must not outlive this borrow
@@ -1036,7 +1049,6 @@ where
     struct ReadIter<'a, T> {
         src: LiveEvents<'a>, // borrows from `reader`
         cfg: crate::de::Cfg,
-        finished: bool,
         _marker: std::marker::PhantomData<T>,
     }
 
@@ -1047,53 +1059,23 @@ where
         type Item = Result<T, Error>;
 
         fn next(&mut self) -> Option<Self::Item> {
-            if self.finished {
-                return None;
-            }
             loop {
-                match self.src.peek() {
-                    Ok(Some(_)) => {
-                        let res = match deserialize_document_unless_null(
-                            &mut self.src,
-                            self.cfg,
-                            |de| T::deserialize(de),
-                            |e, _| e,
-                        ) {
-                            Ok(None) => continue,
-                            Ok(Some(value)) => Ok(value),
-                            Err(e) if e.is_property_interpolation_budget_breach() => {
-                                // Property interpolation records breaches across documents;
-                                // ordinary per-document budgets keep their recovery path.
-                                self.finished = true;
-                                let _ = self.src.finish();
-                                return Some(Err(e));
-                            }
-                            // Interpolation errors recover at the next document just like
-                            // errors encountered while deserializing the document's value.
-                            Err(e) => Err(e),
-                        };
-                        if res.is_err() {
-                            // After a deserialization error, skip remaining events in the
-                            // current document and try to recover at the next document boundary.
-                            // If no next document is found, mark as finished.
-                            if !self.src.skip_to_next_document() {
-                                self.finished = true;
-                                let _ = self.src.finish();
-                            }
-                        }
-                        return Some(res);
-                    }
-                    Ok(None) => {
-                        self.finished = true;
-                        if let Err(e) = self.src.finish() {
-                            return Some(Err(e));
-                        }
-                        return None;
-                    }
-                    Err(e) => {
-                        self.finished = true;
-                        let _ = self.src.finish();
-                        return Some(Err(e));
+                match self.src.next_stream_document() {
+                    Ok(true) => {}
+                    Ok(false) => return None,
+                    Err(error) => return Some(Err(error)),
+                }
+                match deserialize_document_unless_null(
+                    &mut self.src,
+                    self.cfg,
+                    |de| T::deserialize(de),
+                    |e, _| e,
+                ) {
+                    Ok(None) => continue,
+                    Ok(Some(value)) => return Some(Ok(value)),
+                    Err(error) => {
+                        self.src.abandon_stream_document(&error);
+                        return Some(Err(error));
                     }
                 }
             }
@@ -1106,7 +1088,6 @@ where
     ReadIter::<T> {
         src,
         cfg,
-        finished: false,
         _marker: std::marker::PhantomData,
     }
 }

@@ -85,6 +85,22 @@ impl<'input> ParserStack<'input> {
             resolved_sources: HashMap::new(),
         }
     }
+    /// Keep the root reader available for syntax-error recovery between documents.
+    pub(crate) fn with_document_recovery(mut self) -> Self {
+        self.inner = self.inner.with_document_recovery();
+        self
+    }
+
+    pub(crate) fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
+        // Recovery always scans the root, even if the previous error came from a child.
+        if let Some(root) = self.inner.source_ids().next().flatten() {
+            self.current_source_id = u32::try_from(root.0).unwrap_or(0);
+        }
+        let result = self.inner.proceed_next_document();
+        self.sync_source_tracking(self.inner.depth());
+        result
+    }
+
     pub fn set_resolver(
         &mut self,
         resolver: impl FnMut(

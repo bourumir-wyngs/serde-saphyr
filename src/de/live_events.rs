@@ -40,7 +40,7 @@ use crate::options::BudgetReportCallback;
 use crate::tags::{SfTag, TagNodeKind};
 #[cfg(feature = "comments")]
 use granit_parser::Placement;
-use granit_parser::{Event, ScalarStyle, ScanError, Span, Tag};
+use granit_parser::{ErrorKind, Event, ScalarStyle, ScanError, Span, Tag};
 
 #[cfg(not(feature = "include"))]
 use granit_parser::StrInput;
@@ -236,13 +236,24 @@ impl<'input> GranitParser<'input> {
             GranitParser::Finished => None,
         };
         #[cfg(not(feature = "include"))]
-        if matches!(item, Some(Err(_))) {
-            // Parser errors are terminal. Drop the parser's cached error before
-            // converting the returned error so its original io::Error can be
-            // recovered without another wrapper. ParserStack already does this.
+        if matches!(&item, Some(Err(e)) if matches!(e.kind(), ErrorKind::InputIo { .. })) {
+            // Release the cached copy so from_scan_error can return the original io::Error.
             *self = GranitParser::Finished;
         }
         item
+    }
+
+    fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
+        let result = match self {
+            GranitParser::StreamParser(parser) => parser.proceed_next_document(),
+            // Only the streaming reader ever requests recovery.
+            _ => return Ok(false),
+        };
+        #[cfg(not(feature = "include"))]
+        if result.is_err() {
+            *self = GranitParser::Finished;
+        }
+        result
     }
 
     #[cfg(feature = "include")]
@@ -311,6 +322,16 @@ impl<'input> GranitParser<'input> {
     }
 }
 
+/// How the streaming reader should resume on its next call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StreamState {
+    Reading,
+    AtDocumentEnd,
+    SkipDocument,
+    RecoverParser,
+    Finished,
+}
+
 /// Live event source that wraps `granit_parser::Parser` and:
 /// - Skips stream/document markers
 /// - Records anchored subtrees (containers and scalars)
@@ -318,6 +339,7 @@ impl<'input> GranitParser<'input> {
 pub(crate) struct LiveEvents<'a> {
     /// Underlying streaming parser that produces raw events from the input.
     parser: GranitParser<'a>,
+    stream_state: StreamState,
     /// Original input string (for zero-copy borrowing). `None` for reader-based input.
     input: Option<&'a str>,
 
@@ -484,6 +506,7 @@ impl<'a> LiveEvents<'a> {
         #[cfg(not(feature = "include"))]
         let parser = granit_parser::Parser::with_options(input, parser_options);
         Self {
+            stream_state: StreamState::Reading,
             produced_any_in_doc: false,
             synthesized_null_emitted: false,
             parser: GranitParser::StreamParser(parser),
@@ -580,6 +603,7 @@ impl<'a> LiveEvents<'a> {
         #[cfg(not(feature = "include"))]
         let parser = create_parser_from_str(input, parser_options);
         Self {
+            stream_state: StreamState::Reading,
             produced_any_in_doc: false,
             synthesized_null_emitted: false,
             parser: GranitParser::StringParser(parser),
@@ -1076,14 +1100,7 @@ impl<'a> LiveEvents<'a> {
         while let Some(item) = self.parser.next() {
             let (raw, span) = match item {
                 Ok(v) => v,
-                Err(e) => {
-                    let mut err = Error::from_scan_error(e);
-                    if let Some(loc) = err.location() {
-                        err =
-                            err.with_location(loc.with_source_id(self.parser.current_source_id()));
-                    }
-                    return Err(err);
-                }
+                Err(e) => return Err(self.scan_error(e)),
             };
             let location =
                 location_from_span(&span).with_source_id(self.parser.current_source_id());
@@ -1417,6 +1434,9 @@ impl<'a> LiveEvents<'a> {
                     self.reset_document_state();
                     self.last_location = location;
                     if stop_at_document_end {
+                        // A trailing-comment lookup has already consumed the boundary, even
+                        // if the caller subsequently rejects this value.
+                        self.stream_state = StreamState::AtDocumentEnd;
                         return Ok(None);
                     }
                     continue;
@@ -1869,28 +1889,135 @@ impl LiveEvents<'_> {
         self.parser.recorded_source_chain(source_id)
     }
 
-    /// Skip events until the next document boundary or EOF.
-    ///
-    /// This is used for error recovery in the streaming reader: after a deserialization
-    /// error mid-document, we consume remaining events until we see a `DocumentStart`
-    /// (indicating the next document) or reach EOF. This allows the iterator to continue
-    /// with subsequent documents.
-    ///
-    /// Returns `true` if a new document was found, `false` if EOF was reached.
-    /// Syntax errors or budget breaches during skipping cause the method to
-    /// return `false` (EOF-like).
-    pub(crate) fn skip_to_next_document(&mut self) -> bool {
-        // Clear any peeked event and injection state
-        self.look = None;
-        self.inject.clear();
-        self.rec_stack.clear();
-        self.tag_context.clear();
+    /// Record whether a raw parser failure can be recovered at a document boundary.
+    fn scan_error(&mut self, error: ScanError) -> Error {
+        self.stream_state = match error.kind() {
+            ErrorKind::InputIo { .. }
+            | ErrorKind::InputDecoding { .. }
+            | ErrorKind::InputByteLimitExceeded { .. }
+            | ErrorKind::RecursionLimitExceeded
+            | ErrorKind::DirectiveByteLimitExceeded { .. }
+            | ErrorKind::TooManyReservedDirectiveParams { .. }
+            | ErrorKind::AnchorCountOverflow
+            | ErrorKind::AnchorIdCollision { .. }
+            | ErrorKind::InputOffsetsWithoutSlice
+            | ErrorKind::InputSlicingUnavailable
+            | ErrorKind::Custom(_) => StreamState::Finished,
+            #[cfg(feature = "comments")]
+            ErrorKind::TooManyComments => StreamState::Finished,
+            _ => StreamState::RecoverParser,
+        };
+        self.located_scan_error(error)
+    }
 
-        // Pull raw events from the parser until we see DocumentStart or EOF
+    fn located_scan_error(&self, error: ScanError) -> Error {
+        let error = Error::from_scan_error(error);
+        if let Some(location) = error.location() {
+            error.with_location(location.with_source_id(self.parser.current_source_id()))
+        } else {
+            error
+        }
+    }
+
+    /// Position a streaming iterator at its next document. Recovery is deferred until the
+    /// caller asks for another item, so stopping at an error never scans the abandoned input.
+    pub(crate) fn next_stream_document(&mut self) -> Result<bool, Error> {
+        let recovered = match self.stream_state {
+            StreamState::Finished => return Ok(false),
+            StreamState::RecoverParser => self.recover_parser(),
+            StreamState::SkipDocument => self.skip_to_next_document(),
+            StreamState::Reading | StreamState::AtDocumentEnd => Ok(true),
+        };
+        match recovered {
+            Ok(true) => self.stream_state = StreamState::Reading,
+            Ok(false) => {
+                self.finish_failed_stream();
+                return Ok(false);
+            }
+            Err(error) => {
+                // An error in the next document can occur before its DocumentStart event.
+                if self.stream_state == StreamState::Finished {
+                    self.finish_failed_stream();
+                }
+                return Err(error);
+            }
+        }
+        match self.peek() {
+            Ok(Some(_)) => Ok(true),
+            Ok(None) => {
+                self.stream_state = StreamState::Finished;
+                self.finish()?;
+                Ok(false)
+            }
+            Err(error) => {
+                if self.stream_state != StreamState::RecoverParser {
+                    self.finish_failed_stream();
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn finish_failed_stream(&mut self) {
+        self.stream_state = StreamState::Finished;
+        let _ = self.finish();
+    }
+
+    /// Keep the failed document's error intact and schedule the appropriate recovery.
+    pub(crate) fn abandon_stream_document(&mut self, error: &Error) {
+        if self.stream_state == StreamState::Finished
+            || error.is_property_interpolation_budget_breach()
+            || self
+                .budget
+                .as_ref()
+                .is_some_and(BudgetEnforcer::has_breached)
+        {
+            self.finish_failed_stream();
+        } else if self.stream_state == StreamState::Reading {
+            self.stream_state = StreamState::SkipDocument;
+        }
+    }
+
+    fn clear_abandoned_document(&mut self) {
+        self.look = None;
+        self.reset_document_state();
+        self.produced_any_in_doc = false;
+        #[cfg(feature = "comments")]
+        {
+            self.look_leading_comments.clear();
+            self.produced_leading_comments.clear();
+            self.pending_leading_comments.clear();
+            self.pending_trailing_comments.clear();
+        }
+        #[cfg(feature = "include")]
+        {
+            self.pending_include_anchor = 0;
+        }
+    }
+
+    fn recover_parser(&mut self) -> Result<bool, Error> {
+        self.clear_abandoned_document();
+        self.parser.proceed_next_document().map_err(|error| {
+            self.stream_state = StreamState::Finished;
+            self.located_scan_error(error)
+        })
+    }
+
+    /// Drain a document abandoned by Serde while still charging the events to its budget.
+    /// A syntax error while draining the same document requires scanner-level recovery.
+    fn skip_to_next_document(&mut self) -> Result<bool, Error> {
+        self.clear_abandoned_document();
+        let mut past_document_end = false;
         while let Some(item) = self.parser.next() {
-            let Ok((raw, span)) = item else {
-                // Syntax error while skipping; treat as EOF
-                return false;
+            let (raw, span) = match item {
+                Ok(event) => event,
+                Err(error) => {
+                    let error = self.scan_error(error);
+                    if past_document_end || self.stream_state == StreamState::Finished {
+                        return Err(error);
+                    }
+                    return self.recover_parser();
+                }
             };
             let location =
                 location_from_span(&span).with_source_id(self.parser.current_source_id());
@@ -1899,33 +2026,16 @@ impl LiveEvents<'_> {
             if let Some(ref mut budget) = self.budget
                 && budget.observe(&raw).is_err()
             {
-                // Budget exhausted while skipping recovery content.
-                return false;
+                // A breach while draining stops the iterator after the original error.
+                return Ok(false);
             }
-
             match raw {
-                Event::DocumentStart { .. } => {
-                    // Found the start of the next document
-                    self.reset_document_state();
-                    self.produced_any_in_doc = false;
-                    return true;
-                }
-                Event::DocumentEnd { .. } => {
-                    // End of current document; reset state and continue looking for next
-                    self.reset_document_state();
-                    self.produced_any_in_doc = false;
-                }
-                Event::StreamEnd { .. } => {
-                    // End of stream
-                    return false;
-                }
-                _ => {
-                    // Skip all other events (scalars, mappings, sequences, etc. and continue)
-                }
+                Event::DocumentStart { .. } => return Ok(true),
+                Event::DocumentEnd { .. } => past_document_end = true,
+                Event::StreamEnd { .. } => return Ok(false),
+                _ => {}
             }
         }
-
-        // Parser exhausted
-        false
+        Ok(false)
     }
 }

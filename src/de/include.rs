@@ -44,7 +44,7 @@ pub(crate) fn create_parser_from_reader_input<'input>(
         Parser::with_options(input, parser_options),
         "<input>".to_string(),
     );
-    stack
+    stack.with_document_recovery()
 }
 
 // Note: in non-include builds we construct the parser directly where needed.

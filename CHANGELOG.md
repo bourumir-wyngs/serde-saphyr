@@ -7,6 +7,11 @@
   the original error through `std::error::Error::source` and downcast it. The updated
   [serde_path_to_error example](examples/serde_path_to_error.rs) uses
   `with_locations` to keep YAML snippets alongside the Serde field path.
+- Fixed a documented bug in the streaming reader. Previous versions could not
+  read past the first YAML syntax error in a multi-document stream. After
+  `read` or `read_with_options` yields that error, calling `next()` again
+  resumes at the next recognizable document boundary. Each malformed document
+  can report its own error. This behavior is automatic.
 
 ## 3.0.1 Unreleased
 

@@ -92,7 +92,8 @@ fn from_reader_propagates_io_error() {
 #[cfg_attr(feature = "validator", derive(validator::Validate))]
 struct Simple {
     #[allow(dead_code)]
-    #[cfg_attr(feature = "garde", garde(skip))]
+    #[cfg_attr(feature = "garde", garde(range(min = 1)))]
+    #[cfg_attr(feature = "validator", validate(range(min = 1)))]
     id: u8,
 }
 
@@ -117,6 +118,32 @@ fn assert_invalid_options_before_reading(options: serde_saphyr::Options) {
         check(read_with_options_validate(&mut reader, options));
         assert_eq!(reader.position(), 0);
     }
+}
+
+#[cfg(any(feature = "garde", feature = "validator"))]
+#[test]
+fn validating_readers_continue_after_syntax_and_validation_errors() {
+    fn check(mut documents: impl Iterator<Item = Result<Simple, Error>>) {
+        let syntax = documents.next().unwrap().unwrap_err();
+        assert_eq!(syntax.location().unwrap().line(), 1);
+
+        let validation = documents.next().unwrap().unwrap_err();
+        assert!(matches!(
+            validation.without_snippet(),
+            Error::ValidationError { .. }
+        ));
+        assert_eq!(validation.location().unwrap().line(), 3);
+        assert!(validation.to_string().contains("3 | id: 0"));
+
+        assert_eq!(documents.next().unwrap().unwrap().id, 7);
+        assert!(documents.next().is_none());
+    }
+
+    let yaml = b"id: \"\\q\"\n---\nid: 0\n---\nid: 7\n";
+    #[cfg(feature = "garde")]
+    check(serde_saphyr::read_valid(&mut yaml.as_slice()));
+    #[cfg(feature = "validator")]
+    check(serde_saphyr::read_validate(&mut yaml.as_slice()));
 }
 
 #[cfg(any(feature = "garde", feature = "validator"))]

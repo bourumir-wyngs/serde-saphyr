@@ -533,8 +533,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 [[package]]
 name = "granit-parser"
 version = "3.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5881e6505660c4aed7f51996c1de13aa09c1e9a61a09ab30132ed870bb26368"
+source = "git+https://github.com/bourumir-wyngs/granit-parser?rev=41d9f4f9d9b718f9fb0c9d0cabdd7f5a9758394f#41d9f4f9d9b718f9fb0c9d0cabdd7f5a9758394f"
 dependencies = [
  "arraydeque",
  "smallvec",

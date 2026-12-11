@@ -13,7 +13,7 @@ keywords = ["yaml", "serde", "config", "ros", "wasm"]
 exclude = ["Cargo.lock", ".github/**", ".idea/**"]
 
 [dependencies]
-granit-parser = { version = "3", optional = true, default-features = false, features = ["std", "error_messages"] }
+granit-parser = { git = "https://github.com/bourumir-wyngs/granit-parser", rev = "41d9f4f9d9b718f9fb0c9d0cabdd7f5a9758394f", optional = true, default-features = false, features = ["std", "error_messages"] }
 
 # Normal builds use core only, to allow building serde-saphyr in parallel with serde.
 # Complete serde is only used when serde_derived_types is enabled (off by default)

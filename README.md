@@ -819,6 +819,12 @@ assert_eq!(names, BTreeSet::from(["apple", "pear"]));
 
 The same collection support is available for `from_bytes_multiple` and both `_with_options` variants.
 
+To process each document as it arrives, use `serde_saphyr::read` or
+`read_with_options`. A malformed document yields an error. Calling `next()` again
+resumes at the next recognizable YAML document boundary, so subsequent malformed
+documents can report their own errors too. Collecting the iterator into a
+`Result<Vec<_>, _>` stops at the first error.
+
 ### Nested enums
 
 Externally tagged enums nest naturally in YAML as maps keyed by the variant name.
