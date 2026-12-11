@@ -111,6 +111,7 @@ plain
         use std::collections::HashMap;
 
         let options = serde_saphyr::options! {
+            with_snippet: false,
             budget: serde_saphyr::budget! {
                 max_nodes: 1,
             },
@@ -118,12 +119,10 @@ plain
 
         let yaml = "a: 1\n";
         let err = from_str_with_options::<HashMap<String, String>>(yaml, options).unwrap_err();
+        assert!(matches!(err, Error::Budget { .. }));
         assert!(matches!(
-            unwrap_snippet(&err),
-            Error::Budget {
-                breach: BudgetBreach::Nodes { .. },
-                ..
-            }
+            err.budget_breach(),
+            Some(BudgetBreach::Nodes { nodes: 2 })
         ));
     }
 
@@ -636,38 +635,32 @@ target:
                 unwrap_snippet(&err),
                 Error::AliasReplayStackDepthExceeded { .. }
             ));
+            assert!(err.budget_breach().is_none());
         }
 
-        // Place the anchor *inside* the mapping so the document root is a mapping
-        // (which matches HashMap<_, _>), then alias it multiple times to exceed the budget.
         #[test]
         fn alias_replay_counts_toward_budget() {
-            let options = serde_saphyr::options! {
-                budget: serde_saphyr::budget! {
-                    max_nodes: 10,
-                },
-            };
+            let yaml = "- &a [1, 2]\n- *a\n";
+            for with_snippet in [false, true] {
+                let options = serde_saphyr::options! {
+                    with_snippet: with_snippet,
+                    budget: serde_saphyr::budget! { max_nodes: 4 },
+                };
+                let err = from_str_with_options::<Vec<Vec<u32>>>(yaml, options).unwrap_err();
+                assert_eq!(matches!(err, Error::WithSnippet { .. }), with_snippet);
+                assert!(matches!(err.without_snippet(), Error::AliasError { .. }));
+                assert!(matches!(
+                    err.budget_breach(),
+                    Some(BudgetBreach::Nodes { nodes: 5 })
+                ));
 
-            // Root is a mapping with key "seq". First element defines &A, the rest alias it.
-            let y = "\
-                seq:
-                  - &A [1,2,3]
-                  - *A
-                  - *A
-                  - *A
-                  - *A
-                ";
-            let err =
-                from_str_with_options::<HashMap<String, Vec<Vec<u32>>>>(y, options).unwrap_err();
-            let err = unwrap_snippet(&err);
-            assert!(
-                matches!(err, Error::Budget { .. })
-                    || matches!(
-                        err,
-                        Error::AliasError { error, .. }
-                            if error.to_string().starts_with("budget breached")
-                    )
-            );
+                let locations = err.locations().unwrap();
+                let alias = locations.reference_location;
+                let anchor = locations.defined_location;
+                assert_eq!(err.location(), Some(alias));
+                assert_eq!((alias.line(), alias.column()), (2, 3));
+                assert_eq!((anchor.line(), anchor.column()), (1, 6));
+            }
         }
 
         #[test]
@@ -724,14 +717,11 @@ target:
 
             let err = from_str_with_options::<HashMap<String, serde_json::Value>>(y, options)
                 .unwrap_err();
-            assert!(
-                matches!(
-                    unwrap_snippet(&err),
-                    Error::AliasError { error, .. }
-                        if error.to_string().starts_with("budget breached")
-                ),
-                "unexpected error: {err:?}"
-            );
+            assert!(matches!(err.without_snippet(), Error::AliasError { .. }));
+            assert!(matches!(
+                err.budget_breach(),
+                Some(BudgetBreach::MergeKeys { merge_keys: 1 })
+            ));
             let locations = err.locations().expect("alias error must report locations");
             assert_eq!(locations.reference_location.line(), 5);
             assert_eq!(locations.defined_location.line(), 2);
