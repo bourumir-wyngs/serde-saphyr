@@ -411,6 +411,7 @@ fn default_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) 
             "indentation error: expected {required}, found {actual} spaces"
         )),
         Error::IOError { .. } => Cow::Borrowed("IO error"),
+        Error::DeserializationCallback { .. } => formatter.localizer().callback_failed(),
         Error::AliasError { error, .. } => render_message_text(formatter, error),
 
         #[cfg(any(feature = "garde", feature = "validator"))]
@@ -799,6 +800,35 @@ mod tests {
     fn default_exact_messages(#[case] err: Error, #[case] expected: &str) {
         let formatter = DefaultMessageFormatter;
         assert_eq!(formatter.format_message(&err), expected);
+    }
+
+    #[test]
+    fn callback_messages_use_the_localizer_without_exposing_the_source() {
+        struct German;
+        impl Localizer for German {
+            fn callback_failed(&self) -> Cow<'static, str> {
+                Cow::Borrowed("Fehler im Callback")
+            }
+        }
+
+        let err = Error::DeserializationCallback {
+            source: Box::new(std::io::Error::other("secret in callback error")),
+            locations: None,
+        };
+        assert_eq!(
+            DefaultMessageFormatter.format_message(&err),
+            "deserialization callback failed"
+        );
+
+        let default = DefaultMessageFormatter.with_localizer(&German);
+        let user = UserMessageFormatter.with_localizer(&German);
+        for formatter in [&default as &dyn MessageFormatter, &user] {
+            assert_eq!(formatter.format_message(&err), "Fehler im Callback");
+            assert_eq!(
+                formatter.format_standalone_message(&err),
+                "Fehler im Callback"
+            );
+        }
     }
 
     #[rstest::rstest]

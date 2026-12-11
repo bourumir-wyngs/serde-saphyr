@@ -230,9 +230,12 @@ impl<R: Read> ReaderSnippetContext<R> {
             return err;
         };
 
-        // A configuration error has no YAML source. Fetching a snippet can
-        // read ahead and block on a stream that has not supplied any data.
-        if matches!(err.without_snippet(), Error::InvalidOptions { .. }) {
+        // Fetching a snippet can read ahead and block on a stream. These errors
+        // can be returned before the callback has consumed any input.
+        if matches!(err.without_snippet(), Error::InvalidOptions { .. })
+            || (matches!(err.without_snippet(), Error::DeserializationCallback { .. })
+                && err.location().is_none())
+        {
             return err;
         }
 

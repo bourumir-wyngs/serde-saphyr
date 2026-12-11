@@ -143,6 +143,12 @@ pub trait Localizer {
         Cow::Borrowed("<root>")
     }
 
+    /// Message for an error returned by a deserialization callback. The callback's
+    /// error may contain application secrets, so built-in diagnostics omit its text.
+    fn callback_failed(&self) -> Cow<'static, str> {
+        Cow::Borrowed("deserialization callback failed")
+    }
+
     /// Suffix for alias-related errors when a distinct defined-location is available.
     ///
     /// Default wording matches the crate's historical English output:

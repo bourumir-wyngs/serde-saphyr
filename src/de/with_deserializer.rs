@@ -76,7 +76,10 @@ where
     for<'e> F: FnOnce(crate::Deserializer<'de, 'e>) -> Result<R, Error>,
     W: Fn(Error, &LiveEvents<'de>) -> Error,
 {
-    deserialize_with_scope_and_null_policy(src, cfg, f, wrap_err, |_| true)
+    // Keep an explicit callback failure even when the input was an empty document.
+    deserialize_with_scope_and_null_policy(src, cfg, f, wrap_err, |e| {
+        !matches!(e.without_snippet(), Error::DeserializationCallback { .. })
+    })
 }
 
 /// Deserialize one stream document, returning `None` when its root is null.
