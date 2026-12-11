@@ -3,8 +3,8 @@
 ## 3.1.0 Unreleased
 
 - Added `Error::from_source` to preserve a typed error returned by a
-  deserializer adapter. Callers can recover the original error through
-  `std::error::Error::source` and downcast it. The updated
+  deserializer adapter in `Error::DeserializationCallback`. Callers can recover
+  the original error through `std::error::Error::source` and downcast it. The updated
   [serde_path_to_error example](examples/serde_path_to_error.rs) uses
   `with_locations` to keep YAML snippets alongside the Serde field path.
 

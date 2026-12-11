@@ -233,7 +233,8 @@ impl<R: Read> ReaderSnippetContext<R> {
         // Fetching a snippet can read ahead and block on a stream. These errors
         // can be returned before the callback has consumed any input.
         if matches!(err.without_snippet(), Error::InvalidOptions { .. })
-            || (matches!(err.without_snippet(), Error::Callback { .. }) && err.location().is_none())
+            || (matches!(err.without_snippet(), Error::DeserializationCallback { .. })
+                && err.location().is_none())
         {
             return err;
         }

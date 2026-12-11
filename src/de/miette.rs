@@ -399,7 +399,7 @@ fn build_diagnostic(
         }
 
         Error::AliasError { locations, .. }
-        | Error::Callback {
+        | Error::DeserializationCallback {
             locations: Some(locations),
             ..
         } if matches!(err, Error::AliasError { .. })

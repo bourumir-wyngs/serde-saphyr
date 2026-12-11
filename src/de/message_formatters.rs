@@ -411,7 +411,7 @@ fn default_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) 
             "indentation error: expected {required}, found {actual} spaces"
         )),
         Error::IOError { .. } => Cow::Borrowed("IO error"),
-        Error::Callback { .. } => formatter.localizer().callback_failed(),
+        Error::DeserializationCallback { .. } => formatter.localizer().callback_failed(),
         Error::AliasError { error, .. } => render_message_text(formatter, error),
 
         #[cfg(any(feature = "garde", feature = "validator"))]
@@ -811,7 +811,7 @@ mod tests {
             }
         }
 
-        let err = Error::Callback {
+        let err = Error::DeserializationCallback {
             source: Box::new(std::io::Error::other("secret in callback error")),
             locations: None,
         };

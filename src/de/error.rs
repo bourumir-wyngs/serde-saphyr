@@ -345,7 +345,7 @@ pub(crate) fn render_line_offset(err: &Error, requested: u64) -> u64 {
                 .max(root_line(locations.reference_location))
                 .max(root_line(locations.defined_location))
                 .max(own),
-            Error::Callback {
+            Error::DeserializationCallback {
                 locations: Some(locations),
                 ..
             } => root_line(locations.reference_location).max(root_line(locations.defined_location)),
@@ -1270,8 +1270,18 @@ pub enum Error {
     IOError {
         cause: std::io::Error,
     },
-    /// Error returned explicitly by a deserialization callback.
-    Callback {
+    /// A typed error returned by the caller's deserialization callback.
+    ///
+    /// A callback passed to [`with_deserializer_from_str`](crate::with_deserializer_from_str)
+    /// can use [`Error::from_source`] when a Serde adapter returns its own error type.
+    /// For example, `serde_path_to_error` wraps a YAML error together with the field path
+    /// where deserialization failed. [`std::error::Error::source`] exposes that wrapper
+    /// so callers can downcast it and inspect both the path and the underlying YAML error.
+    ///
+    /// Built-in formatters use a generic message because the cause may contain sensitive
+    /// application data. A callback can use [`Error::with_locations`] to supply the YAML
+    /// positions for a snippet, including both the use and definition sites of an alias.
+    DeserializationCallback {
         /// Original error, available for downcasting via [`std::error::Error::source`].
         source: Box<dyn std::error::Error + Send + Sync + 'static>,
         /// Optional YAML use and definition sites supplied by the callback.
@@ -1359,7 +1369,7 @@ impl Error {
     /// [`with_locations`](Self::with_locations).
     #[must_use]
     pub fn from_source(source: impl std::error::Error + Send + Sync + 'static) -> Self {
-        Self::Callback {
+        Self::DeserializationCallback {
             source: Box::new(source),
             locations: None,
         }
@@ -1371,7 +1381,7 @@ impl Error {
     /// returning from the callback. Other error variants retain their own positions.
     #[must_use]
     pub fn with_locations(mut self, positions: Option<Locations>) -> Self {
-        if let Self::Callback { locations, .. } = &mut self {
+        if let Self::DeserializationCallback { locations, .. } = &mut self {
             *locations = positions;
         }
         self
@@ -1801,7 +1811,7 @@ impl Error {
             Error::InvalidUtf8Input => {}
             Error::IOError { .. } => {} // this error does not support location
             // Preserve the use and definition sites explicitly supplied by the caller.
-            Error::Callback { .. } => {}
+            Error::DeserializationCallback { .. } => {}
             Error::AliasError { .. } => {
                 // AliasError carries its own Locations; don't override with a single location.
             }
@@ -1919,7 +1929,7 @@ impl Error {
             | Error::IndentationError { location, .. } => Locations::same(location),
             Error::InvalidUtf8Input => None,
             Error::IOError { .. } => None,
-            Error::Callback { locations, .. } => *locations,
+            Error::DeserializationCallback { locations, .. } => *locations,
             Error::AliasError { locations, .. } => Some(*locations),
             Error::WithSnippet { error, .. } => error.locations(),
             #[cfg(any(feature = "garde", feature = "validator"))]
@@ -2069,7 +2079,7 @@ fn fmt_error_plain_with_formatter(
     // Preserve the outer use and definition as context for the original failing value.
     let alias_locations = match err {
         Error::AliasError { locations, .. } => Some(locations),
-        Error::Callback {
+        Error::DeserializationCallback {
             locations: Some(locations),
             ..
         } if locations.reference_location != locations.defined_location => Some(locations),
@@ -2663,7 +2673,7 @@ impl std::error::Error for Error {
             }
             Error::AliasError { error, .. } => Some(error.as_ref()),
             Error::IOError { cause } => Some(cause),
-            Error::Callback { source, .. } => Some(source.as_ref()),
+            Error::DeserializationCallback { source, .. } => Some(source.as_ref()),
             _ => None,
         }
     }

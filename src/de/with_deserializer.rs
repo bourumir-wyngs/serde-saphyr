@@ -78,7 +78,7 @@ where
 {
     // Keep an explicit callback failure even when the input was an empty document.
     deserialize_with_scope_and_null_policy(src, cfg, f, wrap_err, |e| {
-        !matches!(e.without_snippet(), Error::Callback { .. })
+        !matches!(e.without_snippet(), Error::DeserializationCallback { .. })
     })
 }
 
