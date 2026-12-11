@@ -1,4 +1,3 @@
-#![cfg(all(feature = "serialize", feature = "deserialize"))]
 #![cfg(feature = "include")]
 
 #[derive(Debug, serde::Deserialize)]
@@ -26,6 +25,50 @@ fn test_multi_doc_include() {
         err.without_snippet(),
         serde_saphyr::Error::MultipleDocuments { .. }
     ));
+}
+
+#[test]
+fn streaming_recovers_after_a_missing_root_include() {
+    let options = serde_saphyr::options! {}.with_include_resolver(|_| {
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound).into())
+    });
+    let mut input = b"a\n--- !include missing.yaml\n---\nc\n".as_slice();
+    let mut docs = serde_saphyr::read_with_options::<_, String>(&mut input, options);
+
+    assert_eq!(docs.next().unwrap().unwrap(), "a");
+    assert!(matches!(
+        docs.next(),
+        Some(Err(serde_saphyr::Error::ResolverError { target, .. })) if target == "missing.yaml"
+    ));
+    assert_eq!(docs.next().unwrap().unwrap(), "c");
+    assert!(docs.next().is_none());
+}
+
+#[test]
+fn root_include_depth_breach_ends_iteration() {
+    use serde_saphyr::budget::BudgetBreach;
+
+    let options = serde_saphyr::options! {
+        budget: serde_saphyr::budget! { max_inclusion_depth: 0 },
+    }
+    .with_include_resolver(|_| panic!("includes are disabled by the budget"))
+    .with_budget_report(|report| {
+        assert!(matches!(
+            report.breached,
+            Some(BudgetBreach::InclusionDepth { depth: 1 })
+        ));
+    });
+    let mut input = b"!include child.yaml\n---\nc\n".as_slice();
+    let mut docs = serde_saphyr::read_with_options::<_, String>(&mut input, options);
+
+    assert!(matches!(
+        docs.next(),
+        Some(Err(serde_saphyr::Error::Budget {
+            breach: BudgetBreach::InclusionDepth { depth: 1 },
+            ..
+        }))
+    ));
+    assert!(docs.next().is_none());
 }
 
 #[test]
@@ -59,7 +102,7 @@ fn streaming_recovers_at_the_root_boundary_after_an_included_syntax_error() {
     assert_eq!(docs.next().unwrap().unwrap(), "first");
     let error = docs.next().unwrap().unwrap_err();
     let location = error.location().unwrap();
-    assert_ne!(location.source_id(), 0, "expected the included source");
+    assert_eq!(location.source_id(), 2, "expected broken.yaml");
     assert_eq!(location.line(), 2);
     assert_eq!(
         docs.next().unwrap().unwrap(),

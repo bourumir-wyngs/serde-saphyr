@@ -53,6 +53,22 @@ fn strict_mode_rejects_unknown_tags_on_every_node_kind() {
 }
 
 #[test]
+fn streaming_recovers_after_unsupported_root_and_nested_tags() {
+    let mut input = b"a\n--- !bogus b\n---\nk: !bogus b\n---\nc\n".as_slice();
+    let mut docs =
+        serde_saphyr::read_with_options::<_, serde_json::Value>(&mut input, strict_options());
+
+    assert_eq!(docs.next().unwrap().unwrap(), "a");
+    for line in [2, 4] {
+        let error = docs.next().unwrap().unwrap_err();
+        assert_unsupported_tag(&error, "!bogus");
+        assert_eq!(error.location().unwrap().line(), line);
+    }
+    assert_eq!(docs.next().unwrap().unwrap(), "c");
+    assert!(docs.next().is_none());
+}
+
+#[test]
 fn known_tags_reject_incompatible_node_kinds_in_all_modes() {
     for (yaml, expected_tag) in [
         ("!!int [1]", "!!int"),

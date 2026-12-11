@@ -365,7 +365,8 @@ where
 }
 
 /// Create an iterator over validated YAML documents from a reader.
-/// Null-document handling follows [`read_with_options_valid`].
+/// Null handling and error recovery follow [`read_with_options_valid`].
+/// After a syntax error, a later `Ok` can contain a fragment of the failed document.
 /// Root streamed input gets snippets on a best-effort basis; included text sources retain full
 /// snippets, while included reader sources may not have snippet text available.
 #[cfg(feature = "garde")]
@@ -471,9 +472,9 @@ where
 /// `PropertySyntax::DockerComposeWithNulls` also skips interpolated nulls. Application-tagged
 /// roots, such as `!Variant null`, are deserialized and validated.
 ///
-/// After a syntax error, calling `next()` attempts to resume at the next document
-/// boundary, as in [`crate::read_with_options`]. A validation error also yields one
-/// error item and allows iteration to continue.
+/// Error recovery follows [`crate::read_with_options`]. After a syntax error,
+/// even a fragment of the failed document can pass validation and yield `Ok`.
+/// A validation error yields one `Err` and allows iteration to continue.
 ///
 /// Root streamed input gets snippets on a best-effort basis; included text sources retain full
 /// snippets, while included reader sources may not have snippet text available.
@@ -627,7 +628,8 @@ where
 }
 
 /// Create an iterator over validated YAML documents from a reader.
-/// Null-document handling follows [`read_with_options_validate`].
+/// Null handling and error recovery follow [`read_with_options_validate`].
+/// After a syntax error, a later `Ok` can contain a fragment of the failed document.
 /// Root streamed input gets snippets on a best-effort basis; included text sources retain full
 /// snippets, while included reader sources may not have snippet text available.
 #[cfg(feature = "validator")]
@@ -645,9 +647,9 @@ where
 /// `PropertySyntax::DockerComposeWithNulls` also skips interpolated nulls. Application-tagged
 /// roots, such as `!Variant null`, are deserialized and validated.
 ///
-/// After a syntax error, calling `next()` attempts to resume at the next document
-/// boundary, as in [`crate::read_with_options`]. A validation error also yields one
-/// error item and allows iteration to continue.
+/// Error recovery follows [`crate::read_with_options`]. After a syntax error,
+/// even a fragment of the failed document can pass validation and yield `Ok`.
+/// A validation error yields one `Err` and allows iteration to continue.
 ///
 /// Root streamed input gets snippets on a best-effort basis; included text sources retain full
 /// snippets, while included reader sources may not have snippet text available.

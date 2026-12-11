@@ -927,8 +927,9 @@ pub fn from_reader_with_options<'a, R: std::io::Read + 'a, T: DeserializeOwned>(
 /// ```
 ///
 /// A malformed document yields `Err`. Calling `next()` again attempts to resume
-/// at the next document boundary. Successive malformed documents can each yield an
-/// error. See [`read_with_options`] for an example and the terminal error conditions.
+/// at the next document boundary. After a syntax error, a later `Ok` can contain
+/// a fragment of the malformed document. See [`read_with_options`] for examples
+/// and the errors that end iteration.
 ///
 /// *Note* Some content of the next document is read before the current parsed document is emitted.
 /// Hence, while streaming is good for safely parsing large files with multiple documents without
@@ -1013,13 +1014,16 @@ where
 /// assert_eq!(ids, vec![10, 20]);
 /// ```
 ///
-/// Each deserialized document yields `Ok(T)`. A syntax error yields `Err(Error)`.
-/// If the caller asks for another item, the parser scans forward to the next YAML
-/// document boundary and attempts to read that document. An indented `---` inside
-/// a block scalar is part of its text. Subsequent errors retain their original
-/// source positions. Deserialization errors such as missing fields also allow
-/// iteration to continue. An I/O or decoding failure, or exhaustion of a
-/// stream-wide limit, ends iteration.
+/// # Error recovery
+///
+/// After a syntax or deserialization error, calling `next()` again attempts to
+/// resume at the next recognizable document boundary. This also applies to
+/// errors at the root, such as a rejected tag or an unresolved `!include`.
+/// An indented `---` inside a block scalar remains part of its text. Subsequent
+/// errors retain their original source positions.
+///
+/// Invalid options, input I/O or decoding failures, and any budget breach end
+/// iteration. This includes per-document limits such as `Budget::max_nodes`.
 ///
 /// ```rust
 /// let mut input = br#"one
@@ -1035,6 +1039,20 @@ where
 /// assert!(docs.next().unwrap().is_err());
 /// assert!(docs.next().unwrap().is_err());
 /// assert_eq!(docs.next().unwrap().unwrap(), "four");
+/// assert!(docs.next().is_none());
+/// ```
+///
+/// **Recovery is best effort.** A line starting with `---` in a malformed
+/// quoted scalar can look like a document boundary. A later `Ok` can therefore
+/// contain a fragment of the failed document. If fragments are unacceptable,
+/// stop at the first error, for example with `collect::<Result<Vec<_>, _>>()`.
+///
+/// ```rust
+/// let mut input = b"\"abc\n---\ndef\"\n---\nok\n".as_slice();
+/// let mut docs = serde_saphyr::read_with_options::<_, String>(&mut input, Default::default());
+/// assert!(docs.next().unwrap().is_err());
+/// assert_eq!(docs.next().unwrap().unwrap(), "def\""); // Recovered fragment
+/// assert_eq!(docs.next().unwrap().unwrap(), "ok");
 /// assert!(docs.next().is_none());
 /// ```
 #[cfg(feature = "deserialize")]

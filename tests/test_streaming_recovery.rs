@@ -163,6 +163,25 @@ fn streaming_recovery_respects_budget_limits_while_skipping() {
 }
 
 #[test]
+fn per_document_node_limit_ends_iteration() {
+    let options = serde_saphyr::options! {
+        budget: serde_saphyr::budget! { max_nodes: 4 },
+    };
+    let mut input = b"a\n---\n[1,2,3,4,5,6]\n---\nc\n".as_slice();
+    let mut docs = serde_saphyr::read_with_options::<_, serde_json::Value>(&mut input, options);
+
+    assert_eq!(docs.next().unwrap().unwrap(), "a");
+    assert!(matches!(
+        docs.next(),
+        Some(Err(serde_saphyr::Error::Budget {
+            breach: serde_saphyr::budget::BudgetBreach::Nodes { nodes: 5 },
+            ..
+        }))
+    ));
+    assert!(docs.next().is_none());
+}
+
+#[test]
 fn syntax_errors_are_reported_for_each_malformed_document() {
     let yaml = concat!(
         "text: |\n",

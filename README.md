@@ -819,11 +819,16 @@ assert_eq!(names, BTreeSet::from(["apple", "pear"]));
 
 The same collection support is available for `from_bytes_multiple` and both `_with_options` variants.
 
-To process each document as it arrives, use `serde_saphyr::read` or
-`read_with_options`. A malformed document yields an error. Calling `next()` again
-resumes at the next recognizable YAML document boundary, so subsequent malformed
-documents can report their own errors too. Collecting the iterator into a
-`Result<Vec<_>, _>` stops at the first error.
+To process documents one at a time, use `serde_saphyr::read` or
+`read_with_options`. After a syntax error, calling `next()` again attempts to
+resume at the next recognizable YAML document boundary. The validating readers
+(`read_valid`, `read_validate` and their options variants) do the same.
+
+**Recovery is best effort.** A `---` line in a malformed quoted scalar can
+cause the reader to return a fragment of that scalar as a later `Ok` value.
+If you cannot accept fragments, collect into `Result<Vec<_>, _>` to stop at
+the first error. Invalid options, input I/O or decoding failures, and any
+budget breach, including a per-document limit, end iteration.
 
 ### Nested enums
 

@@ -1950,9 +1950,7 @@ impl LiveEvents<'_> {
                 Ok(false)
             }
             Err(error) => {
-                if self.stream_state != StreamState::RecoverParser {
-                    self.finish_failed_stream();
-                }
+                self.abandon_stream_document(&error);
                 Err(error)
             }
         }
@@ -1965,8 +1963,13 @@ impl LiveEvents<'_> {
 
     /// Keep the failed document's error intact and schedule the appropriate recovery.
     pub(crate) fn abandon_stream_document(&mut self, error: &Error) {
-        if self.stream_state == StreamState::Finished
-            || error.is_property_interpolation_budget_breach()
+        if let Some(breach) = error.budget_breach() {
+            // A root !include can exceed its depth limit during peek(), before
+            // the document scope has a chance to record the breach.
+            self.record_budget_breach(breach.clone());
+            self.finish_failed_stream();
+        } else if self.stream_state == StreamState::Finished
+            || matches!(error.without_snippet(), Error::InvalidOptions { .. })
             || self
                 .budget
                 .as_ref()
