@@ -1527,8 +1527,24 @@ impl Error {
         }
     }
 
-    /// The budget breach behind this error, including through alias or snippet wrappers.
-    pub(crate) fn budget_breach(&self) -> Option<&BudgetBreach> {
+    /// Returns the [`BudgetBreach`] carried by [`Error::Budget`], including through
+    /// any [`Error::AliasError`] and [`Error::WithSnippet`] wrappers.
+    ///
+    /// Other errors return `None`, including [`Error::AliasReplayLimitExceeded`].
+    /// Use [`Error::location`] for the primary YAML position or [`Error::locations`]
+    /// for both the use and definition sites of an alias.
+    ///
+    /// ```
+    /// use serde_saphyr::{budget::BudgetBreach, from_str_with_options};
+    ///
+    /// let options = serde_saphyr::options! {
+    ///     budget: serde_saphyr::budget! { max_nodes: 1 },
+    /// };
+    /// let err = from_str_with_options::<Vec<u8>>("[42]", options).unwrap_err();
+    /// assert!(matches!(err.budget_breach(), Some(BudgetBreach::Nodes { nodes: 2 })));
+    /// ```
+    #[must_use]
+    pub fn budget_breach(&self) -> Option<&BudgetBreach> {
         match original_error(self) {
             Error::Budget { breach, .. } => Some(breach),
             _ => None,

@@ -47,26 +47,27 @@ fn streaming_recovers_after_a_missing_root_include() {
 #[test]
 fn root_include_depth_breach_ends_iteration() {
     use serde_saphyr::budget::BudgetBreach;
+    use std::cell::Cell;
+    use std::rc::Rc;
 
+    let reported = Rc::new(Cell::new(None));
+    let capture = Rc::clone(&reported);
     let options = serde_saphyr::options! {
         budget: serde_saphyr::budget! { max_inclusion_depth: 0 },
     }
     .with_include_resolver(|_| panic!("includes are disabled by the budget"))
-    .with_budget_report(|report| {
-        assert!(matches!(
-            report.breached,
-            Some(BudgetBreach::InclusionDepth { depth: 1 })
-        ));
-    });
+    .with_budget_report(move |report| capture.set(report.breached));
     let mut input = b"!include child.yaml\n---\nc\n".as_slice();
     let mut docs = serde_saphyr::read_with_options::<_, String>(&mut input, options);
 
+    let error = docs.next().unwrap().unwrap_err();
     assert!(matches!(
-        docs.next(),
-        Some(Err(serde_saphyr::Error::Budget {
-            breach: BudgetBreach::InclusionDepth { depth: 1 },
-            ..
-        }))
+        error.budget_breach(),
+        Some(BudgetBreach::InclusionDepth { depth: 1 })
+    ));
+    assert!(matches!(
+        reported.take(),
+        Some(BudgetBreach::InclusionDepth { depth: 1 })
     ));
     assert!(docs.next().is_none());
 }
