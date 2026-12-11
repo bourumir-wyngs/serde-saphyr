@@ -1281,6 +1281,29 @@ pub enum Error {
     /// Built-in formatters use a generic message because the cause may contain sensitive
     /// application data. A callback can use [`Error::with_locations`] to supply the YAML
     /// positions for a snippet, including both the use and definition sites of an alias.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use serde_saphyr::with_deserializer_from_str;
+    /// use std::collections::BTreeMap;
+    /// use std::error::Error as _;
+    ///
+    /// let yaml = "port: invalid";
+    /// let result: Result<BTreeMap<String, u16>, _> = with_deserializer_from_str(yaml, |de| {
+    ///     serde_path_to_error::deserialize(de).map_err(|e| {
+    ///         let locations = e.inner().locations();
+    ///         serde_saphyr::Error::from_source(e).with_locations(locations)
+    ///     })
+    /// });
+    ///
+    /// let error = result.unwrap_err();
+    /// let cause = error.source().unwrap();
+    /// let cause = cause.downcast_ref::<serde_path_to_error::Error<serde_saphyr::Error>>().unwrap();
+    /// assert_eq!(cause.path().to_string(), "port");
+    /// assert_eq!(error.location().unwrap().column(), 7);
+    /// assert_eq!(error.locations(), cause.inner().locations());
+    /// ```
     DeserializationCallback {
         /// Original error, available for downcasting via [`std::error::Error::source`].
         source: Box<dyn std::error::Error + Send + Sync + 'static>,
