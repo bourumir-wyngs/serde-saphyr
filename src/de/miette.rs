@@ -398,7 +398,13 @@ fn build_diagnostic(
             diag
         }
 
-        Error::AliasError { locations, .. } => {
+        Error::AliasError { locations, .. }
+        | Error::Callback {
+            locations: Some(locations),
+            ..
+        } if matches!(err, Error::AliasError { .. })
+            || locations.reference_location != locations.defined_location =>
+        {
             let l10n = formatter.localizer();
             let (actual_src, source_id, mut labels, mut related) = build_dual_location_labels(
                 &src,
@@ -1023,6 +1029,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn callback_diagnostic_labels_copied_alias_locations() {
+        let yaml = "base: &b\n  port: eighty\ncopy: *b\n";
+        let native = crate::from_str::<AliasMappingConfig>(yaml).unwrap_err();
+        let err = Error::from_source(std::io::Error::other("private callback detail"))
+            .with_locations(native.locations());
+        let report = to_miette_report(&err, yaml, "config.yaml");
+        let diagnostic = report.downcast_ref::<ErrorDiagnostic>().unwrap();
+
+        assert_eq!(diagnostic.message, "deserialization callback failed");
+        let labels: Vec<_> = diagnostic
+            .labels
+            .iter()
+            .filter_map(LabeledSpan::label)
+            .collect();
+        assert_eq!(labels, ["the value is used here", "anchor defined here"]);
     }
 
     #[rstest::rstest]

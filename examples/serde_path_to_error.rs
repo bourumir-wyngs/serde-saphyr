@@ -1,20 +1,8 @@
-/*
-  ----
-  Show how to enrich YAML deserialization errors with a Serde *path* using
-  the `serde_path_to_error` crate.
-
-  Why?
-  ------------------------
-  When parsing nested config structures, a type mismatch error like
-  "invalid type: string \"oops\", expected u16" is hard to act on without
-  knowing *where* it happened. `serde_path_to_error` wraps a Serde deserializer and
-  records the access path so you can report it alongside the underlying error.
-
-  While serde-saphyr has its own diagnostics, this expample shows how to use serde-saphyr
-  deserializer with `serde_path_to_error`.
-*/
+//! Preserve a typed Serde path error and use its YAML location to render a snippet.
 
 use serde::Deserialize;
+use serde_saphyr::Error;
+use std::error::Error as _;
 
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
@@ -37,20 +25,20 @@ fn main() {
           port: "oops"
     "#;
 
-    let res: Result<Config, serde_saphyr::Error> = serde_saphyr::with_deserializer_from_str(
-        yaml,
-        |de| match serde_path_to_error::deserialize::<_, Config>(de) {
-            Ok(v) => Ok(v),
-            Err(e) => Err(<serde_saphyr::Error as serde::de::Error>::custom(format!(
-                "deserialization error at {}: {}",
-                e.path(),
-                e
-            ))),
-        },
-    );
+    let error = serde_saphyr::with_deserializer_from_str(yaml, |de| {
+        serde_path_to_error::deserialize::<_, Config>(de).map_err(|path_error| {
+            let locations = path_error.inner().locations();
+            Error::from_source(path_error).with_locations(locations)
+        })
+    })
+    .expect_err("port must be a u16");
 
-    match res {
-        Ok(cfg) => println!("Parsed config: {cfg:?}"),
-        Err(e) => eprintln!("{e}"),
-    }
+    // The source retains both the structured field path and the native YAML error.
+    let path_error = error
+        .source()
+        .and_then(|source| source.downcast_ref::<serde_path_to_error::Error<Error>>())
+        .expect("the callback preserved its path error");
+    assert_eq!(path_error.path().to_string(), "server.port");
+    assert_eq!(error.locations(), path_error.inner().locations());
+    eprintln!("Field {}\n{error}", path_error.path());
 }

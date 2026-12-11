@@ -345,6 +345,10 @@ pub(crate) fn render_line_offset(err: &Error, requested: u64) -> u64 {
                 .max(root_line(locations.reference_location))
                 .max(root_line(locations.defined_location))
                 .max(own),
+            Error::Callback {
+                locations: Some(locations),
+                ..
+            } => root_line(locations.reference_location).max(root_line(locations.defined_location)),
             #[cfg(any(feature = "garde", feature = "validator"))]
             Error::ValidationError { locations, .. } => locations
                 .map
@@ -1266,6 +1270,13 @@ pub enum Error {
     IOError {
         cause: std::io::Error,
     },
+    /// Error returned explicitly by a deserialization callback.
+    Callback {
+        /// Original error, available for downcasting via [`std::error::Error::source`].
+        source: Box<dyn std::error::Error + Send + Sync + 'static>,
+        /// Optional YAML use and definition sites supplied by the callback.
+        locations: Option<Locations>,
+    },
     /// The value is targeted to the string field but can be interpreted as a number or boolean.
     /// This error can only happen if `no_schema` set true.
     QuotingRequired {
@@ -1340,6 +1351,32 @@ pub enum Error {
 }
 
 impl Error {
+    /// Preserve a callback's typed error as the [`std::error::Error::source`].
+    ///
+    /// The built-in formatters use a generic message. The cause remains available to
+    /// callers and custom formatters in its original type. To enable a YAML snippet,
+    /// copy the source positions before moving the cause and pass them to
+    /// [`with_locations`](Self::with_locations).
+    #[must_use]
+    pub fn from_source(source: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::Callback {
+            source: Box::new(source),
+            locations: None,
+        }
+    }
+
+    /// Set or clear the YAML positions on an error created with [`Error::from_source`].
+    ///
+    /// Pass the result of [`Error::locations`] from the underlying YAML error before
+    /// returning from the callback. Other error variants retain their own positions.
+    #[must_use]
+    pub fn with_locations(mut self, positions: Option<Locations>) -> Self {
+        if let Self::Callback { locations, .. } = &mut self {
+            *locations = positions;
+        }
+        self
+    }
+
     /// Crop each location from its own source before that source is released.
     #[cold]
     #[inline(never)]
@@ -1763,6 +1800,8 @@ impl Error {
             }
             Error::InvalidUtf8Input => {}
             Error::IOError { .. } => {} // this error does not support location
+            // Preserve the use and definition sites explicitly supplied by the caller.
+            Error::Callback { .. } => {}
             Error::AliasError { .. } => {
                 // AliasError carries its own Locations; don't override with a single location.
             }
@@ -1880,6 +1919,7 @@ impl Error {
             | Error::IndentationError { location, .. } => Locations::same(location),
             Error::InvalidUtf8Input => None,
             Error::IOError { .. } => None,
+            Error::Callback { locations, .. } => *locations,
             Error::AliasError { locations, .. } => Some(*locations),
             Error::WithSnippet { error, .. } => error.locations(),
             #[cfg(any(feature = "garde", feature = "validator"))]
@@ -2027,7 +2067,15 @@ fn fmt_error_plain_with_formatter(
     };
 
     // Preserve the outer use and definition as context for the original failing value.
-    let msg = if let Error::AliasError { locations, .. } = err
+    let alias_locations = match err {
+        Error::AliasError { locations, .. } => Some(locations),
+        Error::Callback {
+            locations: Some(locations),
+            ..
+        } if locations.reference_location != locations.defined_location => Some(locations),
+        _ => None,
+    };
+    let msg = if let Some(locations) = alias_locations
         && locations.reference_location != Location::UNKNOWN
         && locations.defined_location != Location::UNKNOWN
         && locations.defined_location != locations.reference_location
@@ -2050,7 +2098,7 @@ fn fmt_error_plain_with_formatter(
         return write!(f, "{msg}");
     }
 
-    if let Error::AliasError { locations, .. } = err
+    if let Some(locations) = alias_locations
         && locations.reference_location != Location::UNKNOWN
     {
         let suffix = sanitize_message_text(Cow::Owned(
@@ -2599,7 +2647,7 @@ impl std::error::Error for Error {
     /// Use [`Error::without_snippet`] to inspect the wrapped error itself.
     /// As an exception, [`Error::AliasError`] and its snippet wrappers return the
     /// wrapped error directly to preserve the existing source chain.
-    /// I/O errors return their underlying [`std::io::Error`].
+    /// I/O and callback errors return their original cause.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::WithSnippet { error, .. } => {
@@ -2615,6 +2663,7 @@ impl std::error::Error for Error {
             }
             Error::AliasError { error, .. } => Some(error.as_ref()),
             Error::IOError { cause } => Some(cause),
+            Error::Callback { source, .. } => Some(source.as_ref()),
             _ => None,
         }
     }

@@ -1,9 +1,12 @@
-#![cfg(all(feature = "serialize", feature = "deserialize"))]
+#![cfg(feature = "deserialize")]
 
 use serde::Deserialize;
 
 mod with_deserializer_tests {
     use super::*;
+    use serde_saphyr::Error;
+    use std::error::Error as _;
+    use std::io;
 
     #[derive(Debug, Deserialize, PartialEq)]
     struct Simple {
@@ -159,5 +162,101 @@ mod with_deserializer_tests {
             serde_saphyr::with_deserializer_from_str("x: 1\n@\n", |de| Simple::deserialize(de))
                 .unwrap_err();
         assert!(!err.to_string().is_empty());
+    }
+
+    #[test]
+    fn callback_source_without_locations_stays_typed_and_private() {
+        let err = serde_saphyr::with_deserializer_from_str("x: 42", |de| {
+            Simple::deserialize(de)?;
+            let err = Error::from_source(io::Error::other("private callback detail"));
+            Err::<(), _>(err.with_locations(None))
+        })
+        .unwrap_err();
+
+        let source = err.source().unwrap().downcast_ref::<io::Error>().unwrap();
+        assert_eq!(source.to_string(), "private callback detail");
+        assert_eq!(err.location(), None);
+        assert_eq!(err.locations(), None);
+        let rendered = err.to_string();
+        assert!(!rendered.contains("private callback detail"));
+        assert!(!rendered.contains("x: 42"));
+    }
+
+    #[test]
+    fn callback_source_survives_an_empty_document() {
+        let err = serde_saphyr::with_deserializer_from_str("", |de| {
+            assert_eq!(Option::<Simple>::deserialize(de)?, None);
+            Err::<(), _>(Error::from_source(io::Error::other("settings required")))
+        })
+        .unwrap_err();
+
+        let source = err.source().unwrap().downcast_ref::<io::Error>().unwrap();
+        assert_eq!(source.to_string(), "settings required");
+    }
+
+    #[test]
+    fn unlocated_callback_error_does_not_read_ahead_for_a_snippet() {
+        struct Reader<'a> {
+            input: &'a [u8],
+            callback_returned: &'a std::cell::Cell<bool>,
+        }
+
+        impl io::Read for Reader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                assert!(!self.callback_returned.get(), "read after callback failure");
+                self.input.read(buf)
+            }
+        }
+
+        let callback_returned = std::cell::Cell::new(false);
+        let reader = Reader {
+            input: b"x: 42\n",
+            callback_returned: &callback_returned,
+        };
+        let err = serde_saphyr::with_deserializer_from_reader(reader, |de| {
+            Simple::deserialize(de)?;
+            callback_returned.set(true);
+            Err::<(), _>(Error::from_source(io::Error::other("settings rejected")))
+        })
+        .unwrap_err();
+        assert!(err.source().unwrap().is::<io::Error>());
+    }
+
+    #[test]
+    fn callback_path_error_keeps_its_type_and_both_alias_locations() {
+        #[derive(Debug, Deserialize)]
+        struct Settings {
+            #[serde(rename = "defaults")]
+            _defaults: String,
+            #[serde(rename = "server")]
+            _server: Simple,
+        }
+
+        let yaml = "defaults: &n eighty\n\n\n\n\nserver:\n  x: *n\n---\nx: 42\n";
+        let err = serde_saphyr::with_deserializer_from_str(yaml, |de| {
+            serde_path_to_error::deserialize::<_, Settings>(de).map_err(|source| {
+                let locations = source.inner().locations();
+                Error::from_source(source).with_locations(locations)
+            })
+        })
+        .unwrap_err();
+
+        let source = err
+            .source()
+            .unwrap()
+            .downcast_ref::<serde_path_to_error::Error<Error>>()
+            .unwrap();
+        assert_eq!(source.path().to_string(), "server.x");
+        assert!(matches!(source.inner(), Error::AliasError { .. }));
+        let locations = err.locations().expect("copied alias locations");
+        assert_eq!(Some(locations), source.inner().locations());
+        assert_eq!(locations.defined_location.line(), 1);
+        assert_eq!(locations.reference_location.line(), 7);
+        assert_eq!(err.location(), Some(locations.reference_location));
+
+        let rendered = err.to_string();
+        assert!(rendered.contains("defaults: &n eighty"), "{rendered}");
+        assert!(rendered.contains("x: *n"), "{rendered}");
+        assert!(rendered.contains('^'), "{rendered}");
     }
 }
