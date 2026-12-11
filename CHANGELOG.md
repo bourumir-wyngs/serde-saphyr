@@ -2,6 +2,8 @@
 
 ## 3.1.0 Unreleased
 
+- Added `Error::budget_breach()` to inspect a typed budget failure directly from
+  the returned error, including through alias and source snippet wrappers.
 - Added `Error::from_source` to preserve a typed error returned by a
   deserializer adapter in `Error::DeserializationCallback`. Callers can recover
   the original error through `std::error::Error::source` and downcast it. The updated
