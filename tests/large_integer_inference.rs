@@ -76,9 +76,20 @@ impl<'de> Deserialize<'de> for Scalar {
     "-170141183460469231731687303715884105729",
     Scalar::F64(f64::from_bits(0xc7e0_0000_0000_0000))
 )]
-#[case::leading_zero(
-    "018446744073709551617",
-    Scalar::F64(f64::from_bits(0x43f0_0000_0000_0000))
+#[case::leading_zero_small("02134", Scalar::F64(2134.0))]
+#[case::leading_zero_even("09007199254740994", Scalar::F64(9_007_199_254_740_994.0))]
+#[case::leading_zero_signed("-09007199254740993", Scalar::I64(-9_007_199_254_740_993))]
+#[case::leading_zero_above_u64("+018446744073709551617", Scalar::U128((1u128 << 64) + 1))]
+#[case::leading_zero_u128_max("0340282366920938463463374607431768211455", Scalar::U128(u128::MAX))]
+#[case::leading_zero_below_i64("-09223372036854775809", Scalar::I128(i128::from(i64::MIN) - 1))]
+#[case::leading_zero_exact_above_u128(
+    "0340282366920938463463374607431768211456",
+    Scalar::F64(f64::from_bits(0x47f0_0000_0000_0000))
+)]
+#[case::leading_zero_quoted("'09007199254740993'", Scalar::String("09007199254740993".into()))]
+#[case::leading_zero_tagged_float(
+    "!!float 09007199254740993",
+    Scalar::F64(9_007_199_254_740_992.0)
 )]
 #[case::hexadecimal("0x10000000000000001", Scalar::U128((1u128 << 64) + 1))]
 #[case::hex_identifier(
@@ -120,6 +131,38 @@ fn assert_inferred(yaml: &str, expected: Scalar, options: serde_saphyr::Options)
         serde_saphyr::from_reader_with_options(yaml.as_bytes(), options).unwrap();
     assert_eq!(from_str, expected);
     assert_eq!(from_reader, expected);
+}
+
+#[test]
+fn leading_zero_decimal_preserves_the_same_json_integer_as_its_canonical_spelling() {
+    for yaml in ["9007199254740993", "09007199254740993"] {
+        let value = serde_saphyr::from_str::<serde_json::Value>(yaml).unwrap();
+        assert_eq!(value.as_u64(), Some(9_007_199_254_740_993), "{yaml}");
+    }
+}
+
+#[test]
+fn inexact_leading_zero_integers_outside_the_visitor_range_keep_their_spelling() {
+    let beyond_f64 = format!("0{}", "9".repeat(310));
+    for yaml in [
+        "0340282366920938463463374607431768211457",  // 2^128 + 1
+        "-0170141183460469231731687303715884105729", // -(2^127 + 1)
+        &beyond_f64,
+    ] {
+        assert_inferred(
+            yaml,
+            Scalar::String(yaml.into()),
+            serde_saphyr::Options::default(),
+        );
+    }
+}
+
+#[test]
+fn leading_zero_float_preserves_negative_zero() {
+    let Scalar::F64(value) = serde_saphyr::from_str::<Scalar>("-00").unwrap() else {
+        panic!("expected a float");
+    };
+    assert_eq!(value.to_bits(), (-0.0_f64).to_bits());
 }
 
 #[rstest]
@@ -201,6 +244,7 @@ fn consumers_without_large_integer_support_reject_instead_of_rounding() {
         "!!int 18446744073709551616",
         "!!int '-9223372036854775809'",
         "18446744073709551617",
+        "018446744073709551617",
         "-9223372036854775809",
         "0x10000000000000001",
         "-0x8000000000000001",

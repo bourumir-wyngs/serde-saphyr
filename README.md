@@ -157,10 +157,16 @@ legacy-octal integers exactly within the supported range. Visitors without
 support for 128-bit integers, including `serde_json::Value` without
 `arbitrary_precision`, report an error when a value requires that width.
 Beyond the 128-bit range, explicit `!!int` reports an error. During implicit
-inference, plain decimals retain their floating-point fallback and radix-prefixed,
-underscored, and legacy-octal integers remain strings.
+inference, decimals without redundant leading zeros retain their floating-point
+fallback. Radix-prefixed, underscored, and legacy-octal integers remain strings.
 Direct float targets and explicit `!!float` tags can convert integers within the
 shared `i128`/`u128` parsing range, with possible rounding.
+
+With the default options, a digit-only decimal with a redundant leading zero
+keeps its historical float type when the value is exactly representable in
+`f64`. For example, `02134` reads as `2134.0`, while `09007199254740993`
+reads as the exact integer `9007199254740993`. If neither a Serde integer nor
+an `f64` can represent the value exactly, the scalar keeps its original text.
 
 When migrating code that reads generic values such as `serde_json::Value`, configure
 these independent options to preserve numeric spellings as strings:

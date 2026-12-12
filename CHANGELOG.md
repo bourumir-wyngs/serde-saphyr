@@ -2,6 +2,12 @@
 
 ## 3.1.0 Unreleased
 
+- Fixed silent rounding when reading an untyped, digit-only decimal with a
+  redundant leading zero. For example, `09007199254740993` now produces the
+  integer `9007199254740993`. Exactly representable floats such as `02134`
+  (`2134.0`) keep their type. Values outside the Serde integer range retain
+  their spelling if a float would round. Duplicate and merge key comparisons
+  also use the recovered integer.
 - Fixed `miette` reports repeating the error message beneath the offending YAML
   value. Ordinary errors now show the message once and underline the same span.
 - Made `Options::emit_comments` available in every deserialization build. Set it

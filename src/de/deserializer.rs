@@ -44,9 +44,10 @@ use crate::budget::BudgetBreach;
 use crate::de_error::budget_error;
 use crate::location::{Location, Locations};
 use crate::parse_scalars::{
-    NumericSyntax, is_signed_nan, maybe_not_string, parse_int_signed, parse_int_unsigned,
-    parse_true_false_ignore_case, parse_yaml11_bool, parse_yaml12_bool, parse_yaml12_float,
-    scalar_is_null, scalar_is_nullish, try_parse_float_incl_overflow, yaml_trim,
+    ParsedInteger, RoundedDecimal, is_signed_nan, maybe_not_string, parse_int_signed,
+    parse_int_unsigned, parse_true_false_ignore_case, parse_yaml11_bool, parse_yaml12_bool,
+    parse_yaml12_float, scalar_is_null, scalar_is_nullish, try_parse_float_incl_overflow,
+    yaml_trim,
 };
 
 struct TupleLenExpected {
@@ -422,6 +423,14 @@ impl<'de> ScalarView<'de> {
         })
     }
 
+    /// Deliver the effective scalar text, retaining its input borrow when available.
+    fn visit_text<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        match self.effective {
+            Cow::Borrowed(text) => visitor.visit_borrowed_str(text),
+            Cow::Owned(text) => visitor.visit_string(text),
+        }
+    }
+
     /// Recover omitted scalar text for string targets without changing the
     /// recorded events used for null inference and mapping-key comparison.
     fn into_string_value(self, null_as_string: bool) -> Cow<'de, str> {
@@ -434,22 +443,7 @@ impl<'de> ScalarView<'de> {
     }
 }
 
-/// An integer resolved for a visitor that has not requested a specific Rust type.
-enum ParsedInteger {
-    Signed(i128),
-    Unsigned(u128),
-}
-
 impl ParsedInteger {
-    /// Parse trimmed `text` using `syntax`, returning an integer or an error at `location`.
-    fn parse(text: &str, location: Location, syntax: NumericSyntax) -> Result<Self, Error> {
-        if text.starts_with('-') {
-            parse_int_signed(text, "i128", location, syntax).map(Self::Signed)
-        } else {
-            parse_int_unsigned(text, "u128", location, syntax).map(Self::Unsigned)
-        }
-    }
-
     /// Keep the 64-bit visitor for values it can represent.
     fn visit<'de, V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         match self {
@@ -1081,10 +1075,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
                 return Err(Error::TaggedScalarCannotDeserializeIntoString { location });
             }
 
-            return match view.effective {
-                Cow::Borrowed(b) => visitor.visit_borrowed_str(b),
-                Cow::Owned(s) => visitor.visit_string(s),
-            };
+            return view.visit_text(visitor);
         }
 
         let boolean = if self.cfg.strict_booleans {
@@ -1104,15 +1095,18 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         // Preserve selected spellings before either numeric parser can consume
         // them. Explicit numeric tags have already dispatched above.
         if is_signed_nan(t) {
-            return match view.effective {
-                Cow::Borrowed(b) => visitor.visit_borrowed_str(b),
-                Cow::Owned(s) => visitor.visit_string(s),
-            };
+            return view.visit_text(visitor);
         }
 
         // Parse the full integer range before trying a potentially lossy float
         // conversion. Keep 64-bit visitors for values that fit in that range.
         let syntax = self.cfg.numeric_syntax();
+        if let Some(decimal) = syntax.rounded_leading_zero_decimal(t) {
+            return match decimal {
+                RoundedDecimal::Integer(integer) => integer.visit(visitor),
+                RoundedDecimal::Text => view.visit_text(visitor),
+            };
+        }
         if let Ok(integer) = ParsedInteger::parse(t, location, syntax) {
             return integer.visit(visitor);
         }
@@ -1129,10 +1123,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
 
         // Fallback: treat as string as-is, preserving zero-copy borrowing when the
         // parser handed us a slice of the original input.
-        match view.effective {
-            Cow::Borrowed(b) => visitor.visit_borrowed_str(b),
-            Cow::Owned(s) => visitor.visit_string(s),
-        }
+        view.visit_text(visitor)
     }
 
     /// Peek at the next event's anchor id, if any (0 indicates no anchor).

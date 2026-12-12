@@ -152,6 +152,42 @@ fn composite_key_identity_obeys_leading_zero_restriction(#[case] yaml: &str) {
     assert!(from_reader_with_options::<_, serde::de::IgnoredAny>(yaml.as_bytes(), options).is_ok());
 }
 
+#[test]
+fn wide_leading_zero_keys_collide_with_the_same_integer() {
+    let yaml = "09007199254740993: first\n9007199254740993: second\n";
+    let error = serde_saphyr::from_str::<Value>(yaml).unwrap_err();
+    assert!(matches!(
+        error.without_snippet(),
+        Error::DuplicateMappingKey { .. }
+    ));
+}
+
+#[test]
+fn wide_leading_zero_keys_respect_merge_precedence_in_composite_keys() {
+    let yaml = "<<: { [9007199254740993]: inherited }\n? [09007199254740993]\n: explicit\n";
+    let map: BTreeMap<Vec<String>, String> = serde_saphyr::from_reader(yaml.as_bytes()).unwrap();
+    assert_eq!(
+        map,
+        BTreeMap::from([(vec!["09007199254740993".to_owned()], "explicit".to_owned())])
+    );
+}
+
+#[rstest]
+#[case::quoted("'09007199254740993'", "9007199254740993", false)]
+#[case::tagged_string("!!str 09007199254740993", "9007199254740993", false)]
+#[case::preserved("09007199254740993", "9007199254740993", true)]
+#[case::exact_float("02134", "2134", false)]
+fn leading_zero_keys_keep_their_distinct_string_or_float_identity(
+    #[case] padded_key: &str,
+    #[case] integer_key: &str,
+    #[case] preserve_strings: bool,
+) {
+    let yaml = format!("{padded_key}: first\n{integer_key}: second\n");
+    let options = serde_saphyr::options! { leading_zero_numbers_as_strings: preserve_strings };
+    let map: BTreeMap<String, String> = from_str_with_options(&yaml, options).unwrap();
+    assert_eq!(map.len(), 2);
+}
+
 #[rstest]
 #[case::explicit("? [010]\n: text\n? [8]\n: integer\n")]
 #[case::reversed("? [8]\n: integer\n? [010]\n: text\n")]
@@ -191,6 +227,22 @@ fn leading_zero_sequence_keys_stay_distinct_and_reject_numeric_elements(
         from_reader_with_options::<_, BTreeMap<Vec<i64>, String>>(yaml.as_bytes(), options)
             .is_err()
     );
+}
+
+#[test]
+fn no_schema_uses_the_inferred_type_for_wide_leading_zero_decimals() {
+    let options = serde_saphyr::options! { no_schema: true };
+    let padded = "0340282366920938463463374607431768211457"; // 2^128 + 1
+    assert_eq!(
+        from_str_with_options::<&str>(padded, options.clone()).unwrap(),
+        padded
+    );
+
+    let error = from_str_with_options::<String>("09007199254740993", options).unwrap_err();
+    assert!(matches!(
+        error.without_snippet(),
+        Error::QuotingRequired { .. }
+    ));
 }
 
 #[rstest]

@@ -221,8 +221,77 @@ impl Default for NumericSyntax {
     }
 }
 
+/// An integer resolved for a visitor that has not requested a specific Rust type.
+#[cfg(feature = "deserialize")]
+pub(crate) enum ParsedInteger {
+    Signed(i128),
+    Unsigned(u128),
+}
+
+#[cfg(feature = "deserialize")]
+impl ParsedInteger {
+    /// Parse trimmed `text` using `syntax`, returning an integer or an error at `location`.
+    pub(crate) fn parse(
+        text: &str,
+        location: Location,
+        syntax: NumericSyntax,
+    ) -> Result<Self, Error> {
+        if text.starts_with('-') {
+            parse_int_signed(text, "i128", location, syntax).map(Self::Signed)
+        } else {
+            parse_int_unsigned(text, "u128", location, syntax).map(Self::Unsigned)
+        }
+    }
+
+    pub(crate) fn sign_and_magnitude(&self) -> (bool, u128) {
+        match *self {
+            Self::Signed(n) => (n < 0, n.unsigned_abs()),
+            Self::Unsigned(n) => (false, n),
+        }
+    }
+}
+
+/// Lossless alternatives when implicit conversion of a padded decimal would round.
+#[cfg(feature = "deserialize")]
+pub(crate) enum RoundedDecimal {
+    Integer(ParsedInteger),
+    Text,
+}
+
 #[cfg(feature = "deserialize")]
 impl NumericSyntax {
+    /// Return a replacement for an inexact float inferred from a digit-only padded decimal.
+    /// Exact floats, explicitly requested numeric types and legacy octal keep their usual paths.
+    pub(crate) fn rounded_leading_zero_decimal(self, text: &str) -> Option<RoundedDecimal> {
+        // Rounding needs at least 16 significant decimal digits plus the leading zero.
+        if text.len() < 17
+            || self.legacy_octal
+            || self.leading_zero_numbers_as_strings
+            || !leading_zero_decimal(text)
+        {
+            return None;
+        }
+
+        let integer = if text.starts_with('-') {
+            text.parse().ok().map(ParsedInteger::Signed)
+        } else {
+            text.parse().ok().map(ParsedInteger::Unsigned)
+        };
+        if let Some(integer) = integer {
+            let (_, n) = integer.sign_and_magnitude();
+            // Ignore trailing binary zeros: even wide powers of two fit exactly in f64.
+            let bits = u128::BITS - n.leading_zeros();
+            return (bits > f64::MANTISSA_DIGITS + n.trailing_zeros())
+                .then_some(RoundedDecimal::Integer(integer));
+        }
+
+        // Beyond the integer visitors, preserve the spelling unless the float represents
+        // every digit. Fixed-point formatting prints the exact integer stored in the float.
+        let digits = text.trim_start_matches(['+', '-']).trim_start_matches('0');
+        let float = digits.parse::<f64>().ok()?;
+        (!float.is_finite() || format!("{float:.0}") != digits).then_some(RoundedDecimal::Text)
+    }
+
     /// Whether trimmed `s` must stay text after 128-bit integer inference fails.
     /// Radix, legacy-octal, and digit-separated integer spellings must not become
     /// lossy floats. Plain decimals retain their float fallback; fractional,
@@ -658,9 +727,14 @@ pub(crate) fn maybe_not_string(
     strict_booleans: bool,
     syntax: NumericSyntax,
 ) -> bool {
+    if !style.is_plain() {
+        return false;
+    }
+    if let Some(decimal) = syntax.rounded_leading_zero_decimal(yaml_trim(s)) {
+        return matches!(decimal, RoundedDecimal::Integer(_));
+    }
     let location = Location::UNKNOWN;
-    style.is_plain()
-        && !is_signed_nan(yaml_trim(s))
+    !is_signed_nan(yaml_trim(s))
         && (try_parse_float_incl_overflow(s, location, SfTag::None, syntax).is_ok()
             || maybe_bool(s, strict_booleans)
             || scalar_is_nullish(s, style))

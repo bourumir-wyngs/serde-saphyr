@@ -17,8 +17,7 @@ use super::options::{DuplicateKeyPolicy, MergeKeyPolicy};
 use super::tags::SfTag;
 use crate::location::Location;
 use crate::parse_scalars::{
-    NumericSyntax, is_null_spelling, parse_int_signed, parse_int_unsigned, scalar_is_null,
-    yaml_trim,
+    NumericSyntax, ParsedInteger, RoundedDecimal, is_null_spelling, scalar_is_null, yaml_trim,
 };
 use crate::tag::{local_enum_variant_name, simple_enum_variant_name};
 
@@ -156,13 +155,17 @@ fn integer_key_fingerprint(
     }
 
     let value = yaml_trim(value);
-    let (negative, magnitude) = if value.starts_with('-') {
-        let parsed = parse_int_signed::<i128>(value, "i128", Location::UNKNOWN, syntax).ok()?;
-        (parsed < 0, parsed.unsigned_abs())
+    let integer = if tag == SfTag::None
+        && let Some(decimal) = syntax.rounded_leading_zero_decimal(value)
+    {
+        match decimal {
+            RoundedDecimal::Integer(integer) => integer,
+            RoundedDecimal::Text => return None,
+        }
     } else {
-        let parsed = parse_int_unsigned::<u128>(value, "u128", Location::UNKNOWN, syntax).ok()?;
-        (false, parsed)
+        ParsedInteger::parse(value, Location::UNKNOWN, syntax).ok()?
     };
+    let (negative, magnitude) = integer.sign_and_magnitude();
     Some(KeyFingerprint::Integer {
         negative,
         magnitude,
