@@ -22,8 +22,10 @@
   ended iteration. Now `read`, `read_with_options`, `read_valid`,
   `read_with_options_valid`, `read_validate` and `read_with_options_validate`
   try to resume at the next recognizable document boundary when called again.
-  **Callers that skip errors may receive fragments of malformed documents as
-  `Ok` values.** Stop at the first error if fragments are unacceptable.
+  An unintended document marker (for example, `---` alone on an unindented
+  line in an unterminated quoted string) can start a new document. If you
+  continue after the error, the reader may return the following content as
+  a separate `Ok` value. **Stop at the first error if this is unacceptable.**
   Rejected tags and unresolved includes now allow recovery at the document
   root as well as inside collections. Any budget breach still ends iteration,
   including a per-document limit.
