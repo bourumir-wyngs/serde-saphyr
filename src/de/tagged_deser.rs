@@ -37,9 +37,8 @@ impl<'de> de::SeqAccess<'de> for TaggedSeqAccess<'de, '_> {
             0 => {
                 self.state = 1;
 
-                #[cfg(any(feature = "garde", feature = "validator"))]
-                let value = if let Some(garde_ref) = self.de.garde.as_mut() {
-                    let recorder: &mut super::path_map::PathRecorder = garde_ref;
+                #[cfg(feature = "path_map")]
+                let value = if let Some(recorder) = self.de.path_recorder.as_deref_mut() {
                     let mut de = Deserializer::new_with_path_recorder(
                         &mut *self.de.ev,
                         self.de.cfg,
@@ -59,7 +58,7 @@ impl<'de> de::SeqAccess<'de> for TaggedSeqAccess<'de, '_> {
                     seed.deserialize(de)?
                 };
 
-                #[cfg(not(any(feature = "garde", feature = "validator")))]
+                #[cfg(not(feature = "path_map"))]
                 let value = {
                     let mut de = Deserializer::new(&mut *self.de.ev, self.de.cfg);
                     de.pending_comments = std::mem::take(&mut self.de.pending_comments);

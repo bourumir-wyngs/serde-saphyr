@@ -105,6 +105,7 @@ The default features are `serialize` for writing YAML, `deserialize` for reading
 
 - `include` supports custom resolvers for `!include`. `include_fs` provides a filesystem resolver.
 - `properties` interpolates values in YAML scalars. `robotics` supports angle and time expressions.
+- `path_map` enables recording YAML locations for custom diagnostics. Both `garde` and `validator` enable this feature.
 - `garde` and `validator` provide declarative validation. `miette` adds graphical diagnostics.
 - `figment` and `figment2` provide YAML configuration sources for the corresponding crates.
 - `huge_documents` tracks byte spans in YAML inputs larger than 4 GiB.
@@ -1599,7 +1600,16 @@ error: line 3 column 23: invalid here, validation error: length (min=2, value="x
   |
 ```
 
-If you prefer to validate without validation crates, use the [`Spanned<T>`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Spanned.html) wrapper to retain YAML locations for manual checks. Location information can be lost when Serde buffers values, as described in the [limitations](#unsupported-features) below.
+### Locations for manual validation
+
+To look up a field or sequence element after a successful parse, enable `path_map`
+and pass `|de| de.deserialize_with_path_map::<Config>()` to
+`with_deserializer_from_str`, `with_deserializer_from_slice`, or `with_deserializer_from_reader`.
+The callback returns the parsed `Config` and a `PathMap`. Pass a `PathKey` to
+`PathMap::locations_for` to find where a value was used and, for an alias, where it was defined.
+If the full path cannot be resolved, the lookup tries its ancestors.
+
+To retain a location on an individual field, use [`Spanned<T>`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Spanned.html). Location information can be lost when Serde buffers values, as described in the [limitations](#unsupported-features) below.
 
 ### Custom messages
 

@@ -66,6 +66,9 @@ jobs:
       - name: Test validating readers without robotics
         run: cargo test --locked --offline --no-default-features --features garde,validator --test reader_errors
 
+      - name: Test path maps without validation crates
+        run: cargo test --locked --offline --no-default-features --features path_map --test with_deserializer_entrypoints
+
       - name: Compile documentation examples
         run: |
           cargo test --locked --offline --doc --all-features

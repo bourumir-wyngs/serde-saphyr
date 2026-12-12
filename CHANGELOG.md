@@ -2,6 +2,9 @@
 
 ## 3.1.0 Unreleased
 
+- Added `Deserializer::deserialize_with_path_map::<T>()` to return the parsed
+  value and its YAML path locations for custom diagnostics. Enable the new
+  `path_map` feature directly or through `garde` or `validator`.
 - Fixed `miette` reports repeating the error message beneath the offending YAML
   value. Ordinary errors now show the message once and underline the same span.
 - Made `Options::emit_comments` available in every deserialization build. Set it

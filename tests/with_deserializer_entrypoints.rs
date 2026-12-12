@@ -2,6 +2,79 @@
 
 use serde::Deserialize;
 
+#[cfg(feature = "path_map")]
+mod path_map_tests {
+    use super::*;
+    use serde_saphyr::path_map::PathKey;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn borrowed_str_and_slice_keep_nested_value_locations() {
+        #[derive(Deserialize)]
+        struct Graph<'a> {
+            #[serde(borrow)]
+            nodes: BTreeMap<&'a str, Vec<&'a str>>,
+        }
+
+        let yaml = String::from("nodes:\n  on:\n    - first\n    - second\n");
+        let from_str = serde_saphyr::with_deserializer_from_str(&yaml, |de| {
+            de.deserialize_with_path_map::<Graph<'_>>()
+        })
+        .unwrap();
+        let from_slice = serde_saphyr::with_deserializer_from_slice(yaml.as_bytes(), |de| {
+            de.deserialize_with_path_map::<Graph<'_>>()
+        })
+        .unwrap();
+
+        let path = PathKey::new()
+            .join_key("nodes")
+            .join_key("on")
+            .join_index(1);
+        let missing_child = path.clone().join_key("missing");
+        for (graph, map) in [from_str, from_slice] {
+            assert_eq!(graph.nodes["on"], ["first", "second"]);
+            let offset = yaml.find("second").unwrap();
+            assert_eq!(graph.nodes["on"][1].as_ptr(), yaml[offset..].as_ptr());
+
+            let locations = map.locations_for(&path).unwrap();
+            let value = locations.reference_location;
+            assert_eq!((value.line(), value.column()), (4, 7));
+            assert_eq!(map.locations_for(&missing_child), Some(locations));
+        }
+    }
+
+    #[test]
+    fn reader_map_preserves_alias_use_and_definition() {
+        let yaml = b"original: &setting active\ncopy: *setting\n";
+        let (settings, map) = serde_saphyr::with_deserializer_from_reader(&yaml[..], |de| {
+            de.deserialize_with_path_map::<BTreeMap<String, String>>()
+        })
+        .unwrap();
+
+        assert_eq!(settings["copy"], "active");
+        let alias = map.locations_for(&PathKey::new().join_key("copy")).unwrap();
+        assert_eq!(alias.reference_location.line(), 2);
+        assert_eq!(alias.defined_location.line(), 1);
+    }
+
+    #[test]
+    fn recording_preserves_typed_deserialization_errors() {
+        let yaml = "- 8080\n- invalid\n";
+        let ordinary =
+            serde_saphyr::with_deserializer_from_str(yaml, |de| Vec::<u16>::deserialize(de))
+                .unwrap_err();
+        let recorded = serde_saphyr::with_deserializer_from_str(yaml, |de| {
+            de.deserialize_with_path_map::<Vec<u16>>()
+        })
+        .unwrap_err();
+
+        assert_eq!(recorded.to_string(), ordinary.to_string());
+        assert_eq!(recorded.locations(), ordinary.locations());
+        let location = recorded.location().unwrap();
+        assert_eq!((location.line(), location.column()), (2, 3));
+    }
+}
+
 mod with_deserializer_tests {
     use super::*;
     use serde_saphyr::Error;

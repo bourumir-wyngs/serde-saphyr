@@ -1,5 +1,4 @@
-//! This module records YAML key paths (as seen during deserialization) and later tries to map
-//! validation paths back to those YAML locations.
+//! YAML paths and their source locations, recorded during deserialization.
 //!
 //! The key problem is that validation paths are derived from Rust field identifiers (typically
 //! `snake_case`), while YAML keys can use different spellings (`camelCase`, `kebab-case`, etc.).
@@ -85,7 +84,7 @@ impl From<usize> for PathSegment {
     }
 }
 
-/// A structured path to a value reported by a validation library.
+/// A structured path to a deserialized value.
 ///
 /// The empty path refers to the root value. Use [`PathKey::join_key`] and
 /// [`PathKey::join_index`] to build paths to nested mapping and sequence values.
@@ -190,6 +189,7 @@ impl PathKey {
     }
 }
 
+#[cfg(any(test, feature = "garde", feature = "validator"))]
 pub(crate) fn format_path_with_resolved_leaf(path: &PathKey, resolved_leaf: &str) -> String {
     // For a root path, the caller supplies its localized label as the resolved leaf.
     if path.is_empty() {
@@ -247,17 +247,21 @@ pub(crate) fn path_key_from_garde(path: &garde::error::Path) -> PathKey {
     PathKey { segments: segs }
 }
 
-/// Recorded YAML locations for paths reported by a validation library.
+/// YAML locations recorded while deserializing a document.
 ///
-/// Available through [`crate::Error::ValidationError`]. Use [`Self::locations_for`]
-/// to resolve each [`crate::ValidationIssue::path`] when building custom diagnostics.
+/// Obtain the map from [`crate::Deserializer::deserialize_with_path_map`].
+/// Use [`Self::locations_for`] to look up a mapping key or sequence index.
+#[cfg_attr(
+    any(feature = "garde", feature = "validator"),
+    doc = "Validation errors also expose this map through [`crate::Error::ValidationError`] so callers can look up each [`crate::ValidationIssue::path`]."
+)]
 #[derive(Debug, Clone)]
 pub struct PathMap {
     pub(crate) map: HashMap<PathKey, Locations>,
 }
 
 impl PathMap {
-    /// Find the use and definition locations associated with a validation path.
+    /// Find the use and definition locations associated with a path.
     ///
     /// Tries an exact match, then the spelling and key-to-index matching rules
     /// described in this module. Each non-exact matching pass requires a unique
@@ -272,7 +276,11 @@ impl PathMap {
     /// Locations remain relative to their YAML sources, regardless of rendering
     /// options such as [`crate::RenderOptions::line_offset`].
     ///
+    /// With `garde` or `validator` enabled, each validation issue supplies a path to look up.
+    ///
     /// ```rust
+    /// # #[cfg(any(feature = "garde", feature = "validator"))]
+    /// # {
     /// use serde_saphyr::{Error, Locations};
     ///
     /// fn validation_locations(error: &Error) -> Vec<Option<Locations>> {
@@ -283,6 +291,7 @@ impl PathMap {
     ///         _ => Vec::new(),
     ///     }
     /// }
+    /// # }
     /// ```
     #[must_use]
     pub fn locations_for(&self, path: &PathKey) -> Option<Locations> {

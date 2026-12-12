@@ -76,10 +76,9 @@ impl<'de> de::SeqAccess<'de> for CommentedSeqAccess<'de, '_> {
             0 => {
                 self.state = 1;
                 let value = {
-                    #[cfg(any(feature = "garde", feature = "validator"))]
+                    #[cfg(feature = "path_map")]
                     {
-                        if let Some(garde_ref) = self.de.garde.as_mut() {
-                            let recorder: &mut super::path_map::PathRecorder = garde_ref;
+                        if let Some(recorder) = self.de.path_recorder.as_deref_mut() {
                             let mut de = Deserializer::new_with_path_recorder(
                                 &mut *self.de.ev,
                                 self.de.cfg,
@@ -100,7 +99,7 @@ impl<'de> de::SeqAccess<'de> for CommentedSeqAccess<'de, '_> {
                         }
                     }
 
-                    #[cfg(not(any(feature = "garde", feature = "validator")))]
+                    #[cfg(not(feature = "path_map"))]
                     {
                         let mut de = Deserializer::new(&mut *self.de.ev, self.de.cfg);
                         if self.defer_value_comments {

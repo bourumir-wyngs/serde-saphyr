@@ -27,7 +27,7 @@ use super::live_events::validate_node_tag_kind;
 #[cfg(feature = "properties")]
 use super::options::PropertySyntax;
 use super::options::{DuplicateKeyPolicy, MergeKeyPolicy, NonFiniteFloatPolicy};
-#[cfg(any(feature = "garde", feature = "validator"))]
+#[cfg(feature = "path_map")]
 use super::path_map::PathRecorder;
 #[cfg(feature = "properties")]
 use super::properties::{interpolate_compose_style_with_limits, is_sole_unset_reference};
@@ -281,8 +281,8 @@ pub struct YamlDeserializer<'de, 'e> {
     /// Comments that appeared above the value node itself.
     pub(super) pending_value_comments: Vec<Cow<'de, str>>,
 
-    #[cfg(any(feature = "garde", feature = "validator"))]
-    pub(super) garde: Option<&'e mut PathRecorder>,
+    #[cfg(feature = "path_map")]
+    pub(super) path_recorder: Option<&'e mut PathRecorder>,
 }
 
 struct ScalarView<'de> {
@@ -615,6 +615,51 @@ impl<'de> de::Deserializer<'de> for EnumScalarId<'de> {
 }
 
 impl<'de, 'e> YamlDeserializer<'de, 'e> {
+    /// Deserialize a value and record its YAML locations in the same pass.
+    ///
+    /// With the `path_map` Cargo feature enabled, a deserializer callback can
+    /// return both the value and an owned [`PathMap`](crate::path_map::PathMap).
+    /// Use the map to report a problem discovered after deserialization, such as
+    /// a setting that is valid YAML but outside the range your application allows.
+    /// [`PathMap::locations_for`](crate::path_map::PathMap::locations_for) can
+    /// fall back to an ancestor when the requested path has no recorded location.
+    /// If deserialization fails, this method returns the deserialization error.
+    ///
+    /// ```
+    /// use serde::Deserialize;
+    /// use serde_saphyr::{path_map::PathKey, with_deserializer_from_str};
+    ///
+    /// #[derive(Deserialize)]
+    /// struct Config {
+    ///     ports: Vec<u16>,
+    /// }
+    ///
+    /// let yaml = "ports:\n  - 8080\n  - 0\n";
+    /// let (config, paths) = with_deserializer_from_str(yaml, |de| {
+    ///     de.deserialize_with_path_map::<Config>()
+    /// })?;
+    ///
+    /// let index = config.ports.iter().position(|&port| port == 0).unwrap();
+    /// let path = PathKey::new().join_key("ports").join_index(index);
+    /// let loc = paths.locations_for(&path).unwrap().reference_location;
+    /// assert_eq!((loc.line(), loc.column()), (3, 5));
+    /// # Ok::<(), serde_saphyr::Error>(())
+    /// ```
+    #[cfg(feature = "path_map")]
+    pub fn deserialize_with_path_map<T>(self) -> Result<(T, crate::path_map::PathMap), Error>
+    where
+        T: de::Deserialize<'de>,
+    {
+        let mut recorder = PathRecorder::new();
+        let value = T::deserialize(YamlDeserializer {
+            // Reborrow the event stream for the lifetime of the local recorder.
+            ev: self.ev,
+            path_recorder: Some(&mut recorder),
+            ..self
+        })?;
+        Ok((value, recorder.map))
+    }
+
     /// Visit a string scalar, preserving the source borrow when available.
     fn visit_string_scalar<V: Visitor<'de>>(
         mut self,
@@ -728,8 +773,8 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             pending_value_separator_comments: Vec::new(),
             pending_value_comments: Vec::new(),
 
-            #[cfg(any(feature = "garde", feature = "validator"))]
-            garde: None,
+            #[cfg(feature = "path_map")]
+            path_recorder: None,
         }
     }
 
@@ -772,11 +817,11 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         Ok(None)
     }
 
-    #[cfg(any(feature = "garde", feature = "validator"))]
+    #[cfg(feature = "path_map")]
     pub(crate) fn new_with_path_recorder(
         ev: &'e mut dyn Events<'de>,
         cfg: Cfg,
-        garde: &'e mut PathRecorder,
+        path_recorder: &'e mut PathRecorder,
     ) -> Self {
         Self {
             ev,
@@ -787,7 +832,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             pending_comments: Vec::new(),
             pending_value_separator_comments: Vec::new(),
             pending_value_comments: Vec::new(),
-            garde: Some(garde),
+            path_recorder: Some(path_recorder),
         }
     }
 
@@ -953,8 +998,8 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         &mut self,
         locations: Locations,
     ) -> (MissingFieldLocationGuard, MappingStartGuard) {
-        #[cfg(any(feature = "garde", feature = "validator"))]
-        if let Some(recorder) = self.garde.as_mut() {
+        #[cfg(feature = "path_map")]
+        if let Some(recorder) = self.path_recorder.as_deref_mut() {
             recorder.map.insert(recorder.current.clone(), locations);
         }
         (
@@ -1698,9 +1743,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             cfg: Cfg,
             pending_first_element_comments: Vec<Cow<'de, str>>,
 
-            #[cfg(any(feature = "garde", feature = "validator"))]
-            garde: Option<&'e mut PathRecorder>,
-            #[cfg(any(feature = "garde", feature = "validator"))]
+            #[cfg(feature = "path_map")]
+            path_recorder: Option<&'e mut PathRecorder>,
+            #[cfg(feature = "path_map")]
             idx: usize,
         }
         impl<'de> de::SeqAccess<'de> for SA<'de, '_> {
@@ -1734,11 +1779,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     .ev
                     .take_separator_comments_before_sequence_item_value()?;
 
-                #[cfg(any(feature = "garde", feature = "validator"))]
+                #[cfg(feature = "path_map")]
                 {
-                    if let Some(garde_ref) = self.garde.as_mut() {
-                        let recorder: &mut PathRecorder = garde_ref;
-
+                    if let Some(recorder) = self.path_recorder.as_deref_mut() {
                         let prev = recorder.current.take();
                         let now = prev.clone().join(self.idx);
                         recorder.current = now.clone();
@@ -1787,17 +1830,17 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             }
         }
 
-        #[cfg(any(feature = "garde", feature = "validator"))]
-        let garde = self.garde;
+        #[cfg(feature = "path_map")]
+        let path_recorder = self.path_recorder;
 
         let result = visitor.visit_seq(SA {
             ev: self.ev,
             cfg: child_cfg,
             pending_first_element_comments: seq_start_comments,
 
-            #[cfg(any(feature = "garde", feature = "validator"))]
-            garde,
-            #[cfg(any(feature = "garde", feature = "validator"))]
+            #[cfg(feature = "path_map")]
+            path_recorder,
+            #[cfg(feature = "path_map")]
             idx: 0,
         });
         // A visitor may stop before it reads the end, so the last element's ended mapping
@@ -2012,9 +2055,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             // a useful span even though they are raised outside of this deserializer’s call stack.
             fallback_guard: Option<MissingFieldLocationGuard>,
 
-            #[cfg(any(feature = "garde", feature = "validator"))]
-            garde: Option<&'e mut PathRecorder>,
-            #[cfg(any(feature = "garde", feature = "validator"))]
+            #[cfg(feature = "path_map")]
+            path_recorder: Option<&'e mut PathRecorder>,
+            #[cfg(feature = "path_map")]
             pending_path_segment: Option<String>,
 
             // For duplicate-key detection for arbitrary keys.
@@ -2113,8 +2156,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     pending_value_separator_comments: Vec::new(),
                     pending_value_comments: Vec::new(),
 
-                    #[cfg(any(feature = "garde", feature = "validator"))]
-                    garde: None,
+                    #[cfg(feature = "path_map")]
+                    path_recorder: None,
                 };
                 seed.deserialize(de).map_err(|e| {
                     if e.location().is_none() {
@@ -2186,9 +2229,10 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 {
                     let location = entry.location;
                     self.have_key = true;
-                    #[cfg(any(feature = "garde", feature = "validator"))]
+                    #[cfg(feature = "path_map")]
                     {
-                        self.pending_path_segment = Some(tag.clone());
+                        self.pending_path_segment =
+                            self.path_recorder.as_ref().map(|_| tag.clone());
                     }
                     let key = tag_name_key_event(tag, location);
                     let events = RecordedEvents::from_event(key, self.ev.node_origin());
@@ -2236,9 +2280,11 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             }
                         }
 
-                        #[cfg(any(feature = "garde", feature = "validator"))]
-                        let key_path_segment = key
-                            .stringy_scalar_value(self.cfg.null_as_string)
+                        #[cfg(feature = "path_map")]
+                        let key_path_segment = self
+                            .path_recorder
+                            .as_ref()
+                            .and_then(|_| key.stringy_scalar_value(self.cfg.null_as_string))
                             .map(ToOwned::to_owned);
                         let events = key.take_events();
                         let kemn = is_empty_mapping_key_fingerprint(&fingerprint);
@@ -2265,7 +2311,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         self.pending_value_comments = value_comments;
                         self.pending_value = Some(Box::new((value, reference_location)));
 
-                        #[cfg(any(feature = "garde", feature = "validator"))]
+                        #[cfg(feature = "path_map")]
                         {
                             self.pending_path_segment = key_path_segment;
                         }
@@ -2393,9 +2439,13 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             let fingerprint =
                                 remembers_seen_keys(&self.cfg).then(|| fingerprint.into_owned());
                             let location = key_node.location();
-                            #[cfg(any(feature = "garde", feature = "validator"))]
-                            let key_path_segment = key_node
-                                .stringy_scalar_value(self.cfg.null_as_string)
+                            #[cfg(feature = "path_map")]
+                            let key_path_segment = self
+                                .path_recorder
+                                .as_ref()
+                                .and_then(|_| {
+                                    key_node.stringy_scalar_value(self.cfg.null_as_string)
+                                })
                                 .map(ToOwned::to_owned);
                             let events = key_node.take_events();
                             let Some(key_seed) = seed.take() else {
@@ -2419,7 +2469,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             self.pending_field_comments = key_comments;
                             self.pending_value = None; // value will be read live
 
-                            #[cfg(any(feature = "garde", feature = "validator"))]
+                            #[cfg(feature = "path_map")]
                             {
                                 self.pending_path_segment = key_path_segment;
                             }
@@ -2446,7 +2496,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 }
                 self.have_key = false;
 
-                #[cfg(any(feature = "garde", feature = "validator"))]
+                #[cfg(feature = "path_map")]
                 let pending_segment = self.pending_path_segment.take();
 
                 let field_comments = std::mem::take(&mut self.pending_field_comments);
@@ -2471,23 +2521,22 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         None => replay.last_location(),
                     };
                     let alias_reference_location = replay.alias_reference_location();
-                    #[cfg(any(feature = "garde", feature = "validator"))]
+                    #[cfg(feature = "path_map")]
                     let reference_location = if defined_location == Location::UNKNOWN {
                         fallback_reference_location
                     } else {
                         replay.reference_location()
                     };
-                    #[cfg(not(any(feature = "garde", feature = "validator")))]
+                    #[cfg(not(feature = "path_map"))]
                     let _ = fallback_reference_location;
 
-                    #[cfg(any(feature = "garde", feature = "validator"))]
+                    #[cfg(feature = "path_map")]
                     {
-                        if let (Some(seg), Some(garde_ref)) = (pending_segment, self.garde.as_mut())
+                        if let (Some(seg), Some(recorder)) =
+                            (pending_segment, self.path_recorder.as_deref_mut())
                         {
-                            let recorder: &mut PathRecorder = garde_ref;
-
                             let prev = recorder.current.take();
-                            let now = prev.clone().join(seg.as_str());
+                            let now = prev.clone().join(seg);
                             recorder.current = now.clone();
                             recorder.map.insert(
                                 now,
@@ -2550,17 +2599,17 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         None => self.ev.last_location(),
                     };
 
-                    #[cfg(any(feature = "garde", feature = "validator"))]
+                    #[cfg(feature = "path_map")]
                     let reference_location = self.ev.reference_location();
                     let alias_reference_location = self.ev.alias_reference_location();
 
-                    #[cfg(any(feature = "garde", feature = "validator"))]
+                    #[cfg(feature = "path_map")]
                     {
-                        if let (Some(seg), Some(garde_ref)) = (pending_segment, self.garde.as_mut())
+                        if let (Some(seg), Some(recorder)) =
+                            (pending_segment, self.path_recorder.as_deref_mut())
                         {
-                            let recorder: &mut PathRecorder = garde_ref;
                             let prev = recorder.current.take();
-                            let now = prev.clone().join(seg.as_str());
+                            let now = prev.clone().join(seg);
                             recorder.current = now.clone();
                             recorder.map.insert(
                                 now,
@@ -2628,8 +2677,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 (VecDeque::new(), map_start_comments, tagged)
             };
 
-        #[cfg(any(feature = "garde", feature = "validator"))]
-        let garde = self.garde;
+        #[cfg(feature = "path_map")]
+        let path_recorder = self.path_recorder;
 
         let mut access = MA {
             ev: self.ev,
@@ -2640,9 +2689,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
 
             fallback_guard: None,
 
-            #[cfg(any(feature = "garde", feature = "validator"))]
-            garde,
-            #[cfg(any(feature = "garde", feature = "validator"))]
+            #[cfg(feature = "path_map")]
+            path_recorder,
+            #[cfg(feature = "path_map")]
             pending_path_segment: None,
 
             seen: if !tagged && remembers_seen_keys(&child_cfg) {

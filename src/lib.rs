@@ -53,7 +53,7 @@ pub use de::figment;
 pub use de::figment2;
 #[cfg(feature = "miette")]
 pub use de::miette;
-#[cfg(any(feature = "garde", feature = "validator"))]
+#[cfg(feature = "path_map")]
 pub use de::path_map;
 #[cfg(feature = "properties")]
 pub use de::properties;

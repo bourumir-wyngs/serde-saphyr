@@ -58,11 +58,14 @@ include = ["deserialize"]
 # Enables the filesystem-backed `SafeFileResolver` for `!include` processing.
 include_fs = ["include"]
 
+# Enables recording YAML locations by path during deserialization.
+path_map = ["deserialize"]
+
 # Enables integration with the `garde` validation crate.
-garde = ["dep:garde", "deserialize"]
+garde = ["dep:garde", "path_map"]
 
 # Enables integration with the `validator` validation crate.
-validator = ["dep:validator", "deserialize"]
+validator = ["dep:validator", "path_map"]
 
 # Enables structured diagnostics via the `miette` crate.
 miette = ["dep:miette", "deserialize"]
