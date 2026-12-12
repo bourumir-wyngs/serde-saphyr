@@ -1,6 +1,27 @@
 #![cfg(all(feature = "serialize", feature = "deserialize"))]
 
+use serde_json::{Value, json};
 use serde_saphyr::{FoldStr, FoldString, LitStr, LitString, to_string, to_string_with_options};
+
+#[rstest::rstest]
+#[case::mapping(json!({"text": "\talpha\nbeta"}), "text: |2-\n  \talpha\n  beta\n")]
+#[case::sequence(json!(["\talpha\nbeta"]), "- |2-\n  \talpha\n  beta\n")]
+#[case::initial_blank_line(json!("\n\talpha\nbeta"), "|2-\n\n  \talpha\n  beta\n")]
+#[case::later_tab(json!("alpha\n\tbeta"), "|-\n  alpha\n  \tbeta\n")]
+fn literal_block_tab_indentation(#[case] input: Value, #[case] expected: &str) {
+    let yaml = to_string(&input).unwrap();
+    assert_eq!(yaml, expected);
+    assert_eq!(serde_saphyr::from_str::<Value>(&yaml).unwrap(), input);
+}
+
+#[test]
+fn folded_block_with_leading_tab_uses_configured_indent() {
+    let input = "\talpha\n";
+    let options = serde_saphyr::ser_options! { indent_step: 4 };
+    let yaml = to_string_with_options(&FoldStr(input), options).unwrap();
+    assert!(yaml.starts_with(">4\n"), "{yaml:?}");
+    assert_eq!(serde_saphyr::from_str::<String>(&yaml).unwrap(), input);
+}
 
 #[test]
 fn lit_str_no_trailing_newline_uses_strip() {

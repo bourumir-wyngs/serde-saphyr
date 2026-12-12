@@ -4,14 +4,10 @@ use std::fmt::Write;
 
 use super::{Result, checked_indentation};
 
-/// Find leading spaces on the first non-empty line of content.
-pub fn first_line_leading_spaces(s: &str) -> usize {
-    for line in s.split('\n') {
-        if !line.is_empty() {
-            return line.len() - line.trim_start_matches(' ').len();
-        }
-    }
-    0
+/// Readers can consume leading spaces as indentation, and libyaml rejects a
+/// leading tab while inferring indentation from the first non-empty line.
+pub(super) fn needs_indent_indicator(s: &str) -> bool {
+    s.trim_start_matches('\n').starts_with([' ', '\t'])
 }
 
 /// Write a folded block string body, wrapping to `folded_wrap_col` characters.
@@ -160,28 +156,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_line_leading_spaces_no_spaces() {
-        assert_eq!(first_line_leading_spaces("hello"), 0);
-        assert_eq!(first_line_leading_spaces("hello\nworld"), 0);
+    fn indent_indicator_depends_on_first_non_empty_line() {
+        assert!(needs_indent_indicator("  hello"));
+        assert!(needs_indent_indicator("\n\n   world"));
+        assert!(needs_indent_indicator("\thello\nworld"));
+        assert!(needs_indent_indicator("\n\t\nworld"));
+        assert!(!needs_indent_indicator("hello"));
+        assert!(!needs_indent_indicator("hello\n\tworld"));
     }
 
     #[test]
-    fn first_line_leading_spaces_with_spaces() {
-        assert_eq!(first_line_leading_spaces("  hello"), 2);
-        assert_eq!(first_line_leading_spaces("   hello\nworld"), 3);
-    }
-
-    #[test]
-    fn first_line_leading_spaces_empty_first_line() {
-        // Empty first line is skipped, second line has 2 spaces
-        assert_eq!(first_line_leading_spaces("\n  hello"), 2);
-        assert_eq!(first_line_leading_spaces("\n\n   world"), 3);
-    }
-
-    #[test]
-    fn first_line_leading_spaces_all_empty() {
-        assert_eq!(first_line_leading_spaces(""), 0);
-        assert_eq!(first_line_leading_spaces("\n\n"), 0);
+    fn empty_lines_alone_need_no_indent_indicator() {
+        assert!(!needs_indent_indicator(""));
+        assert!(!needs_indent_indicator("\n\n"));
     }
 
     #[test]
