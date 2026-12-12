@@ -13,9 +13,8 @@ const fn default_allow_numeric_underscores() -> bool {
     true
 }
 
-#[cfg(all(feature = "serde_derived_types", feature = "comments"))]
 const fn default_emit_comments() -> bool {
-    true
+    cfg!(feature = "comments")
 }
 
 #[cfg(feature = "serde_derived_types")]
@@ -266,24 +265,25 @@ pub struct Options {
 
     /// Whether the parser emits comment events for deserialization.
     ///
-    /// The default is `true`. When this is `false`, comments are still recognized and validated
-    /// as YAML syntax, but their text is not captured and [`crate::Commented`] values receive an
-    /// empty comment string.
-    /// Comment bytes are still consumed and validated, so disabling emission is not an input-size
-    /// or processing-time limit.
+    /// Defaults to `true` when the `comments` Cargo feature is enabled and `false` otherwise.
+    /// Set this to `false` to skip comment capture even if another dependency enables the feature.
+    /// The parser still consumes and validates comments as YAML syntax.
     ///
-    /// Comment-related budget accounting follows emitted, retained parser data. Setting this to
-    /// `false` also:
-    ///
-    /// - disables enforcement of [`Budget::max_total_comment_bytes`];
-    /// - makes [`Budget::max_buffered_comment_events`] ineffective;
-    /// - excludes comments from [`Budget::max_events`]; and
-    /// - keeps [`crate::budget::BudgetReport::total_comment_bytes`] at zero.
+    /// Without the feature, a literal `emit_comments: true` in [`crate::options!`] is a compile
+    /// error. A dynamically supplied `true` yields [`crate::Error::InvalidOptions`] before the
+    /// parser reads the input. Reader iterators return this error on their first call to `next()`.
+    #[cfg_attr(
+        feature = "comments",
+        doc = "
+With capture disabled, [`crate::Commented`] values receive an empty comment string.
+Comments do not count toward [`Budget::max_events`], [`Budget::max_total_comment_bytes`],
+or [`Budget::max_buffered_comment_events`], and [`crate::budget::BudgetReport::total_comment_bytes`]
+stays at zero."
+    )]
     #[cfg_attr(
         feature = "serde_derived_types",
         serde(default = "default_emit_comments")
     )]
-    #[cfg(feature = "comments")]
     pub emit_comments: bool,
 
     /// Enforce YAML indentation rules for flow collections (`[...]` and `{...}`)
@@ -729,10 +729,7 @@ impl Options {
         let default_budget = Budget::default();
         let budget = self.budget.as_ref().unwrap_or(&default_budget);
         let mut parser_options = budget.parser_options();
-        #[cfg(feature = "comments")]
-        {
-            parser_options.emit_comments = self.emit_comments;
-        }
+        parser_options.emit_comments = self.emit_comments;
         parser_options.strict_indentation = self.strict_indentation;
         parser_options.bom_inside_document_as_content = self.bom_inside_document_as_content;
         parser_options.block_scalar_indent_at_least_one = self.block_scalar_indent_at_least_one;
@@ -740,6 +737,12 @@ impl Options {
     }
 
     pub(crate) fn validate(&self) -> Result<(), crate::de_error::Error> {
+        #[cfg(not(feature = "comments"))]
+        if self.emit_comments {
+            return Err(crate::de_error::Error::invalid_options(
+                "emit_comments: true requires the serde-saphyr `comments` feature",
+            ));
+        }
         #[cfg(not(feature = "robotics"))]
         if self.angle_conversions {
             return Err(crate::de_error::Error::invalid_options(
@@ -927,8 +930,7 @@ impl Default for Options {
             budget: Some(Budget::default()),
             budget_report: None,
             budget_report_cb: None,
-            #[cfg(feature = "comments")]
-            emit_comments: true,
+            emit_comments: default_emit_comments(),
             strict_indentation: false,
             bom_inside_document_as_content: false,
             duplicate_keys: DuplicateKeyPolicy::Error,
@@ -978,9 +980,8 @@ impl std::fmt::Debug for Options {
                     "none"
                 },
             );
-        #[cfg(feature = "comments")]
-        debug.field("emit_comments", &self.emit_comments);
         debug
+            .field("emit_comments", &self.emit_comments)
             .field("strict_indentation", &self.strict_indentation)
             .field(
                 "block_scalar_indent_at_least_one",
@@ -1081,8 +1082,7 @@ mod tests {
         assert!(opts.budget.is_some());
         assert!(opts.budget_report.is_none());
         assert!(opts.budget_report_cb.is_none());
-        #[cfg(feature = "comments")]
-        assert!(opts.emit_comments);
+        assert_eq!(opts.emit_comments, cfg!(feature = "comments"));
         assert!(!opts.strict_indentation);
         assert!(!opts.block_scalar_indent_at_least_one);
         assert!(!opts.bom_inside_document_as_content);
@@ -1268,8 +1268,7 @@ mod tests {
         assert!(debug_str.contains("Options"));
         assert!(debug_str.contains("budget"));
         assert!(debug_str.contains("budget_report_cb: \"none\""));
-        #[cfg(feature = "comments")]
-        assert!(debug_str.contains("emit_comments: true"));
+        assert!(debug_str.contains(&format!("emit_comments: {}", opts.emit_comments)));
         assert!(debug_str.contains("strict_indentation: false"));
         assert!(debug_str.contains("block_scalar_indent_at_least_one: false"));
         assert!(debug_str.contains("bom_inside_document_as_content: false"));

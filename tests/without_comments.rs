@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use serde_saphyr::budget::{BudgetReport, EnforcingPolicy, check_yaml_budget};
 use serde_saphyr::{
     Budget, Error, Options, from_reader_with_options, from_slice_with_options,
-    from_str_with_options,
+    from_str_with_options, read_with_options,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -48,6 +48,32 @@ fn comments_are_ignored_for_string_slice_and_reader_inputs() {
     }
 }
 
+#[test]
+fn requesting_comment_emission_fails_before_reading_input() {
+    fn check(error: Error) {
+        assert!(matches!(
+            error,
+            Error::InvalidOptions { msg, .. }
+                if msg.contains("emit_comments") && msg.contains("`comments`")
+        ));
+    }
+
+    let mut options = Options::default();
+    assert!(!options.emit_comments);
+    options.emit_comments = true;
+    check(from_slice_with_options::<Value>(&[0xff], options.clone()).unwrap_err());
+
+    let mut reader = std::io::Cursor::new(b"1\n---\n2\n");
+    check(from_reader_with_options::<_, Value>(&mut reader, options.clone()).unwrap_err());
+    assert_eq!(reader.position(), 0);
+    {
+        let mut documents = read_with_options::<_, Value>(&mut reader, options);
+        check(documents.next().unwrap().unwrap_err());
+        assert!(documents.next().is_none());
+    }
+    assert_eq!(reader.position(), 0);
+}
+
 fn parse_with_report(parse: Parse, yaml: &str, options: Options) -> (Value, BudgetReport) {
     let report = Rc::new(RefCell::new(None));
     let captured_report = Rc::clone(&report);
@@ -66,6 +92,7 @@ fn ignored_comments_do_not_consume_the_event_budget() {
     for (entrypoint, parse) in ENTRYPOINTS {
         let (_, baseline) = parse_with_report(parse, "value\n", Options::default());
         let options = serde_saphyr::options! {
+            emit_comments: false,
             budget: serde_saphyr::budget! { max_events: baseline.events },
         };
         let (value, report) =
