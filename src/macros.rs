@@ -5,9 +5,9 @@
 
 /// Construct [`crate::Options`] from `Default` and a list of field assignments.
 ///
-/// A literal `angle_conversions: true` requires the `robotics` feature at
-/// compile time. For other expressions the deserializer checks the resulting
-/// value before reading the input.
+/// A literal `emit_comments: true` requires the `comments` feature at compile time,
+/// and a literal `angle_conversions: true` requires `robotics`. For other
+/// expressions the deserializer checks the resulting value before reading the input.
 ///
 /// Example:
 ///
@@ -60,6 +60,24 @@ macro_rules! __serde_saphyr_enable_angle_conversions {
     };
 }
 
+#[doc(hidden)]
+#[cfg(feature = "comments")]
+#[macro_export]
+macro_rules! __serde_saphyr_enable_comments {
+    () => {
+        true
+    };
+}
+
+#[doc(hidden)]
+#[cfg(not(feature = "comments"))]
+#[macro_export]
+macro_rules! __serde_saphyr_enable_comments {
+    () => {
+        compile_error!("emit_comments: true requires the serde-saphyr `comments` feature")
+    };
+}
+
 /// Implementation detail for [`options!`].
 ///
 /// This is `#[macro_export]` so that `$crate::...` can resolve it from expansions in
@@ -73,6 +91,11 @@ macro_rules! __serde_saphyr_options_apply {
 
     ($opt:ident, angle_conversions : true $(, $($rest:tt)*)? ) => {{
         $opt.angle_conversions = $crate::__serde_saphyr_enable_angle_conversions!();
+        $( $crate::__serde_saphyr_options_apply!($opt, $($rest)*); )?
+    }};
+
+    ($opt:ident, emit_comments : true $(, $($rest:tt)*)? ) => {{
+        $opt.emit_comments = $crate::__serde_saphyr_enable_comments!();
         $( $crate::__serde_saphyr_options_apply!($opt, $($rest)*); )?
     }};
 

@@ -77,14 +77,30 @@ fn options_deserialization_defaults_new_fields() {
     object.remove("non_finite_float_policy");
 
     let restored: serde_saphyr::Options = serde_json::from_value(json).unwrap();
-    #[cfg(feature = "comments")]
-    assert!(restored.emit_comments);
+    assert_eq!(restored.emit_comments, cfg!(feature = "comments"));
     assert!(!restored.reject_unsupported_tags);
     assert_eq!(
         restored.non_finite_float_policy,
         NonFiniteFloatPolicy::Default
     );
     assert_non_finite_json_result(restored, None);
+}
+
+#[cfg(feature = "serde_derived_types")]
+#[test]
+fn options_deserialization_honors_explicit_emit_comments() {
+    let mut json = serde_json::to_value(serde_saphyr::Options::default()).unwrap();
+    for enabled in [false, true] {
+        json["emit_comments"] = serde_json::Value::Bool(enabled);
+        let options: serde_saphyr::Options = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(options.emit_comments, enabled);
+        let result = serde_saphyr::from_str_with_options::<bool>("true # comment", options);
+        if enabled && !cfg!(feature = "comments") {
+            assert!(matches!(result, Err(Error::InvalidOptions { .. })));
+        } else {
+            assert!(result.unwrap());
+        }
+    }
 }
 
 #[cfg(feature = "serde_derived_types")]
