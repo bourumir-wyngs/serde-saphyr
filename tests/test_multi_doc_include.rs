@@ -86,9 +86,8 @@ fn valid_root_include_preserves_the_next_documents_error() {
 
 #[test]
 fn streaming_recovers_after_a_missing_root_include() {
-    let options = serde_saphyr::options! {}.with_include_resolver(|_| {
-        Err(std::io::Error::from(std::io::ErrorKind::NotFound).into())
-    });
+    let options = serde_saphyr::options! {}
+        .with_include_resolver(|_| Err(std::io::Error::from(std::io::ErrorKind::NotFound).into()));
     let mut input = b"a\n--- !include missing.yaml\n---\nc\n".as_slice();
     let mut docs = serde_saphyr::read_with_options::<_, String>(&mut input, options);
 

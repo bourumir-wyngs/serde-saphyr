@@ -294,7 +294,10 @@ fn disabled_global_robotics_tags_report_the_spelling_and_required_switches() {
         ),
         ("!!time 1.5", "!!time"),
         ("!!radians 0.5", "!!radians"),
-        ("%TAG !r! tag:yaml.org,2002:\n--- !r!degrees 90", "!r!degrees"),
+        (
+            "%TAG !r! tag:yaml.org,2002:\n--- !r!degrees 90",
+            "!r!degrees",
+        ),
     ] {
         for error in [
             from_str::<f64>(yaml).unwrap_err(),
