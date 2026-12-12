@@ -2,6 +2,13 @@
 
 ## 3.1.0 Unreleased
 
+- Made `Options::emit_comments` available in every deserialization build. Set it
+  to `false` to disable capture even if another dependency enables `comments`.
+  Omitting it keeps the feature-dependent default, including in saved options.
+  Without `comments`, `options! { emit_comments: true }` gives a compile-time
+  error. A runtime value of `true` returns `Error::InvalidOptions` before reading
+  input. This includes an explicit `true` in saved options, which builds without
+  `comments` previously ignored when deserializing options from a mapping.
 - Added `Error::budget_breach()` to inspect a typed budget failure directly from
   the returned error, including through alias and source snippet wrappers.
 - Added `Error::from_source` to preserve a typed error returned by a

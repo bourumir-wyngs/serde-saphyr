@@ -131,7 +131,6 @@ fn comment_apis_require_comments() {
 fn main() {
     let _ = Commented(42, String::from("answer"));
     let _ = serde_saphyr::ser_options! { comment_position: CommentPosition::Above };
-    let _ = serde_saphyr::options! { emit_comments: false };
     let _ = serde_saphyr::budget! {
         max_total_comment_bytes: 0,
         max_buffered_comment_events: 0,
@@ -157,7 +156,6 @@ fn main() {
         "Commented",
         "CommentPosition",
         "comment_position",
-        "emit_comments",
         "max_total_comment_bytes",
         "max_buffered_comment_events",
         "total_comment_bytes",
@@ -179,6 +177,52 @@ fn main() {
     assert!(
         output.status.success(),
         "comment APIs should compile with comments:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn literal_comment_emission_checks_the_dependency_feature() {
+    let root = tempfile::tempdir().expect("create fixture root");
+    let target_dir = root.path().join("target");
+    let suppress_comments = write_fixture(
+        root.path(),
+        "serde-saphyr-disable-comment-emission",
+        &["deserialize"],
+        "fn main() { let _ = serde_saphyr::options! { emit_comments: false }; }\n",
+    );
+    let output = cargo_check(&suppress_comments, &target_dir);
+    assert!(
+        output.status.success(),
+        "disabling comment emission should compile without comments:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let source = "fn main() { let _ = serde_saphyr::options! { emit_comments: true }; }\n";
+    let without_comments = write_fixture(
+        root.path(),
+        "serde-saphyr-request-missing-comments",
+        &["deserialize"],
+        source,
+    );
+    let output = cargo_check(&without_comments, &target_dir);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("emit_comments: true requires the serde-saphyr `comments` feature"),
+        "missing comment feature diagnostic:\n{stderr}"
+    );
+
+    let with_comments = write_fixture(
+        root.path(),
+        "serde-saphyr-request-enabled-comments",
+        &["deserialize", "comments"],
+        source,
+    );
+    let output = cargo_check(&with_comments, &target_dir);
+    assert!(
+        output.status.success(),
+        "enabling comment emission should compile with comments:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
 }
