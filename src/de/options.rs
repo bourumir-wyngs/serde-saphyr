@@ -61,11 +61,13 @@ pub enum DuplicateKeyPolicy {
     PassThrough,
 }
 
-/// Handling of non-finite floats in `deserialize_any`.
+/// Handling of non-finite floats and floating-point underflow during deserialization.
 ///
-/// By default, non-finite floats are rejected. This policy applies to inferred values,
-/// including Serde's buffering for untagged enums and flattened fields. Direct `f32`/`f64`
-/// deserialization is unaffected.
+/// By default, non-finite floats are rejected in `deserialize_any` (including Serde's
+/// buffering for untagged enums and flattened fields), while direct `f32`/`f64` targets
+/// remain unaffected. [`Self::RejectAlways`] extends non-finite rejection to direct
+/// `f32`/`f64` targets, and [`Self::Strict`] additionally rejects non-zero literals
+/// that underflow to zero.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
@@ -79,15 +81,45 @@ pub enum NonFiniteFloatPolicy {
     #[doc(hidden)]
     #[default]
     Default,
-    /// Pass NaN and positive/negative infinity to the visitor as `f64` values.
+    /// Pass NaN and positive/negative infinity to the visitor as `f64` values in
+    /// `deserialize_any`. Direct `f32`/`f64` targets are unaffected.
     ///
     /// The receiving visitor determines how to represent them. For example,
     /// `serde_json::Value` converts them to `Null` without returning an error.
     PassThrough,
-    /// Return [`crate::Error::NonFiniteFloat`] before calling the visitor.
+    /// Return [`crate::Error::NonFiniteFloat`] before calling the visitor in
+    /// `deserialize_any`. Direct `f32`/`f64` targets are unaffected.
     Reject,
-    /// Pass canonical strings (`.nan`, `.inf`, `-.inf`) to the visitor.
+    /// Pass canonical strings (`.nan`, `.inf`, `-.inf`) to the visitor in
+    /// `deserialize_any`. Direct `f32`/`f64` targets are unaffected.
     AsString,
+    /// Return [`crate::Error::NonFiniteFloat`] both in `deserialize_any` and when
+    /// deserializing directly into `f32`/`f64` targets.
+    RejectAlways,
+    /// Everything [`Self::RejectAlways`] does, plus return [`crate::Error::FloatUnderflow`]
+    /// when a non-zero literal underflows to `0.0` or `-0.0` for the target float type.
+    ///
+    /// Subnormal results (such as `1e-320` for `f64` or `1e-40` for `f32`) and literal
+    /// zeros (such as `0`, `0.0`, `-0.0`, `0e10`, `0.000e-5`) remain accepted.
+    ///
+    /// Direct `f32` targets detect underflow at `f32` range (for example `1e-50`).
+    /// `deserialize_any` (including Serde's buffering for `#[serde(untagged)]` and
+    /// `#[serde(flatten)]`) infers floats as `f64` and therefore checks `f64` underflow.
+    Strict,
+}
+
+impl NonFiniteFloatPolicy {
+    /// Whether direct `f32`/`f64` deserialization rejects non-finite float values.
+    #[inline]
+    pub(crate) const fn rejects_typed_non_finite(self) -> bool {
+        matches!(self, Self::RejectAlways | Self::Strict)
+    }
+
+    /// Whether non-zero literals that underflow to zero are rejected.
+    #[inline]
+    pub(crate) const fn rejects_underflow(self) -> bool {
+        matches!(self, Self::Strict)
+    }
 }
 
 /// Syntax and expansion rules for `${NAME}` / `$NAME` property interpolation.
@@ -565,22 +597,29 @@ stays at zero."
     )]
     pub reject_tagged_field_names: bool,
 
-    /// Handling of NaN, positive/negative infinity, and decimal literals that overflow
-    /// `f64` (e.g. `1e999`) in `deserialize_any`.
+    /// Handling of NaN, positive/negative infinity, decimal literals that overflow
+    /// `f64` (e.g. `1e999`), and (under [`NonFiniteFloatPolicy::Strict`]) non-zero
+    /// literals that underflow to zero.
     ///
     /// If left at its default, this uses [`Self::reject_non_finite_typeless_float`],
-    /// preserving rejection by default and string conversion when that legacy flag is
-    /// false. Explicit [`NonFiniteFloatPolicy::PassThrough`], [`NonFiniteFloatPolicy::Reject`],
-    /// and [`NonFiniteFloatPolicy::AsString`] values override the legacy flag.
+    /// preserving rejection in `deserialize_any` by default and string conversion when
+    /// that legacy flag is false. Any explicit [`NonFiniteFloatPolicy`] value overrides
+    /// the legacy flag.
     ///
-    /// `PassThrough` lets float-capable visitors preserve non-finite values, including
-    /// untagged enums and flattened float fields. `serde_json::Value` instead converts
-    /// them to `Null` without an error. `Reject` prevents that loss; `AsString` passes
-    /// canonical strings (`.nan`, `.inf`, `-.inf`) to the visitor.
+    /// - `PassThrough` lets float-capable visitors preserve non-finite values in
+    ///   `deserialize_any`, including untagged enums and flattened float fields.
+    ///   `serde_json::Value` instead converts them to `Null` without an error.
+    /// - `Reject` prevents that loss in `deserialize_any`; `AsString` passes canonical
+    ///   strings (`.nan`, `.inf`, `-.inf`) to the visitor.
+    /// - `RejectAlways` also rejects non-finite floats on direct `f32`/`f64` targets.
+    /// - `Strict` additionally rejects non-zero literals that underflow to `0.0` / `-0.0`
+    ///   for the target float type (such as `1e-400` for `f64` or `1e-50` for `f32`),
+    ///   while keeping subnormal results and literal zeros accepted.
     ///
     /// Untagged quoted scalars and `!!str` scalars remain strings under every policy.
-    /// Direct `f32`/`f64` targets are unaffected: YAML non-finite spellings remain
-    /// accepted, while overflowing decimal/exponential literals remain invalid.
+    /// Under `PassThrough`, `Reject`, and `AsString`, direct `f32`/`f64` targets are
+    /// unaffected: YAML non-finite spellings remain accepted, while overflowing
+    /// decimal/exponential literals remain invalid.
     #[cfg_attr(feature = "serde_derived_types", serde(default))]
     pub non_finite_float_policy: NonFiniteFloatPolicy,
 
@@ -1250,6 +1289,8 @@ mod tests {
             (NonFiniteFloatPolicy::PassThrough, "pass_through"),
             (NonFiniteFloatPolicy::Reject, "reject"),
             (NonFiniteFloatPolicy::AsString, "as_string"),
+            (NonFiniteFloatPolicy::RejectAlways, "reject_always"),
+            (NonFiniteFloatPolicy::Strict, "strict"),
         ] {
             let json = serde_json::to_string(&policy).unwrap();
             assert_eq!(json, format!("\"{name}\""));

@@ -241,6 +241,9 @@ fn default_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) 
         Error::NonFiniteFloat { value, .. } => Cow::Owned(format!(
             "non-finite float `{value}` rejected by the configured policy"
         )),
+        Error::FloatUnderflow { value, .. } => Cow::Owned(format!(
+            "float underflow `{value}` rejected by the configured policy"
+        )),
         Error::SerdeInvalidType {
             unexpected,
             expected,
@@ -598,6 +601,9 @@ fn user_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) -> 
         )),
         Error::NonFiniteFloat { value, .. } => {
             Cow::Owned(format!("value `{value}` is not a finite number"))
+        }
+        Error::FloatUnderflow { value, .. } => {
+            Cow::Owned(format!("value `{value}` underflows to zero"))
         }
 
         // All cases when the standard message is good enough.
@@ -1071,6 +1077,27 @@ mod tests {
     }
 
     #[test]
+    fn default_non_finite_and_underflow_messages() {
+        let formatter = DefaultMessageFormatter;
+        let non_finite = Error::NonFiniteFloat {
+            value: ".inf".to_owned(),
+            location: loc(),
+        };
+        assert_eq!(
+            formatter.format_message(&non_finite),
+            "non-finite float `.inf` rejected by the configured policy"
+        );
+        let underflow = Error::FloatUnderflow {
+            value: "1e-400".to_owned(),
+            location: loc(),
+        };
+        assert_eq!(
+            formatter.format_message(&underflow),
+            "float underflow `1e-400` rejected by the configured policy"
+        );
+    }
+
+    #[test]
     #[allow(deprecated)] // Populates the legacy msg field when constructing an alias error.
     fn default_alias_error_both_unknown() {
         let formatter = DefaultMessageFormatter;
@@ -1142,6 +1169,10 @@ mod tests {
     #[case::non_finite_float(
         Error::NonFiniteFloat { value: ".inf".to_owned(), location: loc() },
         "value `.inf` is not a finite number"
+    )]
+    #[case::float_underflow(
+        Error::FloatUnderflow { value: "1e-400".to_owned(), location: loc() },
+        "value `1e-400` underflows to zero"
     )]
     #[case::null_into_string(
         Error::NullIntoString { location: loc() },

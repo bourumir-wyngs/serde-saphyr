@@ -44,9 +44,10 @@ use crate::budget::BudgetBreach;
 use crate::de_error::budget_error;
 use crate::location::{Location, Locations};
 use crate::parse_scalars::{
-    NumericSyntax, is_signed_nan, maybe_not_string, parse_int_signed, parse_int_unsigned,
-    parse_true_false_ignore_case, parse_yaml11_bool, parse_yaml12_bool, parse_yaml12_float,
-    scalar_is_null, scalar_is_nullish, try_parse_float_incl_overflow, yaml_trim,
+    NumericSyntax, is_signed_nan, maybe_not_string, numeric_literal_is_nonzero, parse_int_signed,
+    parse_int_unsigned, parse_true_false_ignore_case, parse_yaml11_bool, parse_yaml12_bool,
+    parse_yaml12_float, scalar_is_null, scalar_is_nullish, try_parse_float_incl_overflow,
+    yaml_trim,
 };
 
 struct TupleLenExpected {
@@ -791,12 +792,12 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         }
     }
 
-    /// Read a numeric or boolean scalar, respecting its YAML tag and style.
-    fn take_typed_scalar(
+    /// Read a numeric or boolean scalar view, respecting its YAML tag and style.
+    fn take_typed_scalar_view(
         &mut self,
         expected: SfTag,
         ty: &'static str,
-    ) -> Result<(Cow<'de, str>, SfTag, Location), Error> {
+    ) -> Result<ScalarView<'de>, Error> {
         if let Some(Ev::Scalar {
             tag,
             style,
@@ -817,8 +818,60 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         // Validate the source before interpolation: Compose uses a synthetic `!`
         // to keep expansions as strings for generic visitors, while plain source
         // scalars can still fill explicitly requested numeric and boolean types.
-        let view = self.take_scalar_view()?;
+        self.take_scalar_view()
+    }
+
+    /// Read a numeric or boolean scalar, respecting its YAML tag and style.
+    fn take_typed_scalar(
+        &mut self,
+        expected: SfTag,
+        ty: &'static str,
+    ) -> Result<(Cow<'de, str>, SfTag, Location), Error> {
+        let view = self.take_typed_scalar_view(expected, ty)?;
         Ok((view.effective, view.tag, view.location))
+    }
+
+    /// Parse a direct `f32` or `f64` scalar, enforcing the configured float policy.
+    fn parse_typed_float<T>(&mut self) -> Result<T, Error>
+    where
+        T: std::str::FromStr + num_traits::Float,
+    {
+        let view = self.take_typed_scalar_view(SfTag::Float, "floating point")?;
+        let syntax = self.cfg.numeric_syntax();
+        let value: T =
+            parse_yaml12_float(view.effective.as_ref(), view.location, view.tag, syntax)?;
+        if !value.is_finite() && self.cfg.non_finite_float_policy.rejects_typed_non_finite() {
+            return Err(Error::NonFiniteFloat {
+                value: view.original.unwrap_or(view.effective).into_owned(),
+                location: view.location,
+            });
+        }
+        if self.cfg.non_finite_float_policy.rejects_underflow() && value == T::zero() {
+            let underflowed = numeric_literal_is_nonzero(&view.effective) || {
+                #[cfg(feature = "robotics")]
+                {
+                    syntax.angle_conversions
+                        && parse_yaml12_float::<f64>(
+                            view.effective.as_ref(),
+                            view.location,
+                            view.tag,
+                            syntax,
+                        )
+                        .is_ok_and(|wide| wide.is_finite() && wide != 0.0)
+                }
+                #[cfg(not(feature = "robotics"))]
+                {
+                    false
+                }
+            };
+            if underflowed {
+                return Err(Error::FloatUnderflow {
+                    value: view.original.unwrap_or(view.effective).into_owned(),
+                    location: view.location,
+                });
+            }
+        }
+        Ok(value)
     }
 
     fn take_scalar_view(&mut self) -> Result<ScalarView<'de>, Error> {
@@ -874,18 +927,28 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         visitor: V,
     ) -> Result<V::Value, Error> {
         if value.is_finite() {
+            if self.cfg.non_finite_float_policy.rejects_underflow()
+                && value == 0.0
+                && numeric_literal_is_nonzero(&view.effective)
+            {
+                return Err(Error::FloatUnderflow {
+                    value: view.original.unwrap_or(view.effective).into_owned(),
+                    location: view.location,
+                });
+            }
             return visitor.visit_f64(value);
         }
         match self.cfg.non_finite_float_policy {
             NonFiniteFloatPolicy::PassThrough => visitor.visit_f64(value),
             // Cfg resolves the compatibility default; an unconfigured policy otherwise
             // has the same behavior as Reject.
-            NonFiniteFloatPolicy::Default | NonFiniteFloatPolicy::Reject => {
-                Err(Error::NonFiniteFloat {
-                    value: view.original.unwrap_or(view.effective).into_owned(),
-                    location: view.location,
-                })
-            }
+            NonFiniteFloatPolicy::Default
+            | NonFiniteFloatPolicy::Reject
+            | NonFiniteFloatPolicy::RejectAlways
+            | NonFiniteFloatPolicy::Strict => Err(Error::NonFiniteFloat {
+                value: view.original.unwrap_or(view.effective).into_owned(),
+                location: view.location,
+            }),
             NonFiniteFloatPolicy::AsString => {
                 let canonical = if value.is_nan() {
                     ".nan"
@@ -1312,14 +1375,12 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
 
     /// Parse a 32-bit float (supports YAML 1.2 `+.inf`, `-.inf`, `.nan`).
     fn deserialize_f32<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        let (s, tag, location) = self.take_typed_scalar(SfTag::Float, "floating point")?;
-        let v: f32 = parse_yaml12_float(s.as_ref(), location, tag, self.cfg.numeric_syntax())?;
+        let v: f32 = self.parse_typed_float()?;
         visitor.visit_f32(v)
     }
     /// Parse a 64-bit float (supports YAML 1.2 `+.inf`, `-.inf`, `.nan`).
     fn deserialize_f64<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        let (s, tag, location) = self.take_typed_scalar(SfTag::Float, "floating point")?;
-        let v: f64 = parse_yaml12_float(s.as_ref(), location, tag, self.cfg.numeric_syntax())?;
+        let v: f64 = self.parse_typed_float()?;
         visitor.visit_f64(v)
     }
 

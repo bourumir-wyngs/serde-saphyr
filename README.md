@@ -47,7 +47,7 @@ See [release history](https://github.com/bourumir-wyngs/serde-saphyr/releases) o
 - **Serializer supports emitting anchors** (Rc, Arc, Weak) if they are properly wrapped (see below).
 - **Declarative validation with optional [`validator`](https://crates.io/crates/validator) ([example](https://github.com/bourumir-wyngs/serde-saphyr/blob/master/examples/validator_validate.rs))** or **[`garde`](https://crates.io/crates/garde)** ([example](https://github.com/bourumir-wyngs/serde-saphyr/blob/master/examples/garde_validate.rs)).
 - **Optional [`miette`](https://crates.io/crates/miette)** ([example](https://github.com/bourumir-wyngs/serde-saphyr/blob/master/examples/miette.rs)) integration for more advanced error reporting.
-- **serde_json::Value** is supported when parsing without a target structure (non-finite floats are rejected by default; `NonFiniteFloatPolicy` can instead preserve them as strings or pass them to the visitor).
+- **serde_json::Value** is supported when parsing without a target structure (non-finite floats are rejected by default; `NonFiniteFloatPolicy` can also preserve them as strings, pass them through, reject them on typed `f32`/`f64` targets, or additionally reject underflow to zero).
 - **[Serializer](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Serializer.html)** and **[Deserializer](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Deserializer.html)** are public (due to how it's implemented, Deserializer is available in the closure only).
 - Serialized floats are official YAML floats.
 - Correct handling for JSON-style Unicode surrogate pairs.
@@ -983,9 +983,11 @@ Set `Options::non_finite_float_policy` to choose how these values are delivered:
 
 | Policy | Behavior |
 | --- | --- |
-| `Reject` | Rejects non-finite floats; this is the default behavior. |
-| `AsString` | Passes canonical strings (`".nan"`, `".inf"`, `"-.inf"`) to the visitor. |
-| `PassThrough` | Passes actual non-finite floats to the visitor. JSON's `Value` visitor converts them to `Null` without an error. |
+| `Reject` | Rejects non-finite floats in `deserialize_any`; this is the default behavior. Direct `f32`/`f64` targets are unaffected. |
+| `AsString` | Passes canonical strings (`".nan"`, `".inf"`, `"-.inf"`) to the visitor in `deserialize_any`. Direct `f32`/`f64` targets are unaffected. |
+| `PassThrough` | Passes actual non-finite floats to the visitor in `deserialize_any`. JSON's `Value` visitor converts them to `Null` without an error. Direct `f32`/`f64` targets are unaffected. |
+| `RejectAlways` | Rejects non-finite floats both in `deserialize_any` and when deserializing directly into `f32`/`f64` targets. |
+| `Strict` | Everything `RejectAlways` does, plus rejects non-zero literals that underflow to `0.0`/`-0.0` for the target float type (such as `1e-400` for `f64` or `1e-50` for `f32`). Subnormal results (such as `1e-320` for `f64` or `1e-40` for `f32`) and literal zeros (`0`, `0.0`, `-0.0`, `0e10`, `0.000e-5`) remain accepted. |
 
 For example, to preserve non-finite values as strings in JSON:
 
@@ -999,10 +1001,16 @@ let value: serde_json::Value = from_str_with_options("value: .NaN", options).unw
 assert_eq!(value["value"], ".nan");
 ```
 
-Overflowing literals such as `1e999` follow the same policy: `Reject` returns an error,
-`AsString` produces `".inf"`, and `PassThrough` sends infinity to the visitor. Untagged quoted
-scalars and `!!str` scalars remain strings. Direct `f32`/`f64` targets are unaffected: they accept
-YAML non-finite spellings and reject overflowing decimal literals.
+Overflowing literals such as `1e999` follow the same policy in `deserialize_any`: `Reject`,
+`RejectAlways`, and `Strict` return an error, `AsString` produces `".inf"`, and `PassThrough`
+sends infinity to the visitor. Untagged quoted scalars and `!!str` scalars remain strings.
+Under `PassThrough`, `Reject`, and `AsString`, direct `f32`/`f64` targets are unaffected: they
+accept YAML non-finite spellings and reject overflowing decimal literals. Under `RejectAlways`
+and `Strict`, direct `f32`/`f64` targets reject YAML non-finite spellings with
+`Error::NonFiniteFloat`; under `Strict`, non-zero literals that round to zero for the target
+type return `Error::FloatUnderflow`. Buffered Serde paths (`#[serde(untagged)]`,
+`#[serde(flatten)]`) deserialize through `deserialize_any` as `f64`, so `f32`-specific underflow
+(such as `1e-50`) is checked only on direct `f32` targets.
 
 The YAML 1.2 Core schema allows a sign on `.inf` only, so plain `+.nan` and `-.nan` infer as
 strings under every policy. These spellings also remain valid unquoted string values and

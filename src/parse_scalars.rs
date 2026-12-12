@@ -635,6 +635,117 @@ pub(crate) fn try_parse_float_incl_overflow(
     }
 }
 
+/// Return whether `s` is a single numeric literal whose mathematical value is non-zero.
+///
+/// Inspects the literal's mantissa directly without re-formatting. Handles optional ASCII
+/// whitespace, leading signs (`+`/`-`), explicit radix prefixes (`0x`/`0o`/`0b`, either case),
+/// underscore digit separators, decimal points, and decimal exponents (`e`/`E`).
+/// Non-literal expressions (such as robotics arithmetic or sexagesimal values) return `false`.
+#[cfg(feature = "deserialize")]
+pub(crate) fn numeric_literal_is_nonzero(s: &str) -> bool {
+    let t = yaml_trim(s);
+    let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
+
+    if let Some(hex) = unsigned
+        .strip_prefix("0x")
+        .or_else(|| unsigned.strip_prefix("0X"))
+    {
+        let mut saw_digit = false;
+        let mut nonzero = false;
+        for b in hex.bytes() {
+            match b {
+                b'0' => saw_digit = true,
+                b'1'..=b'9' | b'a'..=b'f' | b'A'..=b'F' => {
+                    saw_digit = true;
+                    nonzero = true;
+                }
+                b'_' => {}
+                _ => return false,
+            }
+        }
+        return saw_digit && nonzero;
+    }
+
+    if let Some(oct) = unsigned
+        .strip_prefix("0o")
+        .or_else(|| unsigned.strip_prefix("0O"))
+    {
+        let mut saw_digit = false;
+        let mut nonzero = false;
+        for b in oct.bytes() {
+            match b {
+                b'0' => saw_digit = true,
+                b'1'..=b'7' => {
+                    saw_digit = true;
+                    nonzero = true;
+                }
+                b'_' => {}
+                _ => return false,
+            }
+        }
+        return saw_digit && nonzero;
+    }
+
+    if let Some(bin) = unsigned
+        .strip_prefix("0b")
+        .or_else(|| unsigned.strip_prefix("0B"))
+    {
+        let mut saw_digit = false;
+        let mut nonzero = false;
+        for b in bin.bytes() {
+            match b {
+                b'0' => saw_digit = true,
+                b'1' => {
+                    saw_digit = true;
+                    nonzero = true;
+                }
+                b'_' => {}
+                _ => return false,
+            }
+        }
+        return saw_digit && nonzero;
+    }
+
+    // Decimal integer or floating-point literal (including legacy octal digits).
+    // Split off any exponent so exponent digits never affect the mantissa check.
+    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+        Some(idx) => (&unsigned[..idx], Some(&unsigned[idx + 1..])),
+        None => (unsigned, None),
+    };
+
+    if let Some(exp) = exponent {
+        let exp_digits = exp.strip_prefix(['+', '-']).unwrap_or(exp);
+        let mut saw_exp_digit = false;
+        for b in exp_digits.bytes() {
+            match b {
+                b'0'..=b'9' => saw_exp_digit = true,
+                b'_' => {}
+                _ => return false,
+            }
+        }
+        if !saw_exp_digit {
+            return false;
+        }
+    }
+
+    let mut saw_digit = false;
+    let mut saw_dot = false;
+    let mut nonzero = false;
+    for b in mantissa.bytes() {
+        match b {
+            b'0' => saw_digit = true,
+            b'1'..=b'9' => {
+                saw_digit = true;
+                nonzero = true;
+            }
+            b'.' if !saw_dot => saw_dot = true,
+            b'_' => {}
+            _ => return false,
+        }
+    }
+    saw_digit && nonzero
+}
+
 /// Return whether trimmed scalar text is a signed NaN spelling that YAML Core treats as a string.
 #[cfg(feature = "deserialize")]
 #[inline]
@@ -1016,5 +1127,59 @@ mod tests {
         let val: f32 =
             parse_yaml12_float("-0.0", loc(), SfTag::None, NumericSyntax::default()).unwrap();
         assert_eq!(val.to_bits(), (-0.0f32).to_bits());
+    }
+
+    #[rstest]
+    #[case("1e-400", true)]
+    #[case("-1e-400", true)]
+    #[case("+1e-400", true)]
+    #[case("1e-50", true)]
+    #[case("0.0001e-350", true)]
+    #[case(".1e-400", true)]
+    #[case("1.e-400", true)]
+    #[case(" 1_0.0_1e-4_00 \n", true)]
+    #[case("0x1", true)]
+    #[case("-0X0_a", true)]
+    #[case("0o7", true)]
+    #[case("0b10", true)]
+    #[case("0", false)]
+    #[case("-0", false)]
+    #[case("+0", false)]
+    #[case("0.0", false)]
+    #[case("-0.0", false)]
+    #[case("+0.0", false)]
+    #[case(".0", false)]
+    #[case("0.", false)]
+    #[case("0e10", false)]
+    #[case("0e-400", false)]
+    #[case("0.000e-5", false)]
+    #[case("-0.000E+999", false)]
+    #[case("0_0.0_0e-4_00", false)]
+    #[case("00", false)]
+    #[case("-0_0", false)]
+    #[case("0x0", false)]
+    #[case("-0x0_0", false)]
+    #[case("+0X0", false)]
+    #[case("0o0", false)]
+    #[case("-0O0_0", false)]
+    #[case("0b0", false)]
+    #[case("-0B0_0", false)]
+    #[case(".inf", false)]
+    #[case(".nan", false)]
+    #[case("1 - 1", false)]
+    #[case("0:0:0", false)]
+    #[case("deg(0)", false)]
+    #[case("", false)]
+    #[case(".", false)]
+    #[case("1e", false)]
+    fn numeric_literal_is_nonzero_classifies_mantissa_directly(
+        #[case] input: &str,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(
+            numeric_literal_is_nonzero(input),
+            expected,
+            "input={input:?}"
+        );
     }
 }
