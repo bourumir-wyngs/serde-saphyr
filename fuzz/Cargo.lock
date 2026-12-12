@@ -109,8 +109,9 @@ dependencies = [
 
 [[package]]
 name = "granit-parser"
-version = "3.0.1"
-source = "git+https://github.com/bourumir-wyngs/granit-parser?rev=5693631ff189803859ebfd0675e797278d0fe680#5693631ff189803859ebfd0675e797278d0fe680"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bfca8de6ceb4723d6793dd7af8e5afbcff4232e619b4314bb060ed80e36e477c"
 dependencies = [
  "arraydeque",
  "smallvec",
@@ -223,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "serde-saphyr"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "annotate-snippets",
  "base64",
