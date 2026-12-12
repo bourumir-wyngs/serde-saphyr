@@ -110,7 +110,7 @@ dependencies = [
 [[package]]
 name = "granit-parser"
 version = "3.0.1"
-source = "git+https://github.com/bourumir-wyngs/granit-parser?rev=43bf39ef6930995c6b4f836c58939e196b48ceb5#43bf39ef6930995c6b4f836c58939e196b48ceb5"
+source = "git+https://github.com/bourumir-wyngs/granit-parser?rev=5693631ff189803859ebfd0675e797278d0fe680#5693631ff189803859ebfd0675e797278d0fe680"
 dependencies = [
  "arraydeque",
  "smallvec",
