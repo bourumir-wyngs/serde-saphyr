@@ -139,11 +139,25 @@ fn streaming_reader_stops_after_a_depth_breach() {
     // A depth breach is recorded in the budget, so the reader ends instead of
     // recovering at the next document, as it does for parser-level budget breaches.
     let mut reader = std::io::Cursor::new(b"7\n---\n8\n".to_vec());
-    let mut iter = serde_saphyr::read_with_options::<_, Outer>(&mut reader, with_max_depth(1));
+    let reports = std::rc::Rc::new(std::cell::Cell::new(0));
+    let capture = std::rc::Rc::clone(&reports);
+    let options = with_max_depth(1).with_budget_report(move |report| {
+        assert!(matches!(
+            report.breached,
+            Some(BudgetBreach::Depth { depth: 2 })
+        ));
+        capture.set(capture.get() + 1);
+    });
+    let mut iter = serde_saphyr::read_with_options::<_, Outer>(&mut reader, options);
 
     let first = iter.next().expect("expected first result");
     let err = first.expect_err("first document should fail");
     assert_eq!(depth_breach(&err), Some(2), "got {err:?}");
+    assert_eq!(
+        reports.get(),
+        1,
+        "a terminal breach immediately delivers its report"
+    );
     assert!(
         iter.next().is_none(),
         "iterator should stop after the depth breach"

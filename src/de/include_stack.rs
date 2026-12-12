@@ -85,6 +85,17 @@ impl<'input> ParserStack<'input> {
             resolved_sources: HashMap::new(),
         }
     }
+
+    pub(crate) fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
+        // Attribute errors while seeking the next document to the root source.
+        if let Some(root) = self.inner.source_ids().next().flatten() {
+            self.current_source_id = u32::try_from(root.0).unwrap_or(0);
+        }
+        let result = self.inner.proceed_next_document();
+        self.sync_source_tracking(self.inner.depth());
+        result
+    }
+
     pub fn set_resolver(
         &mut self,
         resolver: impl FnMut(
@@ -96,6 +107,9 @@ impl<'input> ParserStack<'input> {
     }
     pub fn has_resolver(&self) -> bool {
         self.include_resolver.is_some()
+    }
+    pub(crate) fn has_active_include(&self) -> bool {
+        self.inner.depth() > 1
     }
     pub fn push_stream_parser(
         &mut self,
@@ -1383,10 +1397,14 @@ selected: &selected
     }
 
     #[test]
-    fn source_identity_survives_error_and_stream_end_pops() {
+    fn source_identity_survives_child_error_recovery_and_stream_end() {
         let reader_bytes_read = Rc::new(Cell::new(0));
         let mut stack = ParserStack::new(reader_bytes_read, &crate::Budget::default());
-        push_test_str_parser(&mut stack, Parser::new_from_str("root: 1\n"), "same.yaml");
+        push_test_str_parser(
+            &mut stack,
+            Parser::new_from_str("first\n---\nsecond\n"),
+            "same.yaml",
+        );
         push_test_str_parser(&mut stack, Parser::new_from_str("broken: [\n"), "same.yaml");
 
         let error = stack.by_ref().find_map(Result::err);
@@ -1395,20 +1413,24 @@ selected: &selected
         assert_eq!(stack.current_source_id(), 2);
         assert_eq!(stack.recorded_source_chain(2).len(), 2);
 
-        // Stack iteration is terminal after a syntax error. Check normal EOF on
-        // a separate stack, where the root parser is popped before StreamEnd.
-        let reader_bytes_read = Rc::new(Cell::new(0));
-        let mut stack = ParserStack::new(reader_bytes_read, &crate::Budget::default());
-        push_test_str_parser(&mut stack, Parser::new_from_str("root: 1\n"), "same.yaml");
+        // Iteration stops until the caller skips the failed root document.
+        assert!(stack.next().is_none());
+        assert!(stack.proceed_next_document().unwrap());
+        assert_eq!(stack.current_source_id(), 1);
+
+        let mut scalars = Vec::new();
         let mut saw_end = false;
         while let Some(item) = stack.next() {
             let (event, _) = item.expect("the root parser remains valid");
             assert_eq!(stack.current_source_id(), 1);
-            if matches!(event, Event::StreamEnd { .. }) {
+            if let Event::Scalar { value, .. } = event {
+                scalars.push(value);
+            } else if matches!(event, Event::StreamEnd { .. }) {
                 assert_eq!(stack.inner.depth(), 0);
                 saw_end = true;
             }
         }
+        assert_eq!(scalars, ["second"]);
         assert!(saw_end);
         assert_eq!(stack.current_source_id(), 0);
     }

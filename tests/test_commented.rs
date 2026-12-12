@@ -566,6 +566,31 @@ fn nested_commented_root_leaves_next_documents_error_for_next_read() {
 }
 
 #[test]
+fn rejected_commented_root_preserves_the_next_documents_syntax_error() {
+    #[derive(Debug, Deserialize, PartialEq)]
+    #[serde(try_from = "Commented<String>")]
+    struct Number(u8);
+
+    impl TryFrom<Commented<String>> for Number {
+        type Error = std::num::ParseIntError;
+
+        fn try_from(value: Commented<String>) -> Result<Self, Self::Error> {
+            value.0.parse().map(Self)
+        }
+    }
+
+    // Collecting the trailing comment consumes the first document's end marker
+    // before Number rejects its value. The next error belongs to another document.
+    let mut input = b"invalid # tail\n...\n@bad\n---\n42\n".as_slice();
+    let mut docs = serde_saphyr::read::<_, Number>(&mut input);
+    assert!(docs.next().unwrap().is_err());
+    let syntax = docs.next().unwrap().unwrap_err();
+    assert_eq!(syntax.location().unwrap().line(), 3);
+    assert_eq!(docs.next().unwrap().unwrap(), Number(42));
+    assert!(docs.next().is_none());
+}
+
+#[test]
 fn commented_deserialize_root_map_leading_comment_belongs_to_container() {
     #[derive(Debug, Deserialize, PartialEq)]
     struct Inner {

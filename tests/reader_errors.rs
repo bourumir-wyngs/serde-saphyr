@@ -92,7 +92,8 @@ fn from_reader_propagates_io_error() {
 #[cfg_attr(feature = "validator", derive(validator::Validate))]
 struct Simple {
     #[allow(dead_code)]
-    #[cfg_attr(feature = "garde", garde(skip))]
+    #[cfg_attr(feature = "garde", garde(range(min = 1)))]
+    #[cfg_attr(feature = "validator", validate(range(min = 1)))]
     id: u8,
 }
 
@@ -121,6 +122,71 @@ fn assert_invalid_options_before_reading(options: serde_saphyr::Options) {
 
 #[cfg(any(feature = "garde", feature = "validator"))]
 #[test]
+fn validating_readers_continue_after_syntax_and_validation_errors() {
+    fn check(mut documents: impl Iterator<Item = Result<Simple, Error>>) {
+        let syntax = documents.next().unwrap().unwrap_err();
+        assert_eq!(syntax.location().unwrap().line(), 1);
+
+        let validation = documents.next().unwrap().unwrap_err();
+        assert!(matches!(
+            validation.without_snippet(),
+            Error::ValidationError { .. }
+        ));
+        assert_eq!(validation.location().unwrap().line(), 3);
+        assert!(validation.to_string().contains("3 | id: 0"));
+
+        assert_eq!(documents.next().unwrap().unwrap().id, 7);
+        assert!(documents.next().is_none());
+    }
+
+    let yaml = b"id: \"\\q\"\n---\nid: 0\n---\nid: 7\n";
+    #[cfg(feature = "garde")]
+    check(serde_saphyr::read_valid(&mut yaml.as_slice()));
+    #[cfg(feature = "validator")]
+    check(serde_saphyr::read_validate(&mut yaml.as_slice()));
+}
+
+#[cfg(all(feature = "include", any(feature = "garde", feature = "validator")))]
+#[test]
+fn validating_readers_reject_a_multi_document_root_include_before_yielding() {
+    fn check(mut documents: impl Iterator<Item = Result<Simple, Error>>) {
+        for source_id in [2, 3] {
+            let error = documents.next().unwrap().unwrap_err();
+            assert!(matches!(
+                error.without_snippet(),
+                Error::MultipleDocuments { .. }
+            ));
+            let location = error.location().unwrap();
+            assert_eq!((location.source_id(), location.line()), (source_id, 2));
+        }
+        assert_eq!(documents.next().unwrap().unwrap().id, 7);
+        assert!(documents.next().is_none());
+    }
+
+    let options = serde_saphyr::options! {}.with_include_resolver(|req| {
+        // Neither a valid value nor a validation error should escape the bad include.
+        let id = if req.spec == "valid.yaml" { 1 } else { 0 };
+        Ok(serde_saphyr::ResolvedInclude::new(
+            req.spec,
+            req.spec,
+            serde_saphyr::InputSource::from_string(format!("id: {id}\n...\n---\nid: 2\n")),
+        ))
+    });
+    let yaml = b"!include valid.yaml\n--- !include invalid.yaml\n---\nid: 7\n";
+    #[cfg(feature = "garde")]
+    check(serde_saphyr::read_with_options_valid(
+        &mut yaml.as_slice(),
+        options.clone(),
+    ));
+    #[cfg(feature = "validator")]
+    check(serde_saphyr::read_with_options_validate(
+        &mut yaml.as_slice(),
+        options,
+    ));
+}
+
+#[cfg(any(feature = "garde", feature = "validator"))]
+#[test]
 fn validating_readers_reject_invalid_indentation_without_reading() {
     assert_invalid_options_before_reading(serde_saphyr::options! {
         require_indent: serde_saphyr::RequireIndent::Divisible(0),
@@ -134,6 +200,29 @@ fn validating_readers_reject_unavailable_conversions_without_reading() {
     assert_invalid_options_before_reading(serde_saphyr::options! {
         angle_conversions: enabled,
     });
+}
+
+#[cfg(feature = "include")]
+#[test]
+fn late_io_error_in_root_include_prevents_success_and_ends_iteration() {
+    let options = serde_saphyr::options! {}.with_include_resolver(|req| {
+        let reader = ErrorAfterPrefix::new(
+            b"first\n...\n# trailing comment after the included value\n",
+            injected_error(io::ErrorKind::ConnectionReset),
+        );
+        Ok(serde_saphyr::ResolvedInclude::new(
+            req.spec,
+            req.spec,
+            serde_saphyr::InputSource::from_reader(reader),
+        ))
+    });
+    let mut input = b"!include broken.yaml\n---\nlast\n".as_slice();
+    let mut docs = serde_saphyr::read_with_options::<_, String>(&mut input, options);
+    assert_injected_io_error(
+        docs.next().unwrap().unwrap_err(),
+        io::ErrorKind::ConnectionReset,
+    );
+    assert!(docs.next().is_none());
 }
 
 #[test]

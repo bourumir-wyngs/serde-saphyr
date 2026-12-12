@@ -1527,19 +1527,6 @@ impl Error {
         }
     }
 
-    /// Whether a persistent interpolation-budget breach ended this operation,
-    /// including errors wrapped with alias locations or source snippets.
-    pub(crate) fn is_property_interpolation_budget_breach(&self) -> bool {
-        matches!(
-            original_error(self),
-            Error::Budget {
-                breach: BudgetBreach::PropertyExpansionDepth { .. }
-                    | BudgetBreach::PropertyInterpolationWork { .. },
-                ..
-            }
-        )
-    }
-
     /// Returns the [`BudgetBreach`] carried by [`Error::Budget`], including through
     /// any [`Error::AliasError`] and [`Error::WithSnippet`] wrappers.
     ///
