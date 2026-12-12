@@ -42,7 +42,8 @@ use crate::{
 /// Notes:
 /// - `serde-saphyr::Error` intentionally does not retain the full input text.
 ///   This helper owns a copy of `source` to build a standalone `miette::Report`.
-/// - If the error has no known location/span, the report will not include labels.
+/// - Ordinary errors show the message in the headline and underline the offending span
+///   when its location is known.
 /// - Built-in formatters include I/O causes in the report message, since the report
 ///   does not retain the original error's source chain. Custom formatters control
 ///   their complete message through [`MessageFormatter::format_standalone_message`].
@@ -461,10 +462,7 @@ fn build_diagnostic(
             };
 
             if let Some(span) = span {
-                labels.push(LabeledSpan::new_with_span(
-                    Some(render_message_text(formatter, other).into_owned()),
-                    span,
-                ));
+                labels.push(LabeledSpan::underline(span));
             }
 
             ErrorDiagnostic {
