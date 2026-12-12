@@ -1404,17 +1404,8 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             // anchor would leak onto the next scalar.
             self.write_scalar_prefix_if_anchor()?;
 
-            // Compute the indentation indicator N for block scalars.
-            //
-            // Per YAML 1.2 8.1.1.1, the indicator is the *additional* indentation steps
-            // beyond the parent node's indentation level — NOT the absolute column count.
-            // Since our body is exactly one serializer depth (i.e. `indent_step` spaces)
-            // deeper than its parent, the indicator is simply `indent_step`.
-            //
-            // We only emit it when the first non-empty content line has leading whitespace,
-            // which would otherwise prevent automatic indentation detection by the parser.
-            // The body is one `indent_step` deeper than the parent node, and the indicator is
-            // relative to the parent's indentation. For a value in a map opened after `- `,
+            // The indicator counts spaces relative to the parent (YAML 1.2 §8.1.1.1).
+            // The body is one `indent_step` deeper. In a map opened after `- `,
             // the keys sit two columns past the dash, not at `base * indent_step`: measure
             // from (and indent past) that column.
             let parent_column = match (was_map_value, self.state.current_map_key_column) {
@@ -1426,16 +1417,10 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
                 .ok_or_else(|| Error::custom("serializer indentation exceeds usize"))?;
             let indent_n = self.settings.indent_step;
 
-            // Check if we need an explicit indentation indicator.
-            // Required when the first non-empty line has leading whitespace.
-            let content_trimmed = v.trim_end_matches('\n');
-            let first_line_spaces = self::wrapping::first_line_leading_spaces(content_trimmed);
-            let needs_indicator = first_line_spaces > 0;
-
             // Resolve the indicator digit up front. If the helper rejects `indent_n`
             // (i.e. outside the YAML 1.2 `[1-9]` grammar), fall back to quoting.
             // Anchor prefix is already written above, so don't call it again here.
-            let indicator_digit = if needs_indicator {
+            let indicator_digit = if wrapping::needs_indent_indicator(v) {
                 let Ok(digit) = block_indent_indicator_digit(indent_n) else {
                     self.write_plain_or_quoted_value(v)?;
                     self.write_end_of_scalar()?;

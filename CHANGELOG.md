@@ -12,6 +12,9 @@
 
 ## 3.0.1 Unreleased
 
+- The writer now emits an explicit indentation indicator (for example, `|2-`)
+  when the first non-empty line of a block scalar starts with a tab. This lets
+  libyaml read the tab as content.
 - `!!timestamp` can be parsed into a `String`.
 
 - Treat local `!time`, `!degrees`, and `!radians` as unknown application tags
