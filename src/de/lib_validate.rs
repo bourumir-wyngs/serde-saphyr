@@ -365,7 +365,8 @@ where
 }
 
 /// Create an iterator over validated YAML documents from a reader.
-/// Null-document handling follows [`read_with_options_valid`].
+/// Null handling and error recovery follow [`read_with_options_valid`].
+/// After a syntax error, a later `Ok` can contain a fragment of the failed document.
 /// Root streamed input gets snippets on a best-effort basis; included text sources retain full
 /// snippets, while included reader sources may not have snippet text available.
 #[cfg(feature = "garde")]
@@ -398,7 +399,6 @@ where
         src: LiveEvents<'a>, // borrows from `reader`
         cfg: crate::de::Cfg,
         validate: F,
-        finished: bool,
         _marker: std::marker::PhantomData<T>,
     }
 
@@ -411,71 +411,42 @@ where
         type Item = Result<T, Error>;
 
         fn next(&mut self) -> Option<Self::Item> {
-            if self.finished {
-                return None;
-            }
             loop {
-                match self.src.peek() {
-                    Ok(Some(_)) => {
-                        let mut recorder = crate::path_map::PathRecorder::new();
-                        let validate = &self.validate;
-                        let value_res = run_with_document_scope(
-                            &mut self.src,
-                            |src| {
-                                let Some(value) = with_root_redaction_unless_null(
-                                    crate::de::YamlDeserializer::new_with_path_recorder(
-                                        src,
-                                        self.cfg,
-                                        &mut recorder,
-                                    ),
-                                    T::deserialize,
-                                )?
-                                else {
-                                    return Ok(None);
-                                };
-                                validate(&value, &recorder.map)?;
-                                Ok(Some(value))
-                            },
-                            |e, src| self.snippet_ctx.attach_snippet(e, src),
-                            |_| false,
-                        );
-                        let value = match value_res {
-                            Ok(Some(v)) => v,
-                            Ok(None) => continue,
-                            // Validation runs after the complete value has been read.
-                            // Resume from the same cursor as for a valid document.
-                            Err(e) if e.without_snippet().is_validation_error() => {
-                                return Some(Err(e));
-                            }
-                            Err(e) if e.is_property_interpolation_budget_breach() => {
-                                self.finished = true;
-                                let _ = self.src.finish();
-                                return Some(Err(e));
-                            }
-                            Err(e) => {
-                                // After a deserialization error, skip remaining events in the
-                                // current document and try to recover at the next document boundary.
-                                if !self.src.skip_to_next_document() {
-                                    self.finished = true;
-                                    let _ = self.src.finish();
-                                }
-                                return Some(Err(e));
-                            }
-                        };
-
-                        return Some(Ok(value));
-                    }
-                    Ok(None) => {
-                        self.finished = true;
-                        if let Err(e) = self.src.finish() {
-                            return Some(Err(self.snippet_ctx.attach_snippet(e, &self.src)));
+                match self.src.next_stream_document() {
+                    Ok(true) => {}
+                    Ok(false) => return None,
+                    Err(e) => return Some(Err(self.snippet_ctx.attach_snippet(e, &self.src))),
+                }
+                let mut recorder = crate::path_map::PathRecorder::new();
+                let value = run_with_document_scope(
+                    &mut self.src,
+                    |src| {
+                        let value = with_root_redaction_unless_null(
+                            crate::de::YamlDeserializer::new_with_path_recorder(
+                                src,
+                                self.cfg,
+                                &mut recorder,
+                            ),
+                            T::deserialize,
+                        )?;
+                        src.finish_root_include()?;
+                        if let Some(value) = &value {
+                            (self.validate)(value, &recorder.map)?;
                         }
-                        return None;
-                    }
-                    Err(e) => {
-                        self.finished = true;
-                        let _ = self.src.finish();
-                        return Some(Err(self.snippet_ctx.attach_snippet(e, &self.src)));
+                        Ok(value)
+                    },
+                    |e, src| self.snippet_ctx.attach_snippet(e, src),
+                    |_| false,
+                );
+                match value {
+                    Ok(Some(value)) => return Some(Ok(value)),
+                    Ok(None) => continue,
+                    Err(error) => {
+                        // Validation runs after the complete value has been read.
+                        if !error.without_snippet().is_validation_error() {
+                            self.src.abandon_stream_document(&error);
+                        }
+                        return Some(Err(error));
                     }
                 }
             }
@@ -491,7 +462,6 @@ where
         src,
         cfg,
         validate,
-        finished: false,
         _marker: std::marker::PhantomData,
     }
 }
@@ -501,6 +471,10 @@ where
 /// Empty documents, untagged plain nulls, and `!!null` documents with a null spelling are skipped.
 /// `PropertySyntax::DockerComposeWithNulls` also skips interpolated nulls. Application-tagged
 /// roots, such as `!Variant null`, are deserialized and validated.
+///
+/// Error recovery follows [`crate::read_with_options`]. After a syntax error,
+/// even a fragment of the failed document can pass validation and yield `Ok`.
+/// A validation error yields one `Err` and allows iteration to continue.
 ///
 /// Root streamed input gets snippets on a best-effort basis; included text sources retain full
 /// snippets, while included reader sources may not have snippet text available.
@@ -654,7 +628,8 @@ where
 }
 
 /// Create an iterator over validated YAML documents from a reader.
-/// Null-document handling follows [`read_with_options_validate`].
+/// Null handling and error recovery follow [`read_with_options_validate`].
+/// After a syntax error, a later `Ok` can contain a fragment of the failed document.
 /// Root streamed input gets snippets on a best-effort basis; included text sources retain full
 /// snippets, while included reader sources may not have snippet text available.
 #[cfg(feature = "validator")]
@@ -671,6 +646,10 @@ where
 /// Empty documents, untagged plain nulls, and `!!null` documents with a null spelling are skipped.
 /// `PropertySyntax::DockerComposeWithNulls` also skips interpolated nulls. Application-tagged
 /// roots, such as `!Variant null`, are deserialized and validated.
+///
+/// Error recovery follows [`crate::read_with_options`]. After a syntax error,
+/// even a fragment of the failed document can pass validation and yield `Ok`.
+/// A validation error yields one `Err` and allows iteration to continue.
 ///
 /// Root streamed input gets snippets on a best-effort basis; included text sources retain full
 /// snippets, while included reader sources may not have snippet text available.

@@ -719,6 +719,9 @@ impl BudgetEnforcer {
                     self.finalize_document()?;
                     self.report.reset();
                     self.defined_anchors.clear();
+                    // Syntax recovery can abandon collections without emitting their end events.
+                    self.depth = 0;
+                    self.containers.clear();
                 } else {
                     self.report.documents += 1;
                     if self.report.documents > self.budget.max_documents {
@@ -796,6 +799,11 @@ impl BudgetEnforcer {
         {
             self.report.breached = Some(breach.clone());
         }
+    }
+
+    /// Whether further events would return a breach already recorded for this stream.
+    pub(crate) fn has_breached(&self) -> bool {
+        self.report.breached.is_some()
     }
 
     /// Record a breach detected by a deserialization stage that shares this budget.
@@ -1394,6 +1402,34 @@ e: *A
         ));
         assert_eq!(report.aliases, 3);
         assert_eq!(report.anchors, 1);
+    }
+
+    #[test]
+    fn recovered_documents_do_not_inherit_an_unclosed_mapping() {
+        use granit_parser::StructureStyle;
+
+        let budget = Budget {
+            max_depth: 1,
+            max_merge_keys: 0,
+            ..Budget::default()
+        };
+        let mut enforcer =
+            BudgetEnforcer::new(budget, EnforcingPolicy::PerDocument, MergeKeyPolicy::Merge);
+        for event in [
+            Event::document_start(true, None),
+            Event::mapping_start(StructureStyle::Block, 0, None),
+            // Recovery abandons this mapping without emitting a matching end event.
+            Event::document_start(true, None),
+            Event::new_scalar("<<".into(), ScalarStyle::plain(), 0, None),
+            Event::document_end(),
+            Event::document_start(true, None),
+            Event::sequence_start(StructureStyle::Flow, 0, None),
+            Event::sequence_end(),
+            Event::document_end(),
+        ] {
+            enforcer.observe(&event).unwrap();
+        }
+        assert_eq!(enforcer.finalize().max_depth, 1);
     }
 
     #[test]

@@ -9,6 +9,18 @@
   the original error through `std::error::Error::source` and downcast it. The updated
   [serde_path_to_error example](examples/serde_path_to_error.rs) uses
   `with_locations` to keep YAML snippets alongside the Serde field path.
+- **Changed streaming error recovery.** Previously, the first YAML syntax error
+  ended iteration. Now `read`, `read_with_options`, `read_valid`,
+  `read_with_options_valid`, `read_validate` and `read_with_options_validate`
+  try to resume at the next recognizable document boundary when called again.
+  **Callers that skip errors may receive fragments of malformed documents as
+  `Ok` values.** Stop at the first error if fragments are unacceptable.
+  Rejected tags and unresolved includes now allow recovery at the document
+  root as well as inside collections. Any budget breach still ends iteration,
+  including a per-document limit.
+- Fixed streaming readers returning the first value of a multi-document
+  root `!include` before reporting the error. They now reject the include
+  before validation and resume at the next outer document.
 
 ## 3.0.1 Unreleased
 

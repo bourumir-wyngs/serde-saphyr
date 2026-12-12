@@ -1,8 +1,5 @@
-#![cfg(all(feature = "serialize", feature = "deserialize"))]
+#![cfg(feature = "deserialize")]
 //! Tests for streaming reader error recovery.
-//!
-//! These tests verify that after a deserialization error in one document,
-//! the streaming reader can recover and continue parsing subsequent documents.
 
 use serde::Deserialize;
 use std::io::Cursor;
@@ -163,4 +160,126 @@ fn streaming_recovery_respects_budget_limits_while_skipping() {
         iter.next().is_none(),
         "Iterator should stop after budget exhaustion"
     );
+}
+
+#[test]
+fn per_document_node_limit_ends_iteration() {
+    use serde_saphyr::budget::BudgetBreach;
+
+    let options = serde_saphyr::options! {
+        budget: serde_saphyr::budget! { max_nodes: 4 },
+    };
+    let mut input = b"a\n---\n[1,2,3,4,5,6]\n---\nc\n".as_slice();
+    let mut docs = serde_saphyr::read_with_options::<_, serde_json::Value>(&mut input, options);
+
+    assert_eq!(docs.next().unwrap().unwrap(), "a");
+    let error = docs.next().unwrap().unwrap_err();
+    assert!(matches!(
+        error.budget_breach(),
+        Some(BudgetBreach::Nodes { nodes: 5 })
+    ));
+    assert!(docs.next().is_none());
+}
+
+#[test]
+fn syntax_errors_are_reported_for_each_malformed_document() {
+    let yaml = concat!(
+        "text: |\n",
+        "  first\n",
+        "  ---\n",
+        "  last\n",
+        "---\n",
+        "broken: [\n",
+        "---\n",
+        "bad: \"\\q\"\n",
+        "  ---\n",
+        "---suffix\n",
+        "--- {after: 42}\n",
+    );
+    let mut reader = yaml.as_bytes();
+    let mut docs = serde_saphyr::read::<_, serde_json::Value>(&mut reader);
+
+    assert_eq!(
+        docs.next().unwrap().unwrap(),
+        serde_json::json!({ "text": "first\n---\nlast\n" })
+    );
+    for line in [6, 8] {
+        let error = docs.next().expect("missing syntax error").unwrap_err();
+        assert!(matches!(
+            error.without_snippet(),
+            serde_saphyr::Error::ExternalMessage { .. }
+        ));
+        assert_eq!(error.location().unwrap().line(), line);
+    }
+    assert_eq!(
+        docs.next().unwrap().unwrap(),
+        serde_json::json!({ "after": 42 })
+    );
+    assert!(docs.next().is_none());
+    assert!(docs.next().is_none());
+}
+
+#[test]
+fn recovery_reads_past_a_syntax_error_only_on_the_next_call() {
+    use std::cell::Cell;
+    use std::io::{self, Read};
+
+    struct DisconnectedTail<'a>(&'a Cell<bool>);
+
+    impl Read for DisconnectedTail<'_> {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            assert!(
+                self.0.get(),
+                "recovery read ahead before returning the syntax error"
+            );
+            Err(io::ErrorKind::ConnectionReset.into())
+        }
+    }
+
+    let syntax_error_returned = Cell::new(false);
+    let prefix = b"@invalid\n# padding for ordinary scanner lookahead\n";
+    let mut reader = prefix
+        .as_slice()
+        .chain(DisconnectedTail(&syntax_error_returned));
+    let mut docs = serde_saphyr::read::<_, serde_json::Value>(&mut reader);
+
+    let syntax_error = docs.next().unwrap().unwrap_err();
+    let location = syntax_error.location().unwrap();
+    assert_eq!((location.line(), location.column()), (1, 1));
+    syntax_error_returned.set(true);
+
+    let io_error = docs
+        .next()
+        .expect("I/O failure during recovery")
+        .unwrap_err();
+    assert!(matches!(
+        io_error.without_snippet(),
+        serde_saphyr::Error::IOError { cause } if cause.kind() == io::ErrorKind::ConnectionReset
+    ));
+    assert!(docs.next().is_none());
+}
+
+#[test]
+fn recovery_discards_the_abandoned_documents_budget_depth() {
+    let yaml = concat!(
+        "items:\n",
+        "  - nested: first\n",
+        "    invalid: \"\\q\"\n",
+        "---\n",
+        "items:\n",
+        "  - nested: second\n",
+    );
+    let options = serde_saphyr::options! {
+        budget: serde_saphyr::budget! { max_depth: 3 },
+    };
+    let mut reader = yaml.as_bytes();
+    let mut docs = serde_saphyr::read_with_options::<_, serde_json::Value>(&mut reader, options);
+
+    let syntax_error = docs.next().unwrap().unwrap_err();
+    assert_eq!(syntax_error.location().unwrap().line(), 3);
+    assert_eq!(
+        docs.next().unwrap().unwrap(),
+        serde_json::json!({ "items": [{ "nested": "second" }] })
+    );
+    assert!(docs.next().is_none());
 }
