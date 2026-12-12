@@ -60,6 +60,24 @@ fn label_texts(diagnostic: &dyn Diagnostic) -> Vec<String> {
 }
 
 #[test]
+fn ordinary_error_underlines_the_scalar_without_repeating_the_headline() {
+    let yaml = "port: banana";
+    let error = serde_saphyr::from_str::<BTreeMap<String, u32>>(yaml).unwrap_err();
+    for error in [&error, error.without_snippet()] {
+        let report = serde_saphyr::miette::to_miette_report(error, yaml, "config.yaml");
+        assert_eq!(report.to_string(), "invalid u32");
+        let mut labels = report.labels().expect("the invalid scalar is underlined");
+        let label = labels.next().unwrap();
+        assert_eq!(
+            &yaml[label.offset()..label.offset() + label.len()],
+            "banana"
+        );
+        assert_eq!(label.label(), None);
+        assert!(labels.next().is_none());
+    }
+}
+
+#[test]
 fn alias_labels_and_related_titles_use_escaped_localizer_text() {
     let mut distant_yaml = String::from("base: &b\n");
     for index in 0..30 {

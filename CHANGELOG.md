@@ -2,6 +2,8 @@
 
 ## 3.1.0 Unreleased
 
+- Fixed `miette` reports repeating the error message beneath the offending YAML
+  value. Ordinary errors now show the message once and underline the same span.
 - Made `Options::emit_comments` available in every deserialization build. Set it
   to `false` to disable capture even if another dependency enables `comments`.
   Omitting it keeps the feature-dependent default, including in saved options.
