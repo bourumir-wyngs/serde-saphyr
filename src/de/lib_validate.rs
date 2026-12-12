@@ -421,19 +421,19 @@ where
                 let value = run_with_document_scope(
                     &mut self.src,
                     |src| {
-                        let Some(value) = with_root_redaction_unless_null(
+                        let value = with_root_redaction_unless_null(
                             crate::de::YamlDeserializer::new_with_path_recorder(
                                 src,
                                 self.cfg,
                                 &mut recorder,
                             ),
                             T::deserialize,
-                        )?
-                        else {
-                            return Ok(None);
-                        };
-                        (self.validate)(&value, &recorder.map)?;
-                        Ok(Some(value))
+                        )?;
+                        src.finish_root_include()?;
+                        if let Some(value) = &value {
+                            (self.validate)(value, &recorder.map)?;
+                        }
+                        Ok(value)
                     },
                     |e, src| self.snippet_ctx.attach_snippet(e, src),
                     |_| false,

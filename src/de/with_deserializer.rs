@@ -97,7 +97,12 @@ where
     run_with_document_scope(
         src,
         |src| {
-            super::deserializer::with_root_redaction_unless_null(YamlDeserializer::new(src, cfg), f)
+            let value = super::deserializer::with_root_redaction_unless_null(
+                YamlDeserializer::new(src, cfg),
+                f,
+            )?;
+            src.finish_root_include()?;
+            Ok(value)
         },
         wrap_err,
         |_| false,

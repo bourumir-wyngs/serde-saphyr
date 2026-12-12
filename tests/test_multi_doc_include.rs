@@ -28,6 +28,63 @@ fn test_multi_doc_include() {
 }
 
 #[test]
+fn streaming_rejects_multi_document_root_includes_before_yielding() {
+    use serde_saphyr::{Error, InputSource, ResolvedInclude};
+
+    let options = serde_saphyr::options! {}.with_include_resolver(|req| {
+        let source = match req.spec {
+            "multi.yaml" => InputSource::from_string("first\n---\nsecond\n".to_owned()),
+            // The inner include ends cleanly, but its parent has a second document.
+            "outer.yaml" => InputSource::from_reader(
+                b"!include inner.yaml\n...\n# trailing comment\n---\nsecond\n".as_slice(),
+            ),
+            "inner.yaml" => InputSource::from_string("first\n".to_owned()),
+            _ => panic!("unexpected include: {}", req.spec),
+        };
+        Ok(ResolvedInclude::new(req.spec, req.spec, source))
+    });
+    let mut input =
+        b"before\n--- !include multi.yaml\n--- !include outer.yaml\n---\nafter\n".as_slice();
+    let mut docs = serde_saphyr::read_with_options::<_, String>(&mut input, options);
+
+    assert_eq!(docs.next().unwrap().unwrap(), "before");
+    for source_id in [2, 3] {
+        let error = docs.next().unwrap().unwrap_err();
+        assert!(matches!(
+            error.without_snippet(),
+            Error::MultipleDocuments { .. }
+        ));
+        assert_eq!(error.location().unwrap().source_id(), source_id);
+    }
+    assert_eq!(docs.next().unwrap().unwrap(), "after");
+    assert!(docs.next().is_none());
+}
+
+#[test]
+fn valid_root_include_preserves_the_next_documents_error() {
+    let options = serde_saphyr::options! {}.with_include_resolver(|req| {
+        Ok(serde_saphyr::ResolvedInclude::new(
+            req.spec,
+            req.spec,
+            serde_saphyr::InputSource::from_string("first\n...\n# tail\n".to_owned()),
+        ))
+    });
+    let mut input = b"!include good.yaml\n---\n*missing\n---\nlast\n".as_slice();
+    let mut docs = serde_saphyr::read_with_options::<_, String>(&mut input, options);
+
+    assert_eq!(docs.next().unwrap().unwrap(), "first");
+    let error = docs.next().unwrap().unwrap_err();
+    assert!(matches!(
+        error.without_snippet(),
+        serde_saphyr::Error::UnknownAnchor { .. }
+    ));
+    let location = error.location().unwrap();
+    assert_eq!((location.source_id(), location.line()), (1, 3));
+    assert_eq!(docs.next().unwrap().unwrap(), "last");
+    assert!(docs.next().is_none());
+}
+
+#[test]
 fn streaming_recovers_after_a_missing_root_include() {
     let options = serde_saphyr::options! {}.with_include_resolver(|_| {
         Err(std::io::Error::from(std::io::ErrorKind::NotFound).into())

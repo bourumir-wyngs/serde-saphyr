@@ -1022,6 +1022,10 @@ where
 /// An indented `---` inside a block scalar remains part of its text. Subsequent
 /// errors retain their original source positions.
 ///
+/// A root `!include` must contain a single document. If it contains a second
+/// document, the iterator yields [`Error::MultipleDocuments`] and discards
+/// the included value. Recovery resumes in the outer stream.
+///
 /// Invalid options, input I/O or decoding failures, and any budget breach end
 /// iteration. This includes per-document limits such as `Budget::max_nodes`.
 ///

@@ -18,6 +18,9 @@
   Rejected tags and unresolved includes now allow recovery at the document
   root as well as inside collections. Any budget breach still ends iteration,
   including a per-document limit.
+- Fixed streaming readers returning the first value of a multi-document
+  root `!include` before reporting the error. They now reject the include
+  before validation and resume at the next outer document.
 
 ## 3.0.1 Unreleased
 

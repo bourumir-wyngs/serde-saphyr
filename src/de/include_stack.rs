@@ -108,6 +108,9 @@ impl<'input> ParserStack<'input> {
     pub fn has_resolver(&self) -> bool {
         self.include_resolver.is_some()
     }
+    pub(crate) fn has_active_include(&self) -> bool {
+        self.inner.depth() > 1
+    }
     pub fn push_stream_parser(
         &mut self,
         parser: Parser<'input, ReaderInput<'input>>,

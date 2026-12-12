@@ -1025,7 +1025,7 @@ impl<'a> LiveEvents<'a> {
     /// - Injects recorded buffers on aliases, enforcing alias-bomb hardening limits and budget.
     /// - Maintains `last_location` for better error messages.
     ///
-    /// Returns `None` at EOF, or at a document end when collecting trailing comments.
+    /// Returns `None` at EOF, or at the root document end when requested.
     fn next_impl(&mut self, stop_at_document_end: bool) -> Result<Option<Ev<'a>>, Error> {
         // 1) Serve from injected buffers first (alias replay)
         //
@@ -1434,8 +1434,8 @@ impl<'a> LiveEvents<'a> {
                     self.reset_document_state();
                     self.last_location = location;
                     if stop_at_document_end {
-                        // A trailing-comment lookup has already consumed the boundary, even
-                        // if the caller subsequently rejects this value.
+                        // Checking an include or collecting trailing comments can consume
+                        // this boundary before the caller accepts the value.
                         self.stream_state = StreamState::AtDocumentEnd;
                         return Ok(None);
                     }
@@ -1917,6 +1917,19 @@ impl LiveEvents<'_> {
         } else {
             error
         }
+    }
+
+    /// Granit checks for a second included document only after the included node.
+    /// Finish any outstanding includes before yielding the root value. Stop at
+    /// the outer `DocumentEnd` so the next root and its errors stay unread.
+    pub(crate) fn finish_root_include(&mut self) -> Result<(), Error> {
+        #[cfg(feature = "include")]
+        if let GranitParser::StreamParser(stack) = &self.parser
+            && stack.has_active_include()
+        {
+            self.fill_lookahead(true)?;
+        }
+        Ok(())
     }
 
     /// Position a streaming iterator at its next document. Recovery is deferred until the
