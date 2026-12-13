@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Sped up reader-based deserialization of ASCII input and reduced the cost of
-  retaining source lines for error snippets.
+- Reader-based deserialization now decodes complete UTF-8 characters directly
+  from the input buffer. Large reads copy only the bytes retained for error
+  snippets.
 
 ## 3.1.0 Unreleased
 
