@@ -347,7 +347,9 @@ impl<R> RingReader<R> {
 
             // Stash it so the consumer still sees the same byte stream.
             // The read-ahead cap guarantees all bytes fit in the stash.
-            self.stash.extend(chunk, |_| {});
+            self.stash.extend(chunk, |evicted| {
+                debug_assert!(evicted.is_empty(), "read-ahead evicted unread bytes");
+            });
 
             // Also record into ring for snapshot context.
             self.push_ring_bytes(chunk, abs_start);
@@ -640,6 +642,20 @@ mod tests {
     #[track_caller]
     fn assert_snapshot_offsets_consistent(s: &RecentSnapshot) {
         assert_eq!(s.end_offset, s.start_offset + s.bytes.len() as u64);
+    }
+
+    #[test]
+    fn extend_fills_free_space_and_evicts_in_the_same_span() {
+        let mut ring = FixedRingBuffer::<5>::new();
+        let mut evicted = Vec::new();
+        ring.extend(b"abcde", |bytes| evicted.extend_from_slice(bytes));
+        assert!(evicted.is_empty());
+        assert_eq!(ring.pop_front(), Some(b'a'));
+        assert_eq!(ring.pop_front(), Some(b'b'));
+
+        ring.extend(b"fghi", |bytes| evicted.extend_from_slice(bytes));
+        assert_eq!(evicted, b"cd");
+        assert_eq!(ring.iter().collect::<Vec<_>>(), b"efghi");
     }
 
     #[test]
