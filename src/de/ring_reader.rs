@@ -55,17 +55,42 @@ impl<const N: usize> FixedRingBuffer<N> {
         self.count
     }
 
-    /// Push a byte to the back of the buffer.
-    /// If the buffer is full, the oldest element is overwritten.
-    #[inline]
-    fn push_back(&mut self, value: u8) {
-        let tail = (self.head + self.count) % N;
-        self.data[tail] = value;
-        if self.count == N {
-            // Buffer is full, advance head (overwrite oldest)
-            self.head = (self.head + 1) % N;
-        } else {
-            self.count += 1;
+    /// Append a slice, reporting overwritten bytes in their original order.
+    fn extend(&mut self, mut bytes: &[u8], mut on_evict: impl FnMut(&[u8])) {
+        if bytes.len() >= N {
+            // Only the incoming tail survives. Report the old ring in logical order,
+            // followed by the input prefix that would be overwritten in this call.
+            let (prefix, retained) = bytes.split_at(bytes.len() - N);
+            let first = self.count.min(N - self.head);
+            for evicted in [
+                &self.data[self.head..self.head + first],
+                &self.data[..self.count - first],
+                prefix,
+            ] {
+                if !evicted.is_empty() {
+                    on_evict(evicted);
+                }
+            }
+            self.data.copy_from_slice(retained);
+            self.head = 0;
+            self.count = N;
+            return;
+        }
+
+        while !bytes.is_empty() {
+            let tail = (self.head + self.count) % N;
+            let len = bytes.len().min(N - tail);
+            let (chunk, rest) = bytes.split_at(len);
+            let free = len.min(N - self.count);
+            let destination = &mut self.data[tail..tail + len];
+            if free < len {
+                let evicted = &destination[free..];
+                on_evict(evicted);
+                self.head = (self.head + evicted.len()) % N;
+            }
+            destination.copy_from_slice(chunk);
+            self.count += free;
+            bytes = rest;
         }
     }
 
@@ -300,26 +325,15 @@ impl<R> RingReader<R> {
     }
 
     pub(crate) fn push_ring_bytes(&mut self, bytes: &[u8], abs_start: u64) {
-        let mut off = abs_start;
-
-        for &b in bytes {
-            if self.ring.is_empty() {
-                self.ring_start_offset = off;
-            }
-
-            if self.ring.len() == RING_BUFFER_SIZE {
-                let evicted = self.ring.pop_front();
-                self.ring_start_offset = self.ring_start_offset.saturating_add(1);
-                // Track newlines: if we evict a newline, increment the start line
-                self.first_line_is_partial = evicted != Some(b'\n');
-                if !self.first_line_is_partial {
-                    self.ring_start_line = self.ring_start_line.saturating_add(1);
-                }
-            }
-
-            self.ring.push_back(b);
-            off = off.saturating_add(1);
+        if self.ring.is_empty() && !bytes.is_empty() {
+            self.ring_start_offset = abs_start;
         }
+        self.ring.extend(bytes, |evicted| {
+            let newlines = evicted.iter().filter(|&&byte| byte == b'\n').count();
+            self.ring_start_line = self.ring_start_line.saturating_add(newlines);
+            self.ring_start_offset = self.ring_start_offset.saturating_add(evicted.len() as u64);
+            self.first_line_is_partial = evicted.last() != Some(&b'\n');
+        });
     }
 
     fn read_ahead_at_most(&mut self, max_additional: usize) -> io::Result<usize>
@@ -352,9 +366,10 @@ impl<R> RingReader<R> {
             let chunk = &scratch[..n];
 
             // Stash it so the consumer still sees the same byte stream.
-            for &b in chunk {
-                self.stash.push_back(b);
-            }
+            // The read-ahead cap guarantees all bytes fit in the stash.
+            self.stash.extend(chunk, |evicted| {
+                debug_assert!(evicted.is_empty(), "read-ahead evicted unread bytes");
+            });
 
             // Also record into ring for snapshot context.
             self.push_ring_bytes(chunk, abs_start);
@@ -650,6 +665,20 @@ mod tests {
     }
 
     #[test]
+    fn extend_fills_free_space_and_evicts_in_the_same_span() {
+        let mut ring = FixedRingBuffer::<5>::new();
+        let mut evicted = Vec::new();
+        ring.extend(b"abcde", |bytes| evicted.extend_from_slice(bytes));
+        assert!(evicted.is_empty());
+        assert_eq!(ring.pop_front(), Some(b'a'));
+        assert_eq!(ring.pop_front(), Some(b'b'));
+
+        ring.extend(b"fghi", |bytes| evicted.extend_from_slice(bytes));
+        assert_eq!(evicted, b"cd");
+        assert_eq!(ring.iter().collect::<Vec<_>>(), b"efghi");
+    }
+
+    #[test]
     fn empty_input_snapshot_is_empty_and_offsets_zero() {
         let inner = CountingReader::new(Vec::new());
         let mut rr = RingReader::new(inner);
@@ -889,6 +918,65 @@ mod tests {
         assert_eq!(snap.start_offset, extra as u64);
         assert_eq!(snap.end_offset, total as u64);
         assert_eq!(&snap.bytes[..], &data[extra..]);
+    }
+
+    #[test]
+    fn chunked_ring_updates_preserve_bytes_and_line_boundaries() {
+        let chunks = [
+            RING_BUFFER_SIZE - 1,
+            2,
+            RING_BUFFER_SIZE,
+            0,
+            3 * RING_BUFFER_SIZE + 9,
+            17,
+        ];
+        let input: Vec<u8> = b"line\n"
+            .iter()
+            .copied()
+            .cycle()
+            .take(chunks.iter().sum())
+            .collect();
+        let mut reader = RingReader::new(io::empty());
+        let mut end = 0;
+        for size in chunks {
+            reader.push_ring_bytes(&input[end..end + size], end as u64);
+            end += size;
+            let start = end.saturating_sub(RING_BUFFER_SIZE);
+            let evicted = &input[..start];
+            let snapshot = reader.get_recent().unwrap();
+            assert_eq!(snapshot.start_offset, start as u64);
+            assert_eq!(snapshot.bytes, input[start..end]);
+            assert_eq!(
+                snapshot.start_line,
+                1 + evicted.iter().filter(|&&byte| byte == b'\n').count()
+            );
+            assert_eq!(
+                snapshot.first_line_is_partial,
+                !evicted.is_empty() && !evicted.ends_with(b"\n")
+            );
+        }
+    }
+
+    #[test]
+    fn large_extensions_report_wrapped_history_before_input_prefix() {
+        let mut ring = FixedRingBuffer::<4>::new();
+        ring.extend(b"abcd", |_| panic!("empty ring"));
+        assert_eq!(ring.pop_front(), Some(b'a'));
+        assert_eq!(ring.pop_front(), Some(b'b'));
+        ring.extend(b"e", |_| panic!("free space"));
+
+        for (bytes, expected_evicted, expected_tail) in [
+            (&b"fghijk"[..], &b"cdefg"[..], b"hijk"),
+            (&b"1234"[..], &b"hijk"[..], b"1234"),
+        ] {
+            let mut evicted = Vec::new();
+            ring.extend(bytes, |part| {
+                assert!(!part.is_empty());
+                evicted.extend_from_slice(part);
+            });
+            assert_eq!(evicted, expected_evicted);
+            assert_eq!(ring.iter().collect::<Vec<_>>(), expected_tail);
+        }
     }
 
     #[test]

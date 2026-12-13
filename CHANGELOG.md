@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+
+- Reader-based deserialization now decodes complete UTF-8 characters directly
+  from the input buffer. Large reads copy only the bytes retained for error
+  snippets.
 - Added `Error::original_error()` to inspect the underlying error through nested
   snippet and alias wrappers while keeping the full diagnostic available.
 - Added `NonFiniteFloatPolicy::RejectAlways` to reject non-finite floats
