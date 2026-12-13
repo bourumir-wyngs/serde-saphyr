@@ -1168,7 +1168,7 @@ fn robotics_angle_conversions_follow_reject_always_and_strict() {
         );
     }
 
-    // Literal underflow, underscored literal underflow, and degree-conversion underflow.
+    // Literal underflow, underscored literal underflow, and bare-literal degree conversion underflow.
     assert_underflow_err(
         &serde_saphyr::from_str_with_options::<f64>("1_0e-400", strict.clone()).unwrap_err(),
         "1_0e-400",
@@ -1177,11 +1177,12 @@ fn robotics_angle_conversions_follow_reject_always_and_strict() {
         &serde_saphyr::from_str_with_options::<f64>("!degrees 1e-323", strict.clone()).unwrap_err(),
         "1e-323",
     );
-    // Narrowing f64 -> f32 underflow from a robotics expression.
-    assert_underflow_err(
-        &serde_saphyr::from_str_with_options::<f32>("deg(1e-45)", strict.clone()).unwrap_err(),
-        "deg(1e-45)",
-    );
+
+    // Expressions (not single numeric literals) are not checked for underflow.
+    let expr_f32: f32 = serde_saphyr::from_str_with_options("deg(1e-45)", strict.clone()).unwrap();
+    assert_eq!(expr_f32, 0.0);
+    let expr_f64: f64 = serde_saphyr::from_str_with_options("deg(1e-400)", strict.clone()).unwrap();
+    assert_eq!(expr_f64, 0.0);
 
     // Exact zero expressions must not be treated as underflow.
     for expr in ["0 * 5", "1 - 1", "deg(0)", "0:0:0"] {

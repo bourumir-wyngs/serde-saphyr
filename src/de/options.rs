@@ -105,6 +105,8 @@ pub enum NonFiniteFloatPolicy {
     /// Direct `f32` targets detect underflow at `f32` range (for example `1e-50`).
     /// `deserialize_any` (including Serde's buffering for `#[serde(untagged)]` and
     /// `#[serde(flatten)]`) infers floats as `f64` and therefore checks `f64` underflow.
+    /// Only single numeric literals are checked for underflow; expressions (such as
+    /// robotics arithmetic, angle conversions, and sexagesimal values) are not.
     Strict,
 }
 

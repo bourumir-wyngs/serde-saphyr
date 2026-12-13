@@ -846,30 +846,14 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
                 location: view.location,
             });
         }
-        if self.cfg.non_finite_float_policy.rejects_underflow() && value == T::zero() {
-            let underflowed = numeric_literal_is_nonzero(&view.effective) || {
-                #[cfg(feature = "robotics")]
-                {
-                    syntax.angle_conversions
-                        && parse_yaml12_float::<f64>(
-                            view.effective.as_ref(),
-                            view.location,
-                            view.tag,
-                            syntax,
-                        )
-                        .is_ok_and(|wide| wide.is_finite() && wide != 0.0)
-                }
-                #[cfg(not(feature = "robotics"))]
-                {
-                    false
-                }
-            };
-            if underflowed {
-                return Err(Error::FloatUnderflow {
-                    value: view.original.unwrap_or(view.effective).into_owned(),
-                    location: view.location,
-                });
-            }
+        if self.cfg.non_finite_float_policy.rejects_underflow()
+            && value == T::zero()
+            && numeric_literal_is_nonzero(&view.effective)
+        {
+            return Err(Error::FloatUnderflow {
+                value: view.original.unwrap_or(view.effective).into_owned(),
+                location: view.location,
+            });
         }
         Ok(value)
     }

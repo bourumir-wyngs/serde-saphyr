@@ -635,6 +635,25 @@ pub(crate) fn try_parse_float_incl_overflow(
     }
 }
 
+/// Return whether `digits` consists solely of valid base-`radix` ASCII digits
+/// (plus optional `_` separators) with at least one non-zero digit.
+#[cfg(feature = "deserialize")]
+fn radix_digits_are_nonzero(digits: &str, radix: u32) -> bool {
+    let mut saw_digit = false;
+    let mut nonzero = false;
+    for b in digits.bytes() {
+        if b == b'_' {
+            continue;
+        }
+        let Some(d) = char::from(b).to_digit(radix) else {
+            return false;
+        };
+        saw_digit = true;
+        nonzero |= d != 0;
+    }
+    saw_digit && nonzero
+}
+
 /// Return whether `s` is a single numeric literal whose mathematical value is non-zero.
 ///
 /// Inspects the literal's mantissa directly without re-formatting. Handles optional ASCII
@@ -646,64 +665,24 @@ pub(crate) fn numeric_literal_is_nonzero(s: &str) -> bool {
     let t = yaml_trim(s);
     let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
 
-    if let Some(hex) = unsigned
+    if let Some((digits, radix)) = unsigned
         .strip_prefix("0x")
         .or_else(|| unsigned.strip_prefix("0X"))
+        .map(|d| (d, 16))
+        .or_else(|| {
+            unsigned
+                .strip_prefix("0o")
+                .or_else(|| unsigned.strip_prefix("0O"))
+                .map(|d| (d, 8))
+        })
+        .or_else(|| {
+            unsigned
+                .strip_prefix("0b")
+                .or_else(|| unsigned.strip_prefix("0B"))
+                .map(|d| (d, 2))
+        })
     {
-        let mut saw_digit = false;
-        let mut nonzero = false;
-        for b in hex.bytes() {
-            match b {
-                b'0' => saw_digit = true,
-                b'1'..=b'9' | b'a'..=b'f' | b'A'..=b'F' => {
-                    saw_digit = true;
-                    nonzero = true;
-                }
-                b'_' => {}
-                _ => return false,
-            }
-        }
-        return saw_digit && nonzero;
-    }
-
-    if let Some(oct) = unsigned
-        .strip_prefix("0o")
-        .or_else(|| unsigned.strip_prefix("0O"))
-    {
-        let mut saw_digit = false;
-        let mut nonzero = false;
-        for b in oct.bytes() {
-            match b {
-                b'0' => saw_digit = true,
-                b'1'..=b'7' => {
-                    saw_digit = true;
-                    nonzero = true;
-                }
-                b'_' => {}
-                _ => return false,
-            }
-        }
-        return saw_digit && nonzero;
-    }
-
-    if let Some(bin) = unsigned
-        .strip_prefix("0b")
-        .or_else(|| unsigned.strip_prefix("0B"))
-    {
-        let mut saw_digit = false;
-        let mut nonzero = false;
-        for b in bin.bytes() {
-            match b {
-                b'0' => saw_digit = true,
-                b'1' => {
-                    saw_digit = true;
-                    nonzero = true;
-                }
-                b'_' => {}
-                _ => return false,
-            }
-        }
-        return saw_digit && nonzero;
+        return radix_digits_are_nonzero(digits, radix);
     }
 
     // Decimal integer or floating-point literal (including legacy octal digits).
