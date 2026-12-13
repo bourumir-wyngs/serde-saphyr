@@ -1524,6 +1524,22 @@ Whole-document includes only support sources that contain a single YAML document
 
 To make debugging easier, **serde-saphyr** renders snippets of the YAML that caused an error (similar to how many compilers report errors). These snippets include the line where the error occurred along with some surrounding context. Any terminal control sequences that might be present in the YAML are stripped out. If not desired, snippets can be removed for a specific error using [`without_snippet`](https://docs.rs/serde-saphyr/latest/serde_saphyr/enum.Error.html#method.without_snippet), or disabled entirely via the `Options` configuration.
 
+### Matching error variants
+
+Use `err.original_error()` to match the underlying error even when a snippet or
+an alias adds context. Display `err` itself to keep that context in the diagnostic.
+If you need to match `Error::AliasError`, use `err.without_snippet()` to remove
+just the outer snippet.
+
+```rust
+use serde_saphyr::{Error, from_str};
+use std::collections::BTreeMap;
+
+let err = from_str::<BTreeMap<String, u16>>("port: 80\nport: 443\n").unwrap_err();
+assert!(matches!(err.original_error(), Error::DuplicateMappingKey { .. }));
+eprintln!("{err}");
+```
+
 ### Garde and Validator integration
 
 This crate optionally integrates with [validator](https://crates.io/crates/validator) or [`garde`](https://crates.io/crates/garde) to run declarative validation. serde-saphyr error will print the snippet, providing location information. If the invalid value comes from the YAML anchor, serde-saphyr will also tell where this anchor has been defined.

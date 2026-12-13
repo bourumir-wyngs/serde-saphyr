@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `Error::original_error()` to inspect the underlying error through nested
+  snippet and alias wrappers while keeping the full diagnostic available.
 - Added `NonFiniteFloatPolicy::RejectAlways` to reject non-finite floats
   (`.inf`, `-.inf`, `.nan`, and their accepted spellings) on direct `f32`/`f64`
   targets as well as in `deserialize_any`.
