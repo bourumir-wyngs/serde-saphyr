@@ -47,7 +47,7 @@ See [release history](https://github.com/bourumir-wyngs/serde-saphyr/releases) o
 - **Serializer supports emitting anchors** (Rc, Arc, Weak) if they are properly wrapped (see below).
 - **Declarative validation with optional [`validator`](https://crates.io/crates/validator) ([example](https://github.com/bourumir-wyngs/serde-saphyr/blob/master/examples/validator_validate.rs))** or **[`garde`](https://crates.io/crates/garde)** ([example](https://github.com/bourumir-wyngs/serde-saphyr/blob/master/examples/garde_validate.rs)).
 - **Optional [`miette`](https://crates.io/crates/miette)** ([example](https://github.com/bourumir-wyngs/serde-saphyr/blob/master/examples/miette.rs)) integration for more advanced error reporting.
-- **serde_json::Value** is supported when parsing without a target structure (non-finite floats are rejected by default; `NonFiniteFloatPolicy` can also preserve them as strings, pass them through, reject them on typed `f32`/`f64` targets, or additionally reject underflow to zero).
+- **serde_json::Value** is supported when parsing without a target structure. Non-finite floats are rejected by default. See [Parsing YAML for JSON output](#parsing-yaml-for-json-output).
 - **[Serializer](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Serializer.html)** and **[Deserializer](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Deserializer.html)** are public (due to how it's implemented, Deserializer is available in the closure only).
 - Serialized floats are official YAML floats.
 - Correct handling for JSON-style Unicode surrogate pairs.
@@ -971,7 +971,67 @@ fn main() -> Result<(), serde_saphyr::Error> {
 
 ### Deserializing into abstract JSON Value
 
-If you must work with abstract types, you can also deserialize YAML into [`serde_json::Value`](https://docs.rs/serde_json/latest/serde_json/value/index.html). Serde will drive the process through [`deserialize_any`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Deserializer.html#method.deserialize_any) because `Value` does not fix a Rust primitive type ahead of time. You lose the strict type control provided by Rust `struct` data types. Also, unlike YAML, JSON does not allow composite keys; keys must be strings. Mapping entries are presented to Serde in source order. Whether the target retains that order depends on its implementation.
+When the document shape is unknown, deserialize into [`serde_json::Value`](https://docs.rs/serde_json/latest/serde_json/value/index.html).
+Serde asks the parser to infer each value through [`deserialize_any`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Deserializer.html#method.deserialize_any).
+JSON object keys deserialize as strings, so composite YAML keys are rejected.
+Serde receives entries in source order. Enable `serde_json`'s `preserve_order` feature to retain that order.
+
+#### Parsing YAML for JSON output
+
+This recipe reads one YAML document. It keeps identifiers such as `0012` and words
+such as `off` as strings, preserves the base64 text of `!!binary` values, and rejects
+merge keys and unsupported tags. The defaults already reject duplicate YAML keys
+and non-finite numbers when reading into `Value`.
+
+```rust
+use serde_json::{Value, json};
+use serde_saphyr::{Error, MergeKeyPolicy, from_str_with_options, options};
+
+fn parse_for_json(yaml: &str) -> Result<Value, Error> {
+    let options = options! {
+        strict_booleans: true,
+        leading_zero_numbers_as_strings: true,
+        no_schema: true,
+        merge_keys: MergeKeyPolicy::Error,
+        reject_unsupported_tags: true,
+        ignore_binary_tag_for_string: true,
+    };
+    from_str_with_options(yaml, options)
+}
+
+let value = parse_for_json("id: 0012\nmode: off\nactive: true\ndata: !!binary SGk=").unwrap();
+assert_eq!(
+    value,
+    json!({"id": "0012", "mode": "off", "active": true, "data": "SGk="})
+);
+assert_eq!(parse_for_json("'1': 42").unwrap(), json!({"1": 42}));
+assert_eq!(parse_for_json("0x10").unwrap(), json!(16));
+
+for yaml in [
+    "1: 42",               // numeric key
+    "? [a, b]\n: 1",       // composite key
+    "a: 1\na: 2",          // duplicate key
+    "value: .nan",         // non-finite number
+    "<<: {a: 1}",          // merge key
+    "value: !custom text", // unsupported tag
+    "a: 1\n---\nb: 2",     // multiple documents
+] {
+    assert!(parse_for_json(yaml).is_err(), "accepted {yaml:?}");
+}
+```
+
+**Keys.** By default, `1` and `"1"` are distinct [YAML keys](#duplicate-keys), but
+both become the JSON key `"1"` and the second value replaces the first.
+Here `no_schema: true` rejects the plain numeric key because Serde requests a
+string. It still lets the value `42` become a number. If your application requires
+unique keys after conversion, check for collisions in a custom Serde visitor
+before inserting each entry.
+
+**Numbers.** YAML syntax still applies. For example, `0x10` becomes `16`. Quote
+identifiers and numbers when you need to preserve their exact text. To require
+JSON syntax in the input, use `serde_json::from_str`.
+
+#### Local tags and non-finite numbers
 
 Set `Options::local_tags_as_maps` to `true` to read a node with a local tag
 as a single-entry map. The resolved tag name without the leading `!` is the key.
