@@ -1008,9 +1008,18 @@ Under `PassThrough`, `Reject`, and `AsString`, direct `f32`/`f64` targets are un
 accept YAML non-finite spellings and reject overflowing decimal literals. Under `RejectAlways`
 and `Strict`, direct `f32`/`f64` targets reject YAML non-finite spellings with
 `Error::NonFiniteFloat`; under `Strict`, non-zero literals that round to zero for the target
-type return `Error::FloatUnderflow`. Buffered Serde paths (`#[serde(untagged)]`,
-`#[serde(flatten)]`) deserialize through `deserialize_any` as `f64`, so `f32`-specific underflow
-(such as `1e-50`) is checked only on direct `f32` targets.
+type return `Error::FloatUnderflow`.
+
+When Serde buffers a float for `#[serde(untagged)]` or `#[serde(flatten)]`, serde-saphyr
+checks it as an `f64` in `deserialize_any`. If the target is `f32`, Serde then narrows the
+buffered value, which can overflow to infinity or underflow to zero even under `Strict`.
+
+| YAML input | Direct `f32` under `Strict` | Buffered `f32` under `Strict` |
+| --- | --- | --- |
+| `.inf` | Error | Error |
+| `1e40` | Error | Positive infinity |
+| `1e-50` | Error | `0.0` |
+| `1e-400` | Error | Error |
 
 The YAML 1.2 Core schema allows a sign on `.inf` only, so plain `+.nan` and `-.nan` infer as
 strings under every policy. These spellings also remain valid unquoted string values and

@@ -102,9 +102,10 @@ pub enum NonFiniteFloatPolicy {
     /// Subnormal results (such as `1e-320` for `f64` or `1e-40` for `f32`) and literal
     /// zeros (such as `0`, `0.0`, `-0.0`, `0e10`, `0.000e-5`) remain accepted.
     ///
-    /// Direct `f32` targets detect underflow at `f32` range (for example `1e-50`).
-    /// `deserialize_any` (including Serde's buffering for `#[serde(untagged)]` and
-    /// `#[serde(flatten)]`) infers floats as `f64` and therefore checks `f64` underflow.
+    /// Direct `f32` targets reject both `1e40` and `1e-50`. When Serde buffers a float
+    /// for `#[serde(untagged)]` or `#[serde(flatten)]`, `deserialize_any` checks it as
+    /// an `f64`. Serde's subsequent cast to `f32` can overflow to infinity (`1e40`) or
+    /// underflow to zero (`1e-50`).
     /// Only single numeric literals are checked for underflow; expressions (such as
     /// robotics arithmetic, angle conversions, and sexagesimal values) are not.
     Strict,
