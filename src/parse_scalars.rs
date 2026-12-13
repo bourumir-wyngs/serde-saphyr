@@ -623,7 +623,10 @@ pub(crate) fn try_parse_float_incl_overflow(
         return Err(error);
     }
     let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
-    if !unsigned.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+    if !matches!(
+        unsigned.as_bytes(),
+        [b'0'..=b'9', ..] | [b'.', b'0'..=b'9', ..]
+    ) {
         return Err(error);
     }
 

@@ -22,6 +22,9 @@ const NON_FINITE_CASES: &[(&str, f64, &str)] = &[
     ("1e999", f64::INFINITY, ".inf"),
     ("9e400", f64::INFINITY, ".inf"),
     ("-1e999", f64::NEG_INFINITY, "-.inf"),
+    (".5e999", f64::INFINITY, ".inf"),
+    ("+.5e999", f64::INFINITY, ".inf"),
+    ("-.5e999", f64::NEG_INFINITY, "-.inf"),
 ];
 
 const POLICIES: [NonFiniteFloatPolicy; 3] = [
@@ -194,7 +197,7 @@ fn policies_leave_finite_numbers_and_strings_alone() {
             serde_saphyr::from_str_with_options("inf.example.com", opts.clone()).unwrap();
         assert_eq!(value, Value::String("inf.example.com".to_owned()));
 
-        for literal in [".nan", "+.INF", "-.inf", "1e999"] {
+        for literal in [".nan", "+.INF", "-.inf", "1e999", ".5e999"] {
             for yaml in [
                 format!("'{literal}'"),
                 format!("\"{literal}\""),
