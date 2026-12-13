@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Sped up reader-based deserialization of ASCII input and reduced the cost of
+  retaining source lines for error snippets.
+
 ## 3.1.0 Unreleased
 
 - Fixed `miette` reports repeating the error message beneath the offending YAML

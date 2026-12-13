@@ -9,17 +9,16 @@
 use encoding_rs_io::DecodeReaderBytesBuilder;
 use granit_parser::{ErrorKind as ParserErrorKind, FallibleBufferedInput, InputIoError};
 use std::cell::Cell;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::rc::Rc;
 
 type DynReader<'a> = Box<dyn Read + 'a>;
-type DynBufReader<'a> = BufReader<DynReader<'a>>;
 
 /// Streaming YAML input backed by a reader.
 ///
 /// This does **not** support zero-copy borrowing of scalar slices, so
 /// [`granit_parser::BorrowedInput::slice_borrowed`] always returns `None`.
-pub type ReaderInput<'a> = FallibleBufferedInput<ChunkedChars<DynBufReader<'a>>>;
+pub type ReaderInput<'a> = FallibleBufferedInput<ChunkedChars<DynReader<'a>>>;
 
 pub(crate) type ReaderInputBytesRead = Rc<Cell<usize>>;
 
@@ -48,9 +47,8 @@ pub struct ChunkedChars<R: Read> {
     max_bytes: Option<usize>,
     /// Running count of decoded bytes yielded so far across all readers sharing this budget.
     bytes_read: ReaderInputBytesRead,
-    /// The underlying reader that already yields UTF-8 bytes (typically a
-    /// `BufReader<DecodeReaderBytes<...>>`). It is read incrementally.
-    reader: R,
+    /// Buffers UTF-8 from the decoder so the common ASCII path can consume a byte in place.
+    reader: BufReader<R>,
     /// Prevent the source from being polled after EOF or its first error.
     finished: bool,
 }
@@ -60,7 +58,7 @@ impl<R: Read> ChunkedChars<R> {
         Self {
             max_bytes,
             bytes_read,
-            reader,
+            reader: BufReader::new(reader),
             finished: false,
         }
     }
@@ -75,16 +73,14 @@ impl<R: Read> Iterator for ChunkedChars<R> {
             return None;
         }
 
-        // Read exactly one UTF-8 codepoint (1..=4 bytes) from the underlying reader.
-        // No internal buffering: rely on the outer BufReader and decoder.
-        let mut buf = [0u8; 4];
+        // Peek at the first byte without copying it through Read::read.
         let first = loop {
-            match self.reader.read(&mut buf[..1]) {
-                Ok(0) => {
+            match self.reader.fill_buf() {
+                Ok([]) => {
                     self.finished = true;
                     return None;
                 }
-                Ok(_) => break buf[0],
+                Ok([first, ..]) => break *first,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                     // Retry after interrupted reads.
                 }
@@ -96,6 +92,8 @@ impl<R: Read> Iterator for ChunkedChars<R> {
                 }
             }
         };
+
+        self.reader.consume(1);
 
         let needed = if first < 0x80 {
             1
@@ -112,7 +110,11 @@ impl<R: Read> Iterator for ChunkedChars<R> {
             }));
         };
 
-        if needed > 1 {
+        let ch = if needed == 1 {
+            char::from(first)
+        } else {
+            let mut buf = [0u8; 4];
+            buf[0] = first;
             let mut read = 0;
             while read < needed - 1 {
                 match self.reader.read(&mut buf[1 + read..needed]) {
@@ -134,23 +136,22 @@ impl<R: Read> Iterator for ChunkedChars<R> {
                     }
                 }
             }
-        }
-
-        let ch = match std::str::from_utf8(&buf[..needed]) {
-            Ok(s) => match s.chars().next() {
-                Some(ch) => ch,
-                None => {
+            match std::str::from_utf8(&buf[..needed]) {
+                Ok(s) => match s.chars().next() {
+                    Some(ch) => ch,
+                    None => {
+                        self.finished = true;
+                        return Some(Err(ParserErrorKind::InputDecoding {
+                            message: "decoded UTF-8 codepoint was empty".to_owned(),
+                        }));
+                    }
+                },
+                Err(error) => {
                     self.finished = true;
                     return Some(Err(ParserErrorKind::InputDecoding {
-                        message: "decoded UTF-8 codepoint was empty".to_owned(),
+                        message: error.to_string(),
                     }));
                 }
-            },
-            Err(error) => {
-                self.finished = true;
-                return Some(Err(ParserErrorKind::InputDecoding {
-                    message: error.to_string(),
-                }));
             }
         };
 
@@ -189,8 +190,7 @@ pub fn buffered_input_from_reader_with_limit_shared<'a, R: Read + 'a>(
         .bom_override(true)
         .build(CheckedReader(reader));
 
-    let br = BufReader::new(Box::new(decoder) as DynReader<'a>);
-    let char_iter = ChunkedChars::new(br, max_bytes, bytes_read);
+    let char_iter = ChunkedChars::new(Box::new(decoder) as DynReader<'a>, max_bytes, bytes_read);
     ReaderInput::new(char_iter)
 }
 
@@ -432,6 +432,24 @@ mod tests {
             invalid_continuation.next(),
             Some(Err(ErrorKind::InputDecoding { .. }))
         ));
+    }
+
+    #[test]
+    fn ascii_and_split_utf8_share_one_decoded_byte_limit() {
+        let (first, rest) = "a🦀z".as_bytes().split_at(2);
+        let count = Rc::new(Cell::new(0));
+        let mut chars = ChunkedChars::new(first.chain(rest), Some(5), Rc::clone(&count));
+
+        assert_eq!(chars.next(), Some(Ok('a')));
+        assert_eq!(count.get(), 1);
+        assert_eq!(chars.next(), Some(Ok('🦀')));
+        assert_eq!(count.get(), 5);
+        assert_eq!(
+            chars.next(),
+            Some(Err(ErrorKind::InputByteLimitExceeded { limit: 5 }))
+        );
+        assert_eq!(count.get(), 5);
+        assert_eq!(chars.next(), None);
     }
 
     #[test]

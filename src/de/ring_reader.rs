@@ -55,17 +55,22 @@ impl<const N: usize> FixedRingBuffer<N> {
         self.count
     }
 
-    /// Push a byte to the back of the buffer.
-    /// If the buffer is full, the oldest element is overwritten.
-    #[inline]
-    fn push_back(&mut self, value: u8) {
-        let tail = (self.head + self.count) % N;
-        self.data[tail] = value;
-        if self.count == N {
-            // Buffer is full, advance head (overwrite oldest)
-            self.head = (self.head + 1) % N;
-        } else {
-            self.count += 1;
+    /// Append a slice, reporting overwritten bytes in their original order.
+    fn extend(&mut self, mut bytes: &[u8], mut on_evict: impl FnMut(&[u8])) {
+        while !bytes.is_empty() {
+            let tail = (self.head + self.count) % N;
+            let len = bytes.len().min(N - tail);
+            let (chunk, rest) = bytes.split_at(len);
+            let free = len.min(N - self.count);
+            let destination = &mut self.data[tail..tail + len];
+            if free < len {
+                let evicted = &destination[free..];
+                on_evict(evicted);
+                self.head = (self.head + evicted.len()) % N;
+            }
+            destination.copy_from_slice(chunk);
+            self.count += free;
+            bytes = rest;
         }
     }
 
@@ -300,26 +305,15 @@ impl<R> RingReader<R> {
     }
 
     pub(crate) fn push_ring_bytes(&mut self, bytes: &[u8], abs_start: u64) {
-        let mut off = abs_start;
-
-        for &b in bytes {
-            if self.ring.is_empty() {
-                self.ring_start_offset = off;
-            }
-
-            if self.ring.len() == RING_BUFFER_SIZE {
-                let evicted = self.ring.pop_front();
-                self.ring_start_offset = self.ring_start_offset.saturating_add(1);
-                // Track newlines: if we evict a newline, increment the start line
-                self.first_line_is_partial = evicted != Some(b'\n');
-                if !self.first_line_is_partial {
-                    self.ring_start_line = self.ring_start_line.saturating_add(1);
-                }
-            }
-
-            self.ring.push_back(b);
-            off = off.saturating_add(1);
+        if self.ring.is_empty() && !bytes.is_empty() {
+            self.ring_start_offset = abs_start;
         }
+        self.ring.extend(bytes, |evicted| {
+            let newlines = evicted.iter().filter(|&&byte| byte == b'\n').count();
+            self.ring_start_line = self.ring_start_line.saturating_add(newlines);
+            self.ring_start_offset = self.ring_start_offset.saturating_add(evicted.len() as u64);
+            self.first_line_is_partial = evicted.last() != Some(&b'\n');
+        });
     }
 
     fn read_ahead_at_most(&mut self, max_additional: usize) -> io::Result<usize>
@@ -352,9 +346,8 @@ impl<R> RingReader<R> {
             let chunk = &scratch[..n];
 
             // Stash it so the consumer still sees the same byte stream.
-            for &b in chunk {
-                self.stash.push_back(b);
-            }
+            // The read-ahead cap guarantees all bytes fit in the stash.
+            self.stash.extend(chunk, |_| {});
 
             // Also record into ring for snapshot context.
             self.push_ring_bytes(chunk, abs_start);
@@ -889,6 +882,43 @@ mod tests {
         assert_eq!(snap.start_offset, extra as u64);
         assert_eq!(snap.end_offset, total as u64);
         assert_eq!(&snap.bytes[..], &data[extra..]);
+    }
+
+    #[test]
+    fn chunked_ring_updates_preserve_bytes_and_line_boundaries() {
+        let chunks = [
+            RING_BUFFER_SIZE - 1,
+            2,
+            RING_BUFFER_SIZE,
+            0,
+            3 * RING_BUFFER_SIZE + 9,
+            17,
+        ];
+        let input: Vec<u8> = b"line\n"
+            .iter()
+            .copied()
+            .cycle()
+            .take(chunks.iter().sum())
+            .collect();
+        let mut reader = RingReader::new(io::empty());
+        let mut end = 0;
+        for size in chunks {
+            reader.push_ring_bytes(&input[end..end + size], end as u64);
+            end += size;
+            let start = end.saturating_sub(RING_BUFFER_SIZE);
+            let evicted = &input[..start];
+            let snapshot = reader.get_recent().unwrap();
+            assert_eq!(snapshot.start_offset, start as u64);
+            assert_eq!(snapshot.bytes, input[start..end]);
+            assert_eq!(
+                snapshot.start_line,
+                1 + evicted.iter().filter(|&&byte| byte == b'\n').count()
+            );
+            assert_eq!(
+                snapshot.first_line_is_partial,
+                !evicted.is_empty() && !evicted.ends_with(b"\n")
+            );
+        }
     }
 
     #[test]
