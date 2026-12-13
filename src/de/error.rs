@@ -168,19 +168,11 @@ fn message_char_needs_escape(ch: char) -> bool {
 }
 
 #[inline]
-fn original_error(mut err: &Error) -> &Error {
-    while let Error::AliasError { error, .. } | Error::WithSnippet { error, .. } = err {
-        err = error;
-    }
-    err
-}
-
-#[inline]
 pub(crate) fn render_message_text<'a>(
     formatter: &dyn MessageFormatter,
     err: &'a Error,
 ) -> Cow<'a, str> {
-    sanitize_message_text(formatter.format_message(original_error(err)))
+    sanitize_message_text(formatter.format_message(err.original_error()))
 }
 
 /// The failing value can be distinct from both the beginning of the anchor and its use.
@@ -192,7 +184,7 @@ pub(crate) fn distinct_alias_error_location(mut err: &Error) -> Option<Location>
     let Error::AliasError { locations, .. } = err else {
         return None;
     };
-    original_error(err).location().filter(|location| {
+    err.original_error().location().filter(|location| {
         *location != Location::UNKNOWN
             && *location != locations.reference_location
             && *location != locations.defined_location
@@ -1518,13 +1510,39 @@ impl Error {
         )
     }
 
-    /// Provide "no snippet" version for cases when snippet rendering is not desired.
+    /// Removes one outer [`Error::WithSnippet`] wrapper, if present.
+    ///
+    /// Use [`Self::original_error`] to look through all snippet and alias wrappers.
     #[must_use]
     pub fn without_snippet(&self) -> &Self {
         match self {
             Error::WithSnippet { error, .. } => error,
             other => other,
         }
+    }
+
+    /// Returns the first error inside any number of [`Error::WithSnippet`] and
+    /// [`Error::AliasError`] wrappers, or `self` if neither wrapper is present.
+    ///
+    /// Match on this reference to classify the failure. Keep the outer error for
+    /// rendering and [`Self::locations`] so you retain the snippet and alias sites.
+    /// This method does not follow [`std::error::Error::source`].
+    ///
+    /// ```
+    /// use serde_saphyr::{Error, from_str};
+    ///
+    /// let err = from_str::<(String, u16)>("[&port invalid, *port]").unwrap_err();
+    /// assert!(matches!(err.original_error(), Error::InvalidScalar { .. }));
+    /// assert!(matches!(err.without_snippet(), Error::AliasError { .. }));
+    /// ```
+    #[must_use]
+    #[inline]
+    pub fn original_error(&self) -> &Self {
+        let mut err = self;
+        while let Self::AliasError { error, .. } | Self::WithSnippet { error, .. } = err {
+            err = error;
+        }
+        err
     }
 
     /// Returns the [`BudgetBreach`] carried by [`Error::Budget`], including through
@@ -1545,7 +1563,7 @@ impl Error {
     /// ```
     #[must_use]
     pub fn budget_breach(&self) -> Option<&BudgetBreach> {
-        match original_error(self) {
+        match self.original_error() {
             Error::Budget { breach, .. } => Some(breach),
             _ => None,
         }

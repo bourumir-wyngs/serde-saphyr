@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Added `Error::original_error()` to inspect the underlying error through nested
+  snippet and alias wrappers while keeping the full diagnostic available.
+
 ## 3.1.0 Unreleased
 
 - Fixed `miette` reports repeating the error message beneath the offending YAML
