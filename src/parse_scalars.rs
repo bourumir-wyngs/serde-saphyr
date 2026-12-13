@@ -635,57 +635,15 @@ pub(crate) fn try_parse_float_incl_overflow(
     }
 }
 
-/// Return whether `digits` consists solely of valid base-`radix` ASCII digits
-/// (plus optional `_` separators) with at least one non-zero digit.
-#[cfg(feature = "deserialize")]
-fn radix_digits_are_nonzero(digits: &str, radix: u32) -> bool {
-    let mut saw_digit = false;
-    let mut nonzero = false;
-    for b in digits.bytes() {
-        if b == b'_' {
-            continue;
-        }
-        let Some(d) = char::from(b).to_digit(radix) else {
-            return false;
-        };
-        saw_digit = true;
-        nonzero |= d != 0;
-    }
-    saw_digit && nonzero
-}
-
-/// Return whether `s` is a single numeric literal whose mathematical value is non-zero.
+/// Return whether `s` is a decimal literal with a non-zero mantissa.
 ///
-/// Inspects the literal's mantissa directly without re-formatting. Handles optional ASCII
-/// whitespace, leading signs (`+`/`-`), explicit radix prefixes (`0x`/`0o`/`0b`, either case),
-/// underscore digit separators, decimal points, and decimal exponents (`e`/`E`).
-/// Non-literal expressions (such as robotics arithmetic or sexagesimal values) return `false`.
+/// Used after a float parses to zero. Non-zero radix-prefixed integers cannot
+/// underflow to zero, even after degree conversion.
 #[cfg(feature = "deserialize")]
-pub(crate) fn numeric_literal_is_nonzero(s: &str) -> bool {
+pub(crate) fn decimal_literal_is_nonzero(s: &str) -> bool {
     let t = yaml_trim(s);
     let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
 
-    if let Some((digits, radix)) = unsigned
-        .strip_prefix("0x")
-        .or_else(|| unsigned.strip_prefix("0X"))
-        .map(|d| (d, 16))
-        .or_else(|| {
-            unsigned
-                .strip_prefix("0o")
-                .or_else(|| unsigned.strip_prefix("0O"))
-                .map(|d| (d, 8))
-        })
-        .or_else(|| {
-            unsigned
-                .strip_prefix("0b")
-                .or_else(|| unsigned.strip_prefix("0B"))
-                .map(|d| (d, 2))
-        })
-    {
-        return radix_digits_are_nonzero(digits, radix);
-    }
-
-    // Decimal integer or floating-point literal (including legacy octal digits).
     // Split off any exponent so exponent digits never affect the mantissa check.
     let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
         Some(idx) => (&unsigned[..idx], Some(&unsigned[idx + 1..])),
@@ -1117,10 +1075,10 @@ mod tests {
     #[case(".1e-400", true)]
     #[case("1.e-400", true)]
     #[case(" 1_0.0_1e-4_00 \n", true)]
-    #[case("0x1", true)]
-    #[case("-0X0_a", true)]
-    #[case("0o7", true)]
-    #[case("0b10", true)]
+    #[case("0x1", false)]
+    #[case("-0X0_a", false)]
+    #[case("0o7", false)]
+    #[case("0b10", false)]
     #[case("0", false)]
     #[case("-0", false)]
     #[case("+0", false)]
@@ -1151,12 +1109,12 @@ mod tests {
     #[case("", false)]
     #[case(".", false)]
     #[case("1e", false)]
-    fn numeric_literal_is_nonzero_classifies_mantissa_directly(
+    fn decimal_literal_is_nonzero_classifies_mantissa_directly(
         #[case] input: &str,
         #[case] expected: bool,
     ) {
         assert_eq!(
-            numeric_literal_is_nonzero(input),
+            decimal_literal_is_nonzero(input),
             expected,
             "input={input:?}"
         );

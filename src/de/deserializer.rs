@@ -44,7 +44,7 @@ use crate::budget::BudgetBreach;
 use crate::de_error::budget_error;
 use crate::location::{Location, Locations};
 use crate::parse_scalars::{
-    NumericSyntax, is_signed_nan, maybe_not_string, numeric_literal_is_nonzero, parse_int_signed,
+    NumericSyntax, decimal_literal_is_nonzero, is_signed_nan, maybe_not_string, parse_int_signed,
     parse_int_unsigned, parse_true_false_ignore_case, parse_yaml11_bool, parse_yaml12_bool,
     parse_yaml12_float, scalar_is_null, scalar_is_nullish, try_parse_float_incl_overflow,
     yaml_trim,
@@ -848,7 +848,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         }
         if self.cfg.non_finite_float_policy.rejects_underflow()
             && value == T::zero()
-            && numeric_literal_is_nonzero(&view.effective)
+            && decimal_literal_is_nonzero(&view.effective)
         {
             return Err(Error::FloatUnderflow {
                 value: view.original.unwrap_or(view.effective).into_owned(),
@@ -913,7 +913,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         if value.is_finite() {
             if self.cfg.non_finite_float_policy.rejects_underflow()
                 && value == 0.0
-                && numeric_literal_is_nonzero(&view.effective)
+                && decimal_literal_is_nonzero(&view.effective)
             {
                 return Err(Error::FloatUnderflow {
                     value: view.original.unwrap_or(view.effective).into_owned(),
