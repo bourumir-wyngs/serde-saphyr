@@ -106,8 +106,14 @@ pub enum NonFiniteFloatPolicy {
     /// for `#[serde(untagged)]` or `#[serde(flatten)]`, `deserialize_any` checks it as
     /// an `f64`. Serde's subsequent cast to `f32` can overflow to infinity (`1e40`) or
     /// underflow to zero (`1e-50`).
-    /// Only single numeric literals are checked for underflow; expressions (such as
-    /// robotics arithmetic, angle conversions, and sexagesimal values) are not.
+    ///
+    /// Underflow checking applies to single numeric literals, including those tagged
+    /// with `!degrees` or `!radians` when angle conversions are enabled. For example,
+    /// `!degrees 1e-323` returns [`crate::Error::FloatUnderflow`] because converting
+    /// the non-zero literal to radians rounds it to zero in `f64`.
+    /// Evaluated expressions, including angle functions, arithmetic, and sexagesimal
+    /// values, can yield zero without an underflow error. For example, `deg(1e-400)`
+    /// is accepted as `0.0`.
     Strict,
 }
 
