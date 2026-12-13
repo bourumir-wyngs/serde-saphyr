@@ -746,7 +746,7 @@ fn explicit_float_tags_and_quoted_strings_under_reject_always_and_strict() {
 }
 
 #[test]
-fn composite_containers_enums_wrappers_aliases_and_map_keys() {
+fn composite_containers_enums_wrappers_and_map_keys() {
     #[derive(Debug, Deserialize)]
     struct Config {
         #[allow(dead_code)]
@@ -972,17 +972,33 @@ fn composite_containers_enums_wrappers_aliases_and_map_keys() {
             "1e-400",
         );
     }
+}
 
-    // Anchors and aliases.
-    assert_non_finite_err(
-        &serde_saphyr::from_str_with_options::<Vec<f64>>("[&x .inf, *x]", reject_always)
-            .unwrap_err(),
-        ".inf",
-    );
-    assert_underflow_err(
-        &serde_saphyr::from_str_with_options::<Vec<f64>>("[&x 1e-400, *x]", strict).unwrap_err(),
-        "1e-400",
-    );
+fn alias_replay_error(err: &Error) -> &Error {
+    let Error::AliasError {
+        error, locations, ..
+    } = err.without_snippet()
+    else {
+        panic!("expected alias error, got {err}");
+    };
+    assert_ne!(locations.reference_location, locations.defined_location);
+    error
+}
+
+#[test]
+fn reject_always_checks_non_finite_values_during_alias_replay() {
+    let opts = opts_with_policy(NonFiniteFloatPolicy::RejectAlways);
+    let err =
+        serde_saphyr::from_str_with_options::<(String, f64)>("[&x .inf, *x]", opts).unwrap_err();
+    assert_non_finite_err(alias_replay_error(&err), ".inf");
+}
+
+#[test]
+fn strict_checks_underflow_during_alias_replay() {
+    let opts = opts_with_policy(NonFiniteFloatPolicy::Strict);
+    let err =
+        serde_saphyr::from_str_with_options::<(f64, f32)>("[&x 1e-50, *x]", opts).unwrap_err();
+    assert_underflow_err(alias_replay_error(&err), "1e-50");
 }
 
 #[test]
