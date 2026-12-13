@@ -1,21 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- Reader-based deserialization now decodes complete UTF-8 characters directly
-  from the input buffer. Large reads copy only the bytes retained for error
-  snippets.
-- Added `Error::original_error()` to inspect the underlying error through nested
-  snippet and alias wrappers while keeping the full diagnostic available.
-- Added `NonFiniteFloatPolicy::RejectAlways` to reject non-finite floats
-  (`.inf`, `-.inf`, `.nan`, and their accepted spellings) on direct `f32`/`f64`
-  targets as well as in `deserialize_any`.
-- Added `NonFiniteFloatPolicy::Strict` and `Error::FloatUnderflow` to reject
-  everything `RejectAlways` rejects plus non-zero numeric literals that
-  underflow to `0.0`/`-0.0` for the target float type (such as `1e-400` for
-  `f64` or `1e-50` for `f32`), while keeping subnormal results and literal
-  zeros accepted.
-
 ## 3.1.0
 
 ### Streaming error recovery
@@ -40,6 +24,8 @@ required fields rejects fragments that lack those fields.
 
 ### Error reporting
 
+- Added `Error::original_error()` to inspect the underlying error through nested
+  snippet and alias wrappers while keeping the full diagnostic available.
 - `Error::budget_breach()` exposes the typed budget failure even when an alias
   or source snippet wraps the error.
 - `Error::from_source` preserves a deserializer adapter's typed error in
@@ -52,6 +38,14 @@ required fields rejects fragments that lack those fields.
 
 ### Deserialization options
 
+- Added `NonFiniteFloatPolicy::RejectAlways` to reject non-finite floats
+  (`.inf`, `-.inf`, `.nan`, and their accepted spellings) on direct `f32`/`f64`
+  targets as well as in `deserialize_any`.
+- Added `NonFiniteFloatPolicy::Strict` and `Error::FloatUnderflow` to reject
+  everything `RejectAlways` rejects plus non-zero numeric literals that
+  underflow to `0.0`/`-0.0` for the target float type (such as `1e-400` for
+  `f64` or `1e-50` for `f32`), while keeping subnormal results and literal
+  zeros accepted.
 - `Options::emit_comments` is available in every deserialization build. Set it
   to `false` to disable comment capture even if another dependency enables
   `comments`. Omitting it keeps the feature-dependent default, including in
@@ -75,6 +69,12 @@ required fields rejects fragments that lack those fields.
 - When the first non-empty line of a block scalar starts with a tab, the
   writer emits an explicit indentation indicator such as `|2-`. This lets
   libyaml read the tab as content.
+
+### Reader performance
+
+- Reader-based deserialization now decodes complete UTF-8 characters directly
+  from the input buffer. Large reads copy only the bytes retained for error
+  snippets.
 
 ## 3.0.0
 
