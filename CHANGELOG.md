@@ -1,16 +1,9 @@
 # Changelog
 
-## 3.1.0 Unreleased
+## 3.1.0
 
-- Fixed `miette` reports repeating the error message beneath the offending YAML
-  value. Ordinary errors now show the message once and underline the same span.
-- Made `Options::emit_comments` available in every deserialization build. Set it
-  to `false` to disable capture even if another dependency enables `comments`.
-  Omitting it keeps the feature-dependent default, including in saved options.
-  Without `comments`, `options! { emit_comments: true }` gives a compile-time
-  error. A runtime value of `true` returns `Error::InvalidOptions` before reading
-  input. This includes an explicit `true` in saved options, which builds without
-  `comments` previously ignored when deserializing options from a mapping.
+### Added
+
 - Added `Error::budget_breach()` to inspect a typed budget failure directly from
   the returned error, including through alias and source snippet wrappers.
 - Added `Error::from_source` to preserve a typed error returned by a
@@ -18,34 +11,43 @@
   the original error through `std::error::Error::source` and downcast it. The updated
   [serde_path_to_error example](examples/serde_path_to_error.rs) uses
   `with_locations` to keep YAML snippets alongside the Serde field path.
+- `!!timestamp` can be parsed into a `String`.
+
+### Changed
+
+- Made `Options::emit_comments` available in every deserialization build. Set it
+  to `false` to disable capture even if another dependency enables `comments`.
+  Omitting it keeps the feature-dependent default, including in saved options.
+  Without `comments`, `options! { emit_comments: true }` gives a compile-time
+  error. A runtime value of `true` returns `Error::InvalidOptions` before reading
+  input. This includes an explicit `true` in saved options, which builds without
+  `comments` previously ignored when deserializing options from a mapping.
 - **Changed streaming error recovery.** Previously, the first YAML syntax error
   ended iteration. Now `read`, `read_with_options`, `read_valid`,
   `read_with_options_valid`, `read_validate` and `read_with_options_validate`
   try to resume at the next recognizable document boundary when called again.
   **Callers that skip errors may receive fragments of malformed documents as
-  `Ok` values.** Stop at the first error if fragments are unacceptable.
-  Rejected tags and unresolved includes now allow recovery at the document
-  root as well as inside collections. Any budget breach still ends iteration,
-  including a per-document limit.
+  `Ok` values.** Stop at the first error if fragments are unacceptable. This can
+  typically be mitigated by parsing into Rust structures with all fields required.
+- Requesting angle conversions without the `robotics` feature now fails even for
+  untagged input. The `options!` macro rejects a literal `angle_conversions: true`
+  at compile time. Dynamic settings return `Error::InvalidOptions` before parsing.
+
+### Fixed
+
+- Fixed `miette` reports repeating the error message beneath the offending YAML
+  value. Ordinary errors now show the message once and underline the same span.
 - Fixed streaming readers returning the first value of a multi-document
   root `!include` before reporting the error. They now reject the include
   before validation and resume at the next outer document.
-
-## 3.0.1 Unreleased
-
 - The writer now emits an explicit indentation indicator (for example, `|2-`)
   when the first non-empty line of a block scalar starts with a tab. This lets
   libyaml read the tab as content.
-- `!!timestamp` can be parsed into a `String`.
-
 - Treat local `!time`, `!degrees`, and `!radians` as unknown application tags
   when `angle_conversions` is false, including builds with the `robotics` feature
   ([#304](https://github.com/bourumir-wyngs/serde-saphyr/issues/304)).
   For example, a default untyped read of `!degrees 90` now returns the integer
   `90`. Strict tag checking still rejects these names when conversions are inactive.
-- Requesting angle conversions without the `robotics` feature now fails even for
-  untagged input. The `options!` macro rejects a literal `angle_conversions: true`
-  at compile time. Dynamic settings return `Error::InvalidOptions` before parsing.
 
 ## 3.0.0
 
