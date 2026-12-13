@@ -57,6 +57,26 @@ impl<const N: usize> FixedRingBuffer<N> {
 
     /// Append a slice, reporting overwritten bytes in their original order.
     fn extend(&mut self, mut bytes: &[u8], mut on_evict: impl FnMut(&[u8])) {
+        if bytes.len() >= N {
+            // Only the incoming tail survives. Report the old ring in logical order,
+            // followed by the input prefix that would be overwritten in this call.
+            let (prefix, retained) = bytes.split_at(bytes.len() - N);
+            let first = self.count.min(N - self.head);
+            for evicted in [
+                &self.data[self.head..self.head + first],
+                &self.data[..self.count - first],
+                prefix,
+            ] {
+                if !evicted.is_empty() {
+                    on_evict(evicted);
+                }
+            }
+            self.data.copy_from_slice(retained);
+            self.head = 0;
+            self.count = N;
+            return;
+        }
+
         while !bytes.is_empty() {
             let tail = (self.head + self.count) % N;
             let len = bytes.len().min(N - tail);
@@ -934,6 +954,28 @@ mod tests {
                 snapshot.first_line_is_partial,
                 !evicted.is_empty() && !evicted.ends_with(b"\n")
             );
+        }
+    }
+
+    #[test]
+    fn large_extensions_report_wrapped_history_before_input_prefix() {
+        let mut ring = FixedRingBuffer::<4>::new();
+        ring.extend(b"abcd", |_| panic!("empty ring"));
+        assert_eq!(ring.pop_front(), Some(b'a'));
+        assert_eq!(ring.pop_front(), Some(b'b'));
+        ring.extend(b"e", |_| panic!("free space"));
+
+        for (bytes, expected_evicted, expected_tail) in [
+            (&b"fghijk"[..], &b"cdefg"[..], b"hijk"),
+            (&b"1234"[..], &b"hijk"[..], b"1234"),
+        ] {
+            let mut evicted = Vec::new();
+            ring.extend(bytes, |part| {
+                assert!(!part.is_empty());
+                evicted.extend_from_slice(part);
+            });
+            assert_eq!(evicted, expected_evicted);
+            assert_eq!(ring.iter().collect::<Vec<_>>(), expected_tail);
         }
     }
 
