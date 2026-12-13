@@ -623,7 +623,10 @@ pub(crate) fn try_parse_float_incl_overflow(
         return Err(error);
     }
     let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
-    if !unsigned.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+    if !matches!(
+        unsigned.as_bytes(),
+        [b'0'..=b'9', ..] | [b'.', b'0'..=b'9', ..]
+    ) {
         return Err(error);
     }
 
@@ -633,6 +636,54 @@ pub(crate) fn try_parse_float_incl_overflow(
         }
         _ => Err(error),
     }
+}
+
+/// Return whether `s` is a decimal literal with a non-zero mantissa.
+///
+/// Used after a float parses to zero. Non-zero radix-prefixed integers cannot
+/// underflow to zero, even after degree conversion.
+#[cfg(feature = "deserialize")]
+pub(crate) fn decimal_literal_is_nonzero(s: &str) -> bool {
+    let t = yaml_trim(s);
+    let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
+
+    // Split off any exponent so exponent digits never affect the mantissa check.
+    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+        Some(idx) => (&unsigned[..idx], Some(&unsigned[idx + 1..])),
+        None => (unsigned, None),
+    };
+
+    if let Some(exp) = exponent {
+        let exp_digits = exp.strip_prefix(['+', '-']).unwrap_or(exp);
+        let mut saw_exp_digit = false;
+        for b in exp_digits.bytes() {
+            match b {
+                b'0'..=b'9' => saw_exp_digit = true,
+                b'_' => {}
+                _ => return false,
+            }
+        }
+        if !saw_exp_digit {
+            return false;
+        }
+    }
+
+    let mut saw_digit = false;
+    let mut saw_dot = false;
+    let mut nonzero = false;
+    for b in mantissa.bytes() {
+        match b {
+            b'0' => saw_digit = true,
+            b'1'..=b'9' => {
+                saw_digit = true;
+                nonzero = true;
+            }
+            b'.' if !saw_dot => saw_dot = true,
+            b'_' => {}
+            _ => return false,
+        }
+    }
+    saw_digit && nonzero
 }
 
 /// Return whether trimmed scalar text is a signed NaN spelling that YAML Core treats as a string.
@@ -1016,5 +1067,59 @@ mod tests {
         let val: f32 =
             parse_yaml12_float("-0.0", loc(), SfTag::None, NumericSyntax::default()).unwrap();
         assert_eq!(val.to_bits(), (-0.0f32).to_bits());
+    }
+
+    #[rstest]
+    #[case("1e-400", true)]
+    #[case("-1e-400", true)]
+    #[case("+1e-400", true)]
+    #[case("1e-50", true)]
+    #[case("0.0001e-350", true)]
+    #[case(".1e-400", true)]
+    #[case("1.e-400", true)]
+    #[case(" 1_0.0_1e-4_00 \n", true)]
+    #[case("0x1", false)]
+    #[case("-0X0_a", false)]
+    #[case("0o7", false)]
+    #[case("0b10", false)]
+    #[case("0", false)]
+    #[case("-0", false)]
+    #[case("+0", false)]
+    #[case("0.0", false)]
+    #[case("-0.0", false)]
+    #[case("+0.0", false)]
+    #[case(".0", false)]
+    #[case("0.", false)]
+    #[case("0e10", false)]
+    #[case("0e-400", false)]
+    #[case("0.000e-5", false)]
+    #[case("-0.000E+999", false)]
+    #[case("0_0.0_0e-4_00", false)]
+    #[case("00", false)]
+    #[case("-0_0", false)]
+    #[case("0x0", false)]
+    #[case("-0x0_0", false)]
+    #[case("+0X0", false)]
+    #[case("0o0", false)]
+    #[case("-0O0_0", false)]
+    #[case("0b0", false)]
+    #[case("-0B0_0", false)]
+    #[case(".inf", false)]
+    #[case(".nan", false)]
+    #[case("1 - 1", false)]
+    #[case("0:0:0", false)]
+    #[case("deg(0)", false)]
+    #[case("", false)]
+    #[case(".", false)]
+    #[case("1e", false)]
+    fn decimal_literal_is_nonzero_classifies_mantissa_directly(
+        #[case] input: &str,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(
+            decimal_literal_is_nonzero(input),
+            expected,
+            "input={input:?}"
+        );
     }
 }

@@ -1092,13 +1092,22 @@ pub enum Error {
         location: Location,
     },
 
-    /// In a typeless position (e.g. `deserialize_any` targeting `serde_json::Value`), a
-    /// scalar resolved to a non-finite float — NaN, ±Inf, or a decimal literal that
-    /// overflows `f64` to infinity (e.g. `1e999`) — and
-    /// the effective [`NonFiniteFloatPolicy`](crate::NonFiniteFloatPolicy) is `Reject`,
-    /// rejecting it before passing it to the visitor.
+    /// A scalar resolved to a non-finite float — NaN, ±Inf, or (in `deserialize_any`)
+    /// a decimal literal that overflows `f64` to infinity (e.g. `1e999`) — and the
+    /// effective [`NonFiniteFloatPolicy`](crate::NonFiniteFloatPolicy) rejected it
+    /// (`Reject` in `deserialize_any`, or `RejectAlways` / `Strict` in any position
+    /// including direct `f32`/`f64` targets).
     NonFiniteFloat {
         /// The offending scalar text as it appeared in the source (e.g. `.nan`, `1e999`).
+        value: String,
+        location: Location,
+    },
+
+    /// A non-zero numeric literal underflowed to `0.0` or `-0.0` for the target
+    /// floating-point type (e.g. `1e-400` for `f64` or `1e-50` for `f32`) while
+    /// [`NonFiniteFloatPolicy::Strict`](crate::NonFiniteFloatPolicy::Strict) was active.
+    FloatUnderflow {
+        /// The offending scalar text as it appeared in the source (e.g. `1e-400`).
         value: String,
         location: Location,
     },
@@ -1825,6 +1834,7 @@ impl Error {
             | Error::NumericUnderscoresDisabled { location }
             | Error::UppercaseRadixPrefixDisabled { location }
             | Error::NonFiniteFloat { location, .. }
+            | Error::FloatUnderflow { location, .. }
             | Error::SerdeInvalidType { location, .. }
             | Error::SerdeInvalidValue { location, .. }
             | Error::SerdeInvalidLength { location, .. }
@@ -1946,6 +1956,7 @@ impl Error {
             | Error::NumericUnderscoresDisabled { location }
             | Error::UppercaseRadixPrefixDisabled { location }
             | Error::NonFiniteFloat { location, .. }
+            | Error::FloatUnderflow { location, .. }
             | Error::SerdeInvalidType { location, .. }
             | Error::SerdeInvalidValue { location, .. }
             | Error::SerdeInvalidLength { location, .. }
