@@ -2,9 +2,20 @@
 
 ## Unreleased
 
+
 - Reader-based deserialization now decodes complete UTF-8 characters directly
   from the input buffer. Large reads copy only the bytes retained for error
   snippets.
+- Added `Error::original_error()` to inspect the underlying error through nested
+  snippet and alias wrappers while keeping the full diagnostic available.
+- Added `NonFiniteFloatPolicy::RejectAlways` to reject non-finite floats
+  (`.inf`, `-.inf`, `.nan`, and their accepted spellings) on direct `f32`/`f64`
+  targets as well as in `deserialize_any`.
+- Added `NonFiniteFloatPolicy::Strict` and `Error::FloatUnderflow` to reject
+  everything `RejectAlways` rejects plus non-zero numeric literals that
+  underflow to `0.0`/`-0.0` for the target float type (such as `1e-400` for
+  `f64` or `1e-50` for `f32`), while keeping subnormal results and literal
+  zeros accepted.
 
 ## 3.1.0 Unreleased
 

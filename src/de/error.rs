@@ -168,19 +168,11 @@ fn message_char_needs_escape(ch: char) -> bool {
 }
 
 #[inline]
-fn original_error(mut err: &Error) -> &Error {
-    while let Error::AliasError { error, .. } | Error::WithSnippet { error, .. } = err {
-        err = error;
-    }
-    err
-}
-
-#[inline]
 pub(crate) fn render_message_text<'a>(
     formatter: &dyn MessageFormatter,
     err: &'a Error,
 ) -> Cow<'a, str> {
-    sanitize_message_text(formatter.format_message(original_error(err)))
+    sanitize_message_text(formatter.format_message(err.original_error()))
 }
 
 /// The failing value can be distinct from both the beginning of the anchor and its use.
@@ -192,7 +184,7 @@ pub(crate) fn distinct_alias_error_location(mut err: &Error) -> Option<Location>
     let Error::AliasError { locations, .. } = err else {
         return None;
     };
-    original_error(err).location().filter(|location| {
+    err.original_error().location().filter(|location| {
         *location != Location::UNKNOWN
             && *location != locations.reference_location
             && *location != locations.defined_location
@@ -1100,13 +1092,22 @@ pub enum Error {
         location: Location,
     },
 
-    /// In a typeless position (e.g. `deserialize_any` targeting `serde_json::Value`), a
-    /// scalar resolved to a non-finite float — NaN, ±Inf, or a decimal literal that
-    /// overflows `f64` to infinity (e.g. `1e999`) — and
-    /// the effective [`NonFiniteFloatPolicy`](crate::NonFiniteFloatPolicy) is `Reject`,
-    /// rejecting it before passing it to the visitor.
+    /// A scalar resolved to a non-finite float — NaN, ±Inf, or (in `deserialize_any`)
+    /// a decimal literal that overflows `f64` to infinity (e.g. `1e999`) — and the
+    /// effective [`NonFiniteFloatPolicy`](crate::NonFiniteFloatPolicy) rejected it
+    /// (`Reject` in `deserialize_any`, or `RejectAlways` / `Strict` in any position
+    /// including direct `f32`/`f64` targets).
     NonFiniteFloat {
         /// The offending scalar text as it appeared in the source (e.g. `.nan`, `1e999`).
+        value: String,
+        location: Location,
+    },
+
+    /// A non-zero numeric literal underflowed to `0.0` or `-0.0` for the target
+    /// floating-point type (e.g. `1e-400` for `f64` or `1e-50` for `f32`) while
+    /// [`NonFiniteFloatPolicy::Strict`](crate::NonFiniteFloatPolicy::Strict) was active.
+    FloatUnderflow {
+        /// The offending scalar text as it appeared in the source (e.g. `1e-400`).
         value: String,
         location: Location,
     },
@@ -1518,13 +1519,39 @@ impl Error {
         )
     }
 
-    /// Provide "no snippet" version for cases when snippet rendering is not desired.
+    /// Removes one outer [`Error::WithSnippet`] wrapper, if present.
+    ///
+    /// Use [`Self::original_error`] to look through all snippet and alias wrappers.
     #[must_use]
     pub fn without_snippet(&self) -> &Self {
         match self {
             Error::WithSnippet { error, .. } => error,
             other => other,
         }
+    }
+
+    /// Returns the first error inside any number of [`Error::WithSnippet`] and
+    /// [`Error::AliasError`] wrappers, or `self` if neither wrapper is present.
+    ///
+    /// Match on this reference to classify the failure. Keep the outer error for
+    /// rendering and [`Self::locations`] so you retain the snippet and alias sites.
+    /// This method does not follow [`std::error::Error::source`].
+    ///
+    /// ```
+    /// use serde_saphyr::{Error, from_str};
+    ///
+    /// let err = from_str::<(String, u16)>("[&port invalid, *port]").unwrap_err();
+    /// assert!(matches!(err.original_error(), Error::InvalidScalar { .. }));
+    /// assert!(matches!(err.without_snippet(), Error::AliasError { .. }));
+    /// ```
+    #[must_use]
+    #[inline]
+    pub fn original_error(&self) -> &Self {
+        let mut err = self;
+        while let Self::AliasError { error, .. } | Self::WithSnippet { error, .. } = err {
+            err = error;
+        }
+        err
     }
 
     /// Returns the [`BudgetBreach`] carried by [`Error::Budget`], including through
@@ -1545,7 +1572,7 @@ impl Error {
     /// ```
     #[must_use]
     pub fn budget_breach(&self) -> Option<&BudgetBreach> {
-        match original_error(self) {
+        match self.original_error() {
             Error::Budget { breach, .. } => Some(breach),
             _ => None,
         }
@@ -1807,6 +1834,7 @@ impl Error {
             | Error::NumericUnderscoresDisabled { location }
             | Error::UppercaseRadixPrefixDisabled { location }
             | Error::NonFiniteFloat { location, .. }
+            | Error::FloatUnderflow { location, .. }
             | Error::SerdeInvalidType { location, .. }
             | Error::SerdeInvalidValue { location, .. }
             | Error::SerdeInvalidLength { location, .. }
@@ -1928,6 +1956,7 @@ impl Error {
             | Error::NumericUnderscoresDisabled { location }
             | Error::UppercaseRadixPrefixDisabled { location }
             | Error::NonFiniteFloat { location, .. }
+            | Error::FloatUnderflow { location, .. }
             | Error::SerdeInvalidType { location, .. }
             | Error::SerdeInvalidValue { location, .. }
             | Error::SerdeInvalidLength { location, .. }

@@ -134,7 +134,9 @@ fn overflowing_underscored_exponents_stay_strings(
         NonFiniteFloatPolicy::Default,
         NonFiniteFloatPolicy::Reject,
         NonFiniteFloatPolicy::PassThrough,
-        NonFiniteFloatPolicy::AsString
+        NonFiniteFloatPolicy::AsString,
+        NonFiniteFloatPolicy::RejectAlways,
+        NonFiniteFloatPolicy::Strict
     )]
     policy: NonFiniteFloatPolicy,
 ) {
