@@ -1838,6 +1838,19 @@ Serde-saphyr supports recursive structures, but Rust requires being very explici
 
 These settings can be changed in [SerializerOptions](https://docs.rs/serde-saphyr/latest/serde_saphyr/ser/options/struct.SerializerOptions.html).
 
+#### Keep long strings on one line
+
+Set `folded_wrap_chars` to `usize::MAX` to disable automatic folding of long
+single-line strings. Leave `prefer_block_scalars` at its default (`true`) so
+multiline strings can still use literal blocks (`|`).
+
+```rust
+let options = serde_saphyr::ser_options! { folded_wrap_chars: usize::MAX };
+let command = "cargo test --workspace --all-features --locked --no-fail-fast -- --test-threads=1";
+let yaml = serde_saphyr::to_string_with_options(&command, options).unwrap();
+assert_eq!(yaml, format!("{command}\n"));
+```
+
 ## Feature-gated domain extensions
 
 ### Robotics

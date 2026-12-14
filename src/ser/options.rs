@@ -124,6 +124,22 @@ pub struct SerializerOptions {
     /// within the limit (e.g., a single long token), the line is emitted unwrapped
     /// to preserve round-trip correctness: YAML folded scalars typically fold inserted
     /// newlines back as spaces when parsing. Default: 80.
+    ///
+    /// Set this to [`usize::MAX`] to disable automatic folding of long single-line
+    /// strings. With [`Self::prefer_block_scalars`] enabled (the default), multiline
+    /// strings can still use literal blocks (`|`).
+    ///
+    /// ```rust
+    /// use serde_saphyr::{ser_options, to_string_with_options};
+    ///
+    /// let options = ser_options! { folded_wrap_chars: usize::MAX };
+    /// let line = "word ".repeat(20) + "end";
+    /// let yaml = to_string_with_options(&line, options.clone()).unwrap();
+    /// assert_eq!(yaml, format!("{line}\n"));
+    ///
+    /// let yaml = to_string_with_options(&"first\nsecond", options).unwrap();
+    /// assert_eq!(yaml, "|-\n  first\n  second\n");
+    /// ```
     pub folded_wrap_chars: usize,
     /// When enabled, serialize simple enums that become a single scalar (unit variants)
     /// using YAML tags, e.g. `!!Enum Variant` instead of a plain scalar `Variant`.
