@@ -5,6 +5,8 @@ use serde::Deserialize;
 #[cfg(feature = "path_map")]
 mod path_map_tests {
     use super::*;
+    use serde::de::DeserializeSeed;
+    use serde_saphyr::Spanned;
     use serde_saphyr::path_map::PathKey;
     use std::collections::BTreeMap;
 
@@ -40,7 +42,135 @@ mod path_map_tests {
             let value = locations.reference_location;
             assert_eq!((value.line(), value.column()), (4, 7));
             assert_eq!(map.locations_for(&missing_child), Some(locations));
+            assert!(!map.contains_exact(&missing_child));
+            assert_eq!(map.locations_exact(&missing_child), None);
         }
+    }
+
+    #[test]
+    fn ignored_fields_and_exact_yaml_spellings_are_recorded() {
+        #[derive(Deserialize)]
+        struct Config<'a> {
+            #[serde(rename = "userId")]
+            user_id: &'a str,
+        }
+
+        let yaml = "userId: alice\nextra: null\nitems: []\n";
+        let mut ignored = Vec::new();
+        let (config, map) = serde_saphyr::with_deserializer_from_str(yaml, |de| {
+            de.with_path_map(|de| {
+                serde_ignored::deserialize::<_, _, Config<'_>>(de, |path| {
+                    ignored.push(path.to_string());
+                })
+            })
+        })
+        .unwrap();
+        assert_eq!(config.user_id, "alice");
+        assert_eq!(ignored, ["extra", "items"]);
+        for key in ["extra", "items", "userId"] {
+            assert!(map.contains_exact(&PathKey::new().join_key(key)));
+        }
+        let exact = map
+            .locations_exact(&PathKey::new().join_key("userId"))
+            .unwrap();
+        let rust_name = PathKey::new().join_key("user_id");
+        assert_eq!(map.locations_for(&rust_name), Some(exact));
+        assert_eq!(map.locations_exact(&rust_name), None);
+        assert!(!map.contains_exact(&rust_name));
+    }
+
+    #[test]
+    fn spanned_preserves_descendant_paths_and_alias_origins() {
+        type Settings = BTreeMap<String, Spanned<BTreeMap<String, u16>>>;
+        let yaml = "defaults: &settings\n  retries: 3\n  port: 8080\ncopy: *settings\n";
+        let (settings, map) = serde_saphyr::with_deserializer_from_str(yaml, |de| {
+            de.deserialize_with_path_map::<Settings>()
+        })
+        .unwrap();
+        assert_eq!(settings["copy"].value["port"], 8080);
+        let copy = PathKey::new().join_key("copy");
+        let port = map.locations_exact(&copy.clone().join_key("port")).unwrap();
+        assert_eq!(port.reference_location.line(), 4);
+        assert_eq!(port.defined_location.line(), 3);
+        assert!(!map.contains_exact(&copy.join_key("value")));
+    }
+
+    #[test]
+    fn scalar_root_records_the_value_after_leading_comments() {
+        let (_, map) = serde_saphyr::with_deserializer_from_str("# comment\n42\n", |de| {
+            de.deserialize_with_path_map::<u8>()
+        })
+        .unwrap();
+        let root = map.locations_exact(&PathKey::new()).unwrap();
+        assert_eq!(root.reference_location, root.defined_location);
+        assert_eq!(root.defined_location.line(), 2);
+    }
+
+    #[test]
+    fn only_actual_documents_have_a_root() {
+        for (yaml, present) in [
+            ("", false),
+            ("# comment\n", false),
+            ("null\n", true),
+            ("---\n", true),
+        ] {
+            let (value, paths) = serde_saphyr::with_deserializer_from_str(yaml, |de| {
+                de.deserialize_with_path_map::<Option<u8>>()
+            })
+            .unwrap();
+            assert_eq!(value, None);
+            assert_eq!(paths.contains_exact(&PathKey::new()), present, "{yaml:?}");
+        }
+    }
+
+    #[test]
+    fn path_adapter_keeps_the_error_path_when_recording_fails() {
+        use serde_saphyr::Error;
+        use std::error::Error as _;
+
+        let err = serde_saphyr::with_deserializer_from_str("ports: [80, invalid]", |de| {
+            de.with_path_map(|de| {
+                serde_path_to_error::deserialize::<_, BTreeMap<String, Vec<u16>>>(de)
+                    .map_err(Error::from_source)
+            })
+        })
+        .unwrap_err();
+        let source = err
+            .source()
+            .unwrap()
+            .downcast_ref::<serde_path_to_error::Error<Error>>()
+            .unwrap();
+        assert_eq!(source.path().to_string(), "ports[1]");
+    }
+
+    #[test]
+    fn stateful_seed_records_sequence_root_and_elements() {
+        struct Append<'a>(&'a mut Vec<u8>);
+
+        impl<'de> DeserializeSeed<'de> for Append<'_> {
+            type Value = ();
+
+            fn deserialize<D: serde::Deserializer<'de>>(self, de: D) -> Result<(), D::Error> {
+                self.0.extend(Vec::<u8>::deserialize(de)?);
+                Ok(())
+            }
+        }
+
+        let mut values = vec![1];
+        let yaml = b"# comment\n- 2\n- 3\n";
+        let ((), map) = serde_saphyr::with_deserializer_from_reader(&yaml[..], |de| {
+            de.with_path_map(|de| Append(&mut values).deserialize(de))
+        })
+        .unwrap();
+        assert_eq!(values, [1, 2, 3]);
+        let root = PathKey::new();
+        assert_eq!(
+            map.locations_exact(&root).unwrap().defined_location.line(),
+            2
+        );
+        assert!(!map.contains_exact(&root.clone().join_key("1")));
+        let last = map.locations_exact(&root.join_index(1)).unwrap();
+        assert_eq!(last.defined_location.line(), 3);
     }
 
     #[test]

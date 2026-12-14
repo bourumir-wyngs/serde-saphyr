@@ -263,7 +263,9 @@ fn overflowing_leading_zero_integers_stay_strings(
         NonFiniteFloatPolicy::Default,
         NonFiniteFloatPolicy::Reject,
         NonFiniteFloatPolicy::PassThrough,
-        NonFiniteFloatPolicy::AsString
+        NonFiniteFloatPolicy::AsString,
+        NonFiniteFloatPolicy::RejectAlways,
+        NonFiniteFloatPolicy::Strict
     )]
     policy: NonFiniteFloatPolicy,
 ) {

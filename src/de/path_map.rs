@@ -10,7 +10,9 @@
 //! [`PathKey::segments`] exposes the individual keys and indices in a validation path.
 //! [`PathMap::locations_for`] resolves that path to its YAML use and definition locations.
 //!
-//! Matching rules:
+//! Use [`PathMap::locations_exact`] or [`PathMap::contains_exact`] to skip all fallback.
+//!
+//! Matching rules for [`PathMap::locations_for`]:
 //! - Paths must have the same length. All but the final key-to-index fallback also
 //!   require the same per-segment kind (key vs index).
 //! - Segment names are first normalized by stripping Rust raw-identifier prefixes (`r#type` →
@@ -249,8 +251,15 @@ pub(crate) fn path_key_from_garde(path: &garde::error::Path) -> PathKey {
 
 /// YAML locations recorded while deserializing a document.
 ///
-/// Obtain the map from [`crate::Deserializer::deserialize_with_path_map`].
-/// Use [`Self::locations_for`] to look up a mapping key or sequence index.
+/// Obtain the map from [`crate::Deserializer::with_path_map`] or
+/// [`crate::Deserializer::deserialize_with_path_map`]. Paths follow the YAML values
+/// visited by Serde. For a typed externally tagged enum, `Tcp: {port: 80}`
+/// gives the path `Tcp.port`, while `!Tcp {port: 80}` gives `port`.
+/// Wrappers such as [`crate::Spanned`] introduce no extra segments.
+///
+/// This is a record of deserialization. Complex mapping keys may have no string
+/// segment, and custom deserializers and merge processing can change which paths
+/// are visited. An unrecorded path does not prove that a key was absent in the input.
 #[cfg_attr(
     any(feature = "garde", feature = "validator"),
     doc = "Validation errors also expose this map through [`crate::Error::ValidationError`] so callers can look up each [`crate::ValidationIssue::path`]."
@@ -261,6 +270,23 @@ pub struct PathMap {
 }
 
 impl PathMap {
+    /// Whether this exact path was recorded. Uses the same matching rules as
+    /// [`Self::locations_exact`], including for explicitly null or empty values.
+    #[must_use]
+    pub fn contains_exact(&self, path: &PathKey) -> bool {
+        self.map.contains_key(path)
+    }
+
+    /// Return the recorded locations for this exact path, or `None` if unrecorded.
+    ///
+    /// Key spelling and case must match. The key `"0"` and index `0` are distinct.
+    /// Use [`Self::locations_for`] if spelling adjustments or ancestor fallback
+    /// are useful for diagnostics.
+    #[must_use]
+    pub fn locations_exact(&self, path: &PathKey) -> Option<Locations> {
+        self.map.get(path).copied()
+    }
+
     /// Find the use and definition locations associated with a path.
     ///
     /// Tries an exact match, then the spelling and key-to-index matching rules
@@ -299,7 +325,7 @@ impl PathMap {
             .map(|(locations, _)| locations)
             // The rendering lookup also returns a leaf label, which an empty root
             // path does not have. A location-only lookup can use its recorded entry.
-            .or_else(|| self.map.get(&PathKey::new()).copied())
+            .or_else(|| self.locations_exact(&PathKey::new()))
     }
 
     pub(crate) fn new() -> Self {

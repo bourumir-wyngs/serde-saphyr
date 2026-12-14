@@ -193,7 +193,10 @@ fn validating_readers_reject_invalid_indentation_without_reading() {
     });
 }
 
-#[cfg(all(not(feature = "robotics"), any(feature = "garde", feature = "validator")))]
+#[cfg(all(
+    not(feature = "robotics"),
+    any(feature = "garde", feature = "validator")
+))]
 #[test]
 fn validating_readers_reject_unavailable_conversions_without_reading() {
     let enabled = true;

@@ -6,11 +6,13 @@ use serde_json::{Value, json};
 use serde_saphyr::NonFiniteFloatPolicy;
 use std::collections::BTreeMap;
 
-const POLICIES: [NonFiniteFloatPolicy; 4] = [
+const POLICIES: [NonFiniteFloatPolicy; 6] = [
     NonFiniteFloatPolicy::Default,
     NonFiniteFloatPolicy::Reject,
     NonFiniteFloatPolicy::PassThrough,
     NonFiniteFloatPolicy::AsString,
+    NonFiniteFloatPolicy::RejectAlways,
+    NonFiniteFloatPolicy::Strict,
 ];
 
 fn infer(yaml: &str, policy: NonFiniteFloatPolicy) -> Value {

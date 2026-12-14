@@ -47,7 +47,7 @@ See [release history](https://github.com/bourumir-wyngs/serde-saphyr/releases) o
 - **Serializer supports emitting anchors** (Rc, Arc, Weak) if they are properly wrapped (see below).
 - **Declarative validation with optional [`validator`](https://crates.io/crates/validator) ([example](https://github.com/bourumir-wyngs/serde-saphyr/blob/master/examples/validator_validate.rs))** or **[`garde`](https://crates.io/crates/garde)** ([example](https://github.com/bourumir-wyngs/serde-saphyr/blob/master/examples/garde_validate.rs)).
 - **Optional [`miette`](https://crates.io/crates/miette)** ([example](https://github.com/bourumir-wyngs/serde-saphyr/blob/master/examples/miette.rs)) integration for more advanced error reporting.
-- **serde_json::Value** is supported when parsing without a target structure (non-finite floats are rejected by default; `NonFiniteFloatPolicy` can instead preserve them as strings or pass them to the visitor).
+- **serde_json::Value** is supported when parsing without a target structure. Non-finite floats are rejected by default. See [Parsing YAML for JSON output](#parsing-yaml-for-json-output).
 - **[Serializer](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Serializer.html)** and **[Deserializer](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Deserializer.html)** are public (due to how it's implemented, Deserializer is available in the closure only).
 - Serialized floats are official YAML floats.
 - Correct handling for JSON-style Unicode surrogate pairs.
@@ -972,7 +972,67 @@ fn main() -> Result<(), serde_saphyr::Error> {
 
 ### Deserializing into abstract JSON Value
 
-If you must work with abstract types, you can also deserialize YAML into [`serde_json::Value`](https://docs.rs/serde_json/latest/serde_json/value/index.html). Serde will drive the process through [`deserialize_any`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Deserializer.html#method.deserialize_any) because `Value` does not fix a Rust primitive type ahead of time. You lose the strict type control provided by Rust `struct` data types. Also, unlike YAML, JSON does not allow composite keys; keys must be strings. Mapping entries are presented to Serde in source order. Whether the target retains that order depends on its implementation.
+When the document shape is unknown, deserialize into [`serde_json::Value`](https://docs.rs/serde_json/latest/serde_json/value/index.html).
+Serde asks the parser to infer each value through [`deserialize_any`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Deserializer.html#method.deserialize_any).
+JSON object keys deserialize as strings, so composite YAML keys are rejected.
+Serde receives entries in source order. Enable `serde_json`'s `preserve_order` feature to retain that order.
+
+#### Parsing YAML for JSON output
+
+This recipe reads one YAML document. It keeps identifiers such as `0012` and words
+such as `off` as strings, preserves the base64 text of `!!binary` values, and rejects
+merge keys and unsupported tags. The defaults already reject duplicate YAML keys
+and non-finite numbers when reading into `Value`.
+
+```rust
+use serde_json::{Value, json};
+use serde_saphyr::{Error, MergeKeyPolicy, from_str_with_options, options};
+
+fn parse_for_json(yaml: &str) -> Result<Value, Error> {
+    let options = options! {
+        strict_booleans: true,
+        leading_zero_numbers_as_strings: true,
+        no_schema: true,
+        merge_keys: MergeKeyPolicy::Error,
+        reject_unsupported_tags: true,
+        ignore_binary_tag_for_string: true,
+    };
+    from_str_with_options(yaml, options)
+}
+
+let value = parse_for_json("id: 0012\nmode: off\nactive: true\ndata: !!binary SGk=").unwrap();
+assert_eq!(
+    value,
+    json!({"id": "0012", "mode": "off", "active": true, "data": "SGk="})
+);
+assert_eq!(parse_for_json("'1': 42").unwrap(), json!({"1": 42}));
+assert_eq!(parse_for_json("0x10").unwrap(), json!(16));
+
+for yaml in [
+    "1: 42",               // numeric key
+    "? [a, b]\n: 1",       // composite key
+    "a: 1\na: 2",          // duplicate key
+    "value: .nan",         // non-finite number
+    "<<: {a: 1}",          // merge key
+    "value: !custom text", // unsupported tag
+    "a: 1\n---\nb: 2",     // multiple documents
+] {
+    assert!(parse_for_json(yaml).is_err(), "accepted {yaml:?}");
+}
+```
+
+**Keys.** By default, `1` and `"1"` are distinct [YAML keys](#duplicate-keys), but
+both become the JSON key `"1"` and the second value replaces the first.
+Here `no_schema: true` rejects the plain numeric key because Serde requests a
+string. It still lets the value `42` become a number. If your application requires
+unique keys after conversion, check for collisions in a custom Serde visitor
+before inserting each entry.
+
+**Numbers.** YAML syntax still applies. For example, `0x10` becomes `16`. Quote
+identifiers and numbers when you need to preserve their exact text. To require
+JSON syntax in the input, use `serde_json::from_str`.
+
+#### Local tags and non-finite numbers
 
 Set `Options::local_tags_as_maps` to `true` to read a node with a local tag
 as a single-entry map. The resolved tag name without the leading `!` is the key.
@@ -984,9 +1044,11 @@ Set `Options::non_finite_float_policy` to choose how these values are delivered:
 
 | Policy | Behavior |
 | --- | --- |
-| `Reject` | Rejects non-finite floats; this is the default behavior. |
-| `AsString` | Passes canonical strings (`".nan"`, `".inf"`, `"-.inf"`) to the visitor. |
-| `PassThrough` | Passes actual non-finite floats to the visitor. JSON's `Value` visitor converts them to `Null` without an error. |
+| `Reject` | Rejects non-finite floats in `deserialize_any`; this is the default behavior. Direct `f32`/`f64` targets are unaffected. |
+| `AsString` | Passes canonical strings (`".nan"`, `".inf"`, `"-.inf"`) to the visitor in `deserialize_any`. Direct `f32`/`f64` targets are unaffected. |
+| `PassThrough` | Passes actual non-finite floats to the visitor in `deserialize_any`. JSON's `Value` visitor converts them to `Null` without an error. Direct `f32`/`f64` targets are unaffected. |
+| `RejectAlways` | Rejects non-finite floats both in `deserialize_any` and when deserializing directly into `f32`/`f64` targets. |
+| `Strict` | Everything `RejectAlways` does, plus rejects non-zero literals that underflow to `0.0`/`-0.0` for the target float type (such as `1e-400` for `f64` or `1e-50` for `f32`). Subnormal results (such as `1e-320` for `f64` or `1e-40` for `f32`) and literal zeros (`0`, `0.0`, `-0.0`, `0e10`, `0.000e-5`) remain accepted. |
 
 For example, to preserve non-finite values as strings in JSON:
 
@@ -1000,10 +1062,25 @@ let value: serde_json::Value = from_str_with_options("value: .NaN", options).unw
 assert_eq!(value["value"], ".nan");
 ```
 
-Overflowing literals such as `1e999` follow the same policy: `Reject` returns an error,
-`AsString` produces `".inf"`, and `PassThrough` sends infinity to the visitor. Untagged quoted
-scalars and `!!str` scalars remain strings. Direct `f32`/`f64` targets are unaffected: they accept
-YAML non-finite spellings and reject overflowing decimal literals.
+Overflowing literals such as `1e999` follow the same policy in `deserialize_any`: `Reject`,
+`RejectAlways`, and `Strict` return an error, `AsString` produces `".inf"`, and `PassThrough`
+sends infinity to the visitor. Untagged quoted scalars and `!!str` scalars remain strings.
+Under `PassThrough`, `Reject`, and `AsString`, direct `f32`/`f64` targets are unaffected: they
+accept YAML non-finite spellings and reject overflowing decimal literals. Under `RejectAlways`
+and `Strict`, direct `f32`/`f64` targets reject YAML non-finite spellings with
+`Error::NonFiniteFloat`; under `Strict`, non-zero literals that round to zero for the target
+type return `Error::FloatUnderflow`.
+
+When Serde buffers a float for `#[serde(untagged)]` or `#[serde(flatten)]`, serde-saphyr
+checks it as an `f64` in `deserialize_any`. If the target is `f32`, Serde then narrows the
+buffered value, which can overflow to infinity or underflow to zero even under `Strict`.
+
+| YAML input | Direct `f32` under `Strict` | Buffered `f32` under `Strict` |
+| --- | --- | --- |
+| `.inf` | Error | Error |
+| `1e40` | Error | Positive infinity |
+| `1e-50` | Error | `0.0` |
+| `1e-400` | Error | Error |
 
 The YAML 1.2 Core schema allows a sign on `.inf` only, so plain `+.nan` and `-.nan` infer as
 strings under every policy. These spellings also remain valid unquoted string values and
@@ -1508,6 +1585,22 @@ Whole-document includes only support sources that contain a single YAML document
 
 To make debugging easier, **serde-saphyr** renders snippets of the YAML that caused an error (similar to how many compilers report errors). These snippets include the line where the error occurred along with some surrounding context. Any terminal control sequences that might be present in the YAML are stripped out. If not desired, snippets can be removed for a specific error using [`without_snippet`](https://docs.rs/serde-saphyr/latest/serde_saphyr/enum.Error.html#method.without_snippet), or disabled entirely via the `Options` configuration.
 
+### Matching error variants
+
+Use `err.original_error()` to match the underlying error even when a snippet or
+an alias adds context. Display `err` itself to keep that context in the diagnostic.
+If you need to match `Error::AliasError`, use `err.without_snippet()` to remove
+just the outer snippet.
+
+```rust
+use serde_saphyr::{Error, from_str};
+use std::collections::BTreeMap;
+
+let err = from_str::<BTreeMap<String, u16>>("port: 80\nport: 443\n").unwrap_err();
+assert!(matches!(err.original_error(), Error::DuplicateMappingKey { .. }));
+eprintln!("{err}");
+```
+
 ### Garde and Validator integration
 
 This crate optionally integrates with [validator](https://crates.io/crates/validator) or [`garde`](https://crates.io/crates/garde) to run declarative validation. serde-saphyr error will print the snippet, providing location information. If the invalid value comes from the YAML anchor, serde-saphyr will also tell where this anchor has been defined.
@@ -1602,14 +1695,52 @@ error: line 3 column 23: invalid here, validation error: length (min=2, value="x
 
 ### Locations for manual validation
 
-To look up a field or sequence element after a successful parse, enable `path_map`
-and pass `|de| de.deserialize_with_path_map::<Config>()` to
-`with_deserializer_from_str`, `with_deserializer_from_slice`, or `with_deserializer_from_reader`.
-The callback returns the parsed `Config` and a `PathMap`. Pass a `PathKey` to
-`PathMap::locations_for` to find where a value was used and, for an alias, where it was defined.
-If the full path cannot be resolved, the lookup tries its ancestors.
+Enable `path_map` to keep YAML locations alongside a successfully deserialized
+value. For example, a versioned configuration may forbid a key even when its
+value is explicitly null. Both an omitted `writeback` and `writeback: null`
+deserialize to `None`, but only the latter has a recorded path.
 
-To retain a location on an individual field, use [`Spanned<T>`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Spanned.html). Location information can be lost when Serde buffers values, as described in the [limitations](#unsupported-features) below.
+```rust
+# #[cfg(feature = "path_map")]
+# {
+use serde::Deserialize;
+use serde_saphyr::{path_map::PathKey, with_deserializer_from_str};
+
+#[derive(Deserialize)]
+struct Config {
+    writeback: Option<bool>,
+}
+
+let (config, paths) = with_deserializer_from_str("writeback: null\n", |de| {
+    de.deserialize_with_path_map::<Config>()
+}).unwrap();
+let key = PathKey::new().join_key("writeback");
+assert_eq!(config.writeback, None);
+assert!(paths.contains_exact(&key));
+assert_eq!(paths.locations_exact(&key).unwrap().reference_location.line(), 1);
+assert!(!paths.contains_exact(&PathKey::new().join_key("missing")));
+# }
+```
+
+- `contains_exact` and `locations_exact` match the recorded key spelling and
+  distinguish mapping keys from sequence indices. A location describes the
+  value, with separate use and definition sites for aliases.
+- `locations_for` also tries alternate spellings and enclosing values, down to
+  the root. Use it for diagnostics where a nearby location is helpful.
+- `PathKey::new()` identifies the root, including a scalar or sequence. For a typed
+  externally tagged enum, `Tcp: {port: 80}` adds a `Tcp` key. A tag in
+  `!Tcp {port: 80}` leaves `port` directly under the current path.
+
+The same methods work in `with_deserializer_from_slice` and
+`with_deserializer_from_reader`. Use `de.with_path_map(|de| ...)` to wrap the
+deserializer with `serde_ignored` or `serde_path_to_error`, or to run a
+`DeserializeSeed`. Recording follows the values visited during deserialization.
+Complex keys, merge expansion and custom deserializers can change which paths
+are available.
+
+To keep a location on an individual field, use [`Spanned<T>`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Spanned.html).
+Its inner value keeps the same path. See the [limitations](#unsupported-features)
+for cases where Serde buffers values.
 
 ### Custom messages
 
@@ -1755,6 +1886,19 @@ Serde-saphyr supports recursive structures, but Rust requires being very explici
 
 These settings can be changed in [SerializerOptions](https://docs.rs/serde-saphyr/latest/serde_saphyr/ser/options/struct.SerializerOptions.html).
 
+#### Keep long strings on one line
+
+Set `folded_wrap_chars` to `usize::MAX` to disable automatic folding of long
+single-line strings. Leave `prefer_block_scalars` at its default (`true`) so
+multiline strings can still use literal blocks (`|`).
+
+```rust
+let options = serde_saphyr::ser_options! { folded_wrap_chars: usize::MAX };
+let command = "cargo test --workspace --all-features --locked --no-fail-fast -- --test-threads=1";
+let yaml = serde_saphyr::to_string_with_options(&command, options).unwrap();
+assert_eq!(yaml, format!("{command}\n"));
+```
+
 ## Feature-gated domain extensions
 
 ### Robotics
@@ -1832,7 +1976,7 @@ Safety hardening measures with this feature enabled include limits on maximal ex
 - Common Serde renames made to follow naming conventions (case changes, snake_case, kebab-case, r# stripping) are supported in snippets, as long as they do not introduce ambiguity. Arbitrary renames, flattening, aliases and other complex manipulations possible with serde are not. Parsing and validation will still work, but error messages for arbitrarily renamed fields will only show the Rust path.
 - [`Spanned<T>`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Spanned.html) deserializes successfully within variants of untagged or internally tagged enums, but Serde buffers the values without preserving YAML location of the possible error. Values passing through `#[serde(flatten)]` buffering can also lose their locations. Wrap the entire enum in `Spanned<T>` to retain the enum's location, or use externally tagged enums (the default).
 - Anchors are not fully compatible with `#[serde(flatten)]` directive (this is Serde limitation we can't work around). Deserialization succeeds, but full strong-pointer identity may be lost for nested anchors inside flattened payloads.
-- Borrowing works for any scalar whose parsed value exists **verbatim** in the input. This includes plain scalars and simple quoted strings without escape sequences (e.g., `"hello world"` can be borrowed, but `"hello\nworld"` cannot because `\n` is transformed to a newline). To allow both borrowed and owned strings, use a Cow<'a, str> field annotated with #[serde(borrow)]. It borrows when the deserializer can provide borrowed data and otherwise owns the string, for example when transformation is required. Borrowing is explicit because it ties the result’s lifetime to the input. Without this annotation, Serde’s default deserialization of Cow<str> produces Cow::Owned, even when the input could be borrowed.
+- Borrowing works for any scalar whose parsed value exists **verbatim** in the input. This includes plain scalars and simple quoted strings without escape sequences (e.g., `"hello world"` can be borrowed, but `"hello\nworld"` cannot because `\n` is transformed to a newline). To allow both borrowed and owned strings, use a Cow<'a, str> field annotated with #[serde(borrow)]. It borrows when the deserializer can provide borrowed data and otherwise owns the string, for example when transformation is required. Borrowing is explicit because it ties the result’s lifetime to the input. Without this annotation, Serde’s default deserialization of `Cow<str>` produces `Cow::Owned`, even when the input could be borrowed.
 - Reader-based entry points (`from_reader`) require `DeserializeOwned` and cannot return borrowed values.
 - `serde-saphyr` does not capture freestanding comments, not obviously attached to any node (separated by multiple empty lines, or at the end of the document). Use [`granit-parser`](https://crates.io/crates/granit-parser) directly to capture such comments (serde-saphyr re-exports it). 
 

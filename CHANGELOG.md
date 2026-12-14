@@ -1,54 +1,95 @@
 # Changelog
 
-## 3.1.0 Unreleased
+## Unreleased
 
-- Added `Deserializer::deserialize_with_path_map::<T>()` to return the parsed
-  value and its YAML path locations for custom diagnostics. Enable the new
-  `path_map` feature directly or through `garde` or `validator`.
-- Fixed `miette` reports repeating the error message beneath the offending YAML
-  value. Ordinary errors now show the message once and underline the same span.
-- Made `Options::emit_comments` available in every deserialization build. Set it
-  to `false` to disable capture even if another dependency enables `comments`.
-  Omitting it keeps the feature-dependent default, including in saved options.
-  Without `comments`, `options! { emit_comments: true }` gives a compile-time
-  error. A runtime value of `true` returns `Error::InvalidOptions` before reading
-  input. This includes an explicit `true` in saved options, which builds without
-  `comments` previously ignored when deserializing options from a mapping.
-- Added `Error::budget_breach()` to inspect a typed budget failure directly from
-  the returned error, including through alias and source snippet wrappers.
-- Added `Error::from_source` to preserve a typed error returned by a
-  deserializer adapter in `Error::DeserializationCallback`. Callers can recover
-  the original error through `std::error::Error::source` and downcast it. The updated
+- Added `Deserializer::with_path_map` and `deserialize_with_path_map` for
+  one-pass deserialization with YAML locations. Enable `path_map` directly or
+  through `garde` or `validator`. Use `PathMap::contains_exact` and
+  `locations_exact` to query recorded paths without spelling or ancestor fallback.
+- Path recording now follows `Spanned<T>` and externally tagged enum payloads.
+- Raised the default `Budget::max_nodes` from 250,000 to 1,000,000 so that
+  large, shallow datasets can load with the default budget. The event limit
+  remains 1,000,000. Set `max_nodes: 250_000` to keep the previous cap.
+- Node and event budget errors now show the observed count and configured
+  limit. Developer messages also name the corresponding `Budget` field.
+- `Budget::max_buffered_comment_events` now defaults to the limit from
+  `granit-parser`.
+
+## 3.1.0
+
+### Streaming error recovery
+
+Previously, the first YAML syntax error ended iteration. Now, calling `next()`
+again makes the reader look for the next recognizable document boundary. This
+applies to `read`, `read_with_options`, `read_valid`, `read_with_options_valid`,
+`read_validate`, and `read_with_options_validate`.
+
+**Stop at the first error if you need to rule out partial documents.** For
+example, an unindented line containing only `---` inside an unterminated quoted
+string can look like the start of a document. The reader may then return the
+following fragment as an `Ok` value. Deserializing into a Rust struct with
+required fields rejects fragments that lack those fields.
+
+- Readers can now recover from rejected tags and unresolved `!include`
+  directives at the document root as well as inside collections. Any budget
+  breach still ends iteration, including a per-document limit.
+- If a root `!include` contains multiple documents, readers now report the
+  error before validating or yielding the first included value. Iteration can
+  resume at the next outer document.
+
+### Error reporting
+
+- Added `Error::original_error()` to inspect the underlying error through nested
+  snippet and alias wrappers while keeping the full diagnostic available.
+- `Error::budget_breach()` exposes the typed budget failure even when an alias
+  or source snippet wraps the error.
+- `Error::from_source` preserves a deserializer adapter's typed error in
+  `Error::DeserializationCallback`. Callers can retrieve it with
+  `std::error::Error::source` and downcast it to its original type. The updated
   [serde_path_to_error example](examples/serde_path_to_error.rs) uses
-  `with_locations` to keep YAML snippets alongside the Serde field path.
-- **Changed streaming error recovery.** Previously, the first YAML syntax error
-  ended iteration. Now `read`, `read_with_options`, `read_valid`,
-  `read_with_options_valid`, `read_validate` and `read_with_options_validate`
-  try to resume at the next recognizable document boundary when called again.
-  **Callers that skip errors may receive fragments of malformed documents as
-  `Ok` values.** Stop at the first error if fragments are unacceptable.
-  Rejected tags and unresolved includes now allow recovery at the document
-  root as well as inside collections. Any budget breach still ends iteration,
-  including a per-document limit.
-- Fixed streaming readers returning the first value of a multi-document
-  root `!include` before reporting the error. They now reject the include
-  before validation and resume at the next outer document.
+  `with_locations` to show the YAML snippet alongside the Serde field path.
+- Ordinary `miette` reports now show the error message once and underline the
+  same YAML span.
 
-## 3.0.1 Unreleased
+### Deserialization options
 
-- The writer now emits an explicit indentation indicator (for example, `|2-`)
-  when the first non-empty line of a block scalar starts with a tab. This lets
+- Added `NonFiniteFloatPolicy::RejectAlways` to reject non-finite floats
+  (`.inf`, `-.inf`, `.nan`, and their accepted spellings) on direct `f32`/`f64`
+  targets as well as in `deserialize_any`.
+- Added `NonFiniteFloatPolicy::Strict` and `Error::FloatUnderflow` to reject
+  everything `RejectAlways` rejects plus non-zero numeric literals that
+  underflow to `0.0`/`-0.0` for the target float type (such as `1e-400` for
+  `f64` or `1e-50` for `f32`), while keeping subnormal results and literal
+  zeros accepted.
+- `Options::emit_comments` is available in every deserialization build. Set it
+  to `false` to disable comment capture even if another dependency enables
+  `comments`. Omitting it keeps the feature-dependent default, including in
+  saved options. Without `comments`, `options! { emit_comments: true }` fails
+  to compile. A runtime value of `true` returns `Error::InvalidOptions` before
+  reading input. This includes an explicit `true` in a saved options mapping,
+  which builds without `comments` previously ignored.
+- Enabling angle conversions requires the `robotics` feature, even for untagged
+  input. Without it, `options!` rejects a literal `angle_conversions: true` at
+  compile time. A runtime value of `true` returns `Error::InvalidOptions`
+  before parsing.
+
+### YAML tags and block scalars
+
+- Scalars tagged `!!timestamp` can now deserialize into a `String`.
+- With `angle_conversions` disabled, the reader treats `!time`, `!degrees`,
+  and `!radians` as unknown application tags, even in builds with `robotics`.
+  A default untyped read of `!degrees 90` yields the integer `90`. Strict tag
+  checking still rejects these tags when conversions are disabled.
+  [Issue #304](https://github.com/bourumir-wyngs/serde-saphyr/issues/304)
+- When the first non-empty line of a block scalar starts with a tab, the
+  writer emits an explicit indentation indicator such as `|2-`. This lets
   libyaml read the tab as content.
-- `!!timestamp` can be parsed into a `String`.
 
-- Treat local `!time`, `!degrees`, and `!radians` as unknown application tags
-  when `angle_conversions` is false, including builds with the `robotics` feature
-  ([#304](https://github.com/bourumir-wyngs/serde-saphyr/issues/304)).
-  For example, a default untyped read of `!degrees 90` now returns the integer
-  `90`. Strict tag checking still rejects these names when conversions are inactive.
-- Requesting angle conversions without the `robotics` feature now fails even for
-  untagged input. The `options!` macro rejects a literal `angle_conversions: true`
-  at compile time. Dynamic settings return `Error::InvalidOptions` before parsing.
+### Reader performance
+
+- Reader-based deserialization now decodes complete UTF-8 characters directly
+  from the input buffer. Large reads copy only the bytes retained for error
+  snippets.
 
 ## 3.0.0
 

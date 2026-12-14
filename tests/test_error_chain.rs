@@ -39,6 +39,11 @@ fn snippet_wrappers_forward_the_underlying_io_error() {
                 error: Box::new(error),
             };
         }
+        let original = error.original_error();
+        assert!(matches!(original, serde_saphyr::Error::IOError { .. }));
+        if snippet_layers == 0 {
+            assert!(std::ptr::eq(original, &error));
+        }
         let source = std::error::Error::source(&error)
             .and_then(|source| source.downcast_ref::<std::io::Error>())
             .expect("source must expose the original I/O error through snippet wrappers");
@@ -58,6 +63,10 @@ fn alias_error_source_is_preserved_through_snippet_wrappers() {
             serde_saphyr::options! { with_snippet: with_snippet },
         )
         .unwrap_err();
+        assert!(matches!(
+            error.original_error(),
+            serde_saphyr::Error::InvalidScalar { .. }
+        ));
         let rendered = error.to_string();
         let expected = if with_snippet {
             format!(
@@ -80,6 +89,10 @@ fn nested_snippet_wrappers_preserve_the_complete_alias_chain() {
         crop_radius: 0,
         error: Box::new(serde_saphyr::from_str::<(String, u16)>("[&a nope, *a]").unwrap_err()),
     };
+    assert!(matches!(
+        error.original_error(),
+        serde_saphyr::Error::InvalidScalar { .. }
+    ));
     let report = anyhow::Error::new(error);
     let variants: Vec<_> = report
         .chain()

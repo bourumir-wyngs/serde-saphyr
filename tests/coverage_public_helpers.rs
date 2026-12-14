@@ -135,7 +135,7 @@ fn options_deserialization_without_non_finite_flags_preserves_legacy_strings() {
 }
 
 // None means rejection; strings are the expected JSON representation of `.nan`.
-const NON_FINITE_OPTION_CASES: [(NonFiniteFloatPolicy, bool, Option<&str>); 8] = [
+const NON_FINITE_OPTION_CASES: [(NonFiniteFloatPolicy, bool, Option<&str>); 12] = [
     (NonFiniteFloatPolicy::Default, true, None),
     (NonFiniteFloatPolicy::Default, false, Some("\".nan\"")),
     (NonFiniteFloatPolicy::PassThrough, true, Some("null")),
@@ -144,6 +144,10 @@ const NON_FINITE_OPTION_CASES: [(NonFiniteFloatPolicy, bool, Option<&str>); 8] =
     (NonFiniteFloatPolicy::Reject, false, None),
     (NonFiniteFloatPolicy::AsString, true, Some("\".nan\"")),
     (NonFiniteFloatPolicy::AsString, false, Some("\".nan\"")),
+    (NonFiniteFloatPolicy::RejectAlways, true, None),
+    (NonFiniteFloatPolicy::RejectAlways, false, None),
+    (NonFiniteFloatPolicy::Strict, true, None),
+    (NonFiniteFloatPolicy::Strict, false, None),
 ];
 
 fn assert_non_finite_json_result(options: serde_saphyr::Options, expected_json: Option<&str>) {

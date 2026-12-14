@@ -28,6 +28,12 @@ fn display_mapping_key(key: &str) -> &str {
     if key.is_empty() { "''" } else { key }
 }
 
+// Both counters advance by one and stop on the first excess. Recover the
+// configured limit without adding fields to the public breach variants.
+fn count_limit(count: usize) -> usize {
+    count.saturating_sub(1)
+}
+
 #[cfg(any(feature = "garde", feature = "validator"))]
 fn format_validation_issue_lines(
     l10n: &dyn Localizer,
@@ -241,6 +247,9 @@ fn default_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) 
         Error::NonFiniteFloat { value, .. } => Cow::Owned(format!(
             "non-finite float `{value}` rejected by the configured policy"
         )),
+        Error::FloatUnderflow { value, .. } => Cow::Owned(format!(
+            "float underflow `{value}` rejected by the configured policy"
+        )),
         Error::SerdeInvalidType {
             unexpected,
             expected,
@@ -398,6 +407,20 @@ fn default_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) 
             full_msg.push_str(&msg);
             Cow::Owned(full_msg)
         }
+        Error::Budget {
+            breach: BudgetBreach::Nodes { nodes },
+            ..
+        } => Cow::Owned(format!(
+            "budget breached: YAML node count {nodes} exceeds Budget::max_nodes ({})",
+            count_limit(*nodes)
+        )),
+        Error::Budget {
+            breach: BudgetBreach::Events { events },
+            ..
+        } => Cow::Owned(format!(
+            "budget breached: YAML event count {events} exceeds Budget::max_events ({})",
+            count_limit(*events)
+        )),
         Error::Budget { breach, .. } => Cow::Owned(format!("budget breached: {breach:?}")),
         Error::QuotingRequired { value, .. } => {
             Cow::Owned(format!("The string value [{value}] must be quoted"))
@@ -585,6 +608,20 @@ fn user_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) -> 
         } => Cow::Owned(format!(
             "YAML document too large or too complex: property interpolation work {work} exceeds limit {max_work}"
         )),
+        Error::Budget {
+            breach: BudgetBreach::Nodes { nodes },
+            ..
+        } => Cow::Owned(format!(
+            "YAML document too large or too complex: node count {nodes} exceeds the limit of {}",
+            count_limit(*nodes)
+        )),
+        Error::Budget {
+            breach: BudgetBreach::Events { events },
+            ..
+        } => Cow::Owned(format!(
+            "YAML document too large or too complex: event count {events} exceeds the limit of {}",
+            count_limit(*events)
+        )),
         Error::Budget { breach, .. } => Cow::Owned(format!(
             "YAML document too large or too complex: limits breached: {breach:?}"
         )),
@@ -598,6 +635,9 @@ fn user_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) -> 
         )),
         Error::NonFiniteFloat { value, .. } => {
             Cow::Owned(format!("value `{value}` is not a finite number"))
+        }
+        Error::FloatUnderflow { value, .. } => {
+            Cow::Owned(format!("value `{value}` underflows to zero"))
         }
 
         // All cases when the standard message is good enough.
@@ -1071,6 +1111,27 @@ mod tests {
     }
 
     #[test]
+    fn default_non_finite_and_underflow_messages() {
+        let formatter = DefaultMessageFormatter;
+        let non_finite = Error::NonFiniteFloat {
+            value: ".inf".to_owned(),
+            location: loc(),
+        };
+        assert_eq!(
+            formatter.format_message(&non_finite),
+            "non-finite float `.inf` rejected by the configured policy"
+        );
+        let underflow = Error::FloatUnderflow {
+            value: "1e-400".to_owned(),
+            location: loc(),
+        };
+        assert_eq!(
+            formatter.format_message(&underflow),
+            "float underflow `1e-400` rejected by the configured policy"
+        );
+    }
+
+    #[test]
     #[allow(deprecated)] // Populates the legacy msg field when constructing an alias error.
     fn default_alias_error_both_unknown() {
         let formatter = DefaultMessageFormatter;
@@ -1142,6 +1203,10 @@ mod tests {
     #[case::non_finite_float(
         Error::NonFiniteFloat { value: ".inf".to_owned(), location: loc() },
         "value `.inf` is not a finite number"
+    )]
+    #[case::float_underflow(
+        Error::FloatUnderflow { value: "1e-400".to_owned(), location: loc() },
+        "value `1e-400` underflows to zero"
     )]
     #[case::null_into_string(
         Error::NullIntoString { location: loc() },
@@ -1246,12 +1311,19 @@ mod tests {
         Error::DuplicateMappingKey { key: None, location: loc() },
         &["duplicate"]
     )]
-    #[case::budget(
+    #[case::node_budget(
+        Error::Budget {
+            breach: BudgetBreach::Nodes { nodes: 1 },
+            location: loc(),
+        },
+        &["too large or too complex", "node count 1 exceeds the limit of 0"]
+    )]
+    #[case::event_budget(
         Error::Budget {
             breach: crate::budget::BudgetBreach::Events { events: 9999 },
             location: loc(),
         },
-        &["too large or too complex"]
+        &["too large or too complex", "event count 9999 exceeds the limit of 9998"]
     )]
     #[case::falls_through_to_default_for_unhandled(
         Error::SerdeInvalidType {

@@ -44,9 +44,10 @@ use crate::budget::BudgetBreach;
 use crate::de_error::budget_error;
 use crate::location::{Location, Locations};
 use crate::parse_scalars::{
-    NumericSyntax, is_signed_nan, maybe_not_string, parse_int_signed, parse_int_unsigned,
-    parse_true_false_ignore_case, parse_yaml11_bool, parse_yaml12_bool, parse_yaml12_float,
-    scalar_is_null, scalar_is_nullish, try_parse_float_incl_overflow, yaml_trim,
+    NumericSyntax, decimal_literal_is_nonzero, is_signed_nan, maybe_not_string, parse_int_signed,
+    parse_int_unsigned, parse_true_false_ignore_case, parse_yaml11_bool, parse_yaml12_bool,
+    parse_yaml12_float, scalar_is_null, scalar_is_nullish, try_parse_float_incl_overflow,
+    yaml_trim,
 };
 
 struct TupleLenExpected {
@@ -282,7 +283,7 @@ pub struct YamlDeserializer<'de, 'e> {
     pub(super) pending_value_comments: Vec<Cow<'de, str>>,
 
     #[cfg(feature = "path_map")]
-    pub(super) path_recorder: Option<&'e mut PathRecorder>,
+    path_recorder: Option<&'e mut PathRecorder>,
 }
 
 struct ScalarView<'de> {
@@ -615,9 +616,64 @@ impl<'de> de::Deserializer<'de> for EnumScalarId<'de> {
 }
 
 impl<'de, 'e> YamlDeserializer<'de, 'e> {
+    /// Run a deserializer adapter or a [`DeserializeSeed`](serde_core::de::DeserializeSeed)
+    /// while recording YAML paths. On success, return the callback result and the map.
+    ///
+    /// The empty path identifies the root scalar, sequence or mapping. A stream
+    /// with no documents has no root, even if it deserializes as a null value.
+    /// Values may borrow from the input independently of the owned path map.
+    /// Recording peeks at the root first, so an initial read or parse error can
+    /// be returned before the callback runs.
+    ///
+    /// ```
+    /// use serde::Deserialize;
+    /// use serde_saphyr::{path_map::PathKey, with_deserializer_from_str};
+    ///
+    /// #[derive(Deserialize)]
+    /// struct Config { port: u16 }
+    ///
+    /// let mut ignored = Vec::new();
+    /// let (config, paths) = with_deserializer_from_str("port: 80\nold: true\n", |de| {
+    ///     de.with_path_map(|de| serde_ignored::deserialize::<_, _, Config>(de, |path| {
+    ///         ignored.push(path.to_string());
+    ///     }))
+    /// })?;
+    /// assert_eq!(config.port, 80);
+    /// assert_eq!(ignored, ["old"]);
+    /// assert!(paths.contains_exact(&PathKey::new().join_key("old")));
+    /// # Ok::<(), serde_saphyr::Error>(())
+    /// ```
+    #[cfg(feature = "path_map")]
+    pub fn with_path_map<R>(
+        self,
+        f: impl for<'r> FnOnce(YamlDeserializer<'de, 'r>) -> Result<R, Error>,
+    ) -> Result<(R, crate::path_map::PathMap), Error> {
+        let mut recorder = PathRecorder::new();
+        let root = self.ev.peek()?.map(Ev::location);
+        if self.ev.synthesized_null_emitted() {
+            return Ok((f(self)?, recorder.map));
+        }
+        if let Some(defined_location) = root {
+            recorder.map.insert(
+                crate::path_map::PathKey::new(),
+                Locations {
+                    reference_location: self.ev.reference_location(),
+                    defined_location,
+                },
+            );
+        }
+        let value = f(YamlDeserializer {
+            // Reborrow the event stream for the lifetime of the local recorder.
+            ev: self.ev,
+            path_recorder: Some(&mut recorder),
+            ..self
+        })?;
+        Ok((value, recorder.map))
+    }
+
     /// Deserialize a value and record its YAML locations in the same pass.
     ///
-    /// With the `path_map` Cargo feature enabled, a deserializer callback can
+    /// This is the typed form of [`Self::with_path_map`]. A deserializer callback can
     /// return both the value and an owned [`PathMap`](crate::path_map::PathMap).
     /// Use the map to report a problem discovered after deserialization, such as
     /// a setting that is valid YAML but outside the range your application allows.
@@ -641,7 +697,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
     ///
     /// let index = config.ports.iter().position(|&port| port == 0).unwrap();
     /// let path = PathKey::new().join_key("ports").join_index(index);
-    /// let loc = paths.locations_for(&path).unwrap().reference_location;
+    /// let loc = paths.locations_exact(&path).unwrap().reference_location;
     /// assert_eq!((loc.line(), loc.column()), (3, 5));
     /// # Ok::<(), serde_saphyr::Error>(())
     /// ```
@@ -650,14 +706,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
     where
         T: de::Deserialize<'de>,
     {
-        let mut recorder = PathRecorder::new();
-        let value = T::deserialize(YamlDeserializer {
-            // Reborrow the event stream for the lifetime of the local recorder.
-            ev: self.ev,
-            path_recorder: Some(&mut recorder),
-            ..self
-        })?;
-        Ok((value, recorder.map))
+        self.with_path_map(|de| T::deserialize(de))
     }
 
     /// Visit a string scalar, preserving the source borrow when available.
@@ -824,24 +873,32 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         path_recorder: &'e mut PathRecorder,
     ) -> Self {
         Self {
-            ev,
-            cfg,
-            in_key: false,
-            map_kind: MapKind::Map,
-            key_empty_map_node: false,
-            pending_comments: Vec::new(),
-            pending_value_separator_comments: Vec::new(),
-            pending_value_comments: Vec::new(),
             path_recorder: Some(path_recorder),
+            ..Self::new(ev, cfg)
         }
     }
 
-    /// Read a numeric or boolean scalar, respecting its YAML tag and style.
-    fn take_typed_scalar(
+    /// A transparent wrapper delegates the same YAML node to its inner value.
+    /// Pass along any comments the wrapper did not claim and stay on the same path.
+    pub(super) fn wrapped_value(&mut self) -> YamlDeserializer<'de, '_> {
+        YamlDeserializer {
+            pending_comments: std::mem::take(&mut self.pending_comments),
+            pending_value_separator_comments: std::mem::take(
+                &mut self.pending_value_separator_comments,
+            ),
+            pending_value_comments: std::mem::take(&mut self.pending_value_comments),
+            #[cfg(feature = "path_map")]
+            path_recorder: self.path_recorder.as_deref_mut(),
+            ..YamlDeserializer::new(self.ev, self.cfg)
+        }
+    }
+
+    /// Read a numeric or boolean scalar view, respecting its YAML tag and style.
+    fn take_typed_scalar_view(
         &mut self,
         expected: SfTag,
         ty: &'static str,
-    ) -> Result<(Cow<'de, str>, SfTag, Location), Error> {
+    ) -> Result<ScalarView<'de>, Error> {
         if let Some(Ev::Scalar {
             tag,
             style,
@@ -862,8 +919,44 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         // Validate the source before interpolation: Compose uses a synthetic `!`
         // to keep expansions as strings for generic visitors, while plain source
         // scalars can still fill explicitly requested numeric and boolean types.
-        let view = self.take_scalar_view()?;
+        self.take_scalar_view()
+    }
+
+    /// Read a numeric or boolean scalar, respecting its YAML tag and style.
+    fn take_typed_scalar(
+        &mut self,
+        expected: SfTag,
+        ty: &'static str,
+    ) -> Result<(Cow<'de, str>, SfTag, Location), Error> {
+        let view = self.take_typed_scalar_view(expected, ty)?;
         Ok((view.effective, view.tag, view.location))
+    }
+
+    /// Parse a direct `f32` or `f64` scalar, enforcing the configured float policy.
+    fn parse_typed_float<T>(&mut self) -> Result<T, Error>
+    where
+        T: std::str::FromStr + num_traits::Float,
+    {
+        let view = self.take_typed_scalar_view(SfTag::Float, "floating point")?;
+        let syntax = self.cfg.numeric_syntax();
+        let value: T =
+            parse_yaml12_float(view.effective.as_ref(), view.location, view.tag, syntax)?;
+        if !value.is_finite() && self.cfg.non_finite_float_policy.rejects_typed_non_finite() {
+            return Err(Error::NonFiniteFloat {
+                value: view.original.unwrap_or(view.effective).into_owned(),
+                location: view.location,
+            });
+        }
+        if self.cfg.non_finite_float_policy.rejects_underflow()
+            && value == T::zero()
+            && decimal_literal_is_nonzero(&view.effective)
+        {
+            return Err(Error::FloatUnderflow {
+                value: view.original.unwrap_or(view.effective).into_owned(),
+                location: view.location,
+            });
+        }
+        Ok(value)
     }
 
     fn take_scalar_view(&mut self) -> Result<ScalarView<'de>, Error> {
@@ -919,18 +1012,28 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         visitor: V,
     ) -> Result<V::Value, Error> {
         if value.is_finite() {
+            if self.cfg.non_finite_float_policy.rejects_underflow()
+                && value == 0.0
+                && decimal_literal_is_nonzero(&view.effective)
+            {
+                return Err(Error::FloatUnderflow {
+                    value: view.original.unwrap_or(view.effective).into_owned(),
+                    location: view.location,
+                });
+            }
             return visitor.visit_f64(value);
         }
         match self.cfg.non_finite_float_policy {
             NonFiniteFloatPolicy::PassThrough => visitor.visit_f64(value),
             // Cfg resolves the compatibility default; an unconfigured policy otherwise
             // has the same behavior as Reject.
-            NonFiniteFloatPolicy::Default | NonFiniteFloatPolicy::Reject => {
-                Err(Error::NonFiniteFloat {
-                    value: view.original.unwrap_or(view.effective).into_owned(),
-                    location: view.location,
-                })
-            }
+            NonFiniteFloatPolicy::Default
+            | NonFiniteFloatPolicy::Reject
+            | NonFiniteFloatPolicy::RejectAlways
+            | NonFiniteFloatPolicy::Strict => Err(Error::NonFiniteFloat {
+                value: view.original.unwrap_or(view.effective).into_owned(),
+                location: view.location,
+            }),
             NonFiniteFloatPolicy::AsString => {
                 let canonical = if value.is_nan() {
                     ".nan"
@@ -1357,14 +1460,12 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
 
     /// Parse a 32-bit float (supports YAML 1.2 `+.inf`, `-.inf`, `.nan`).
     fn deserialize_f32<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        let (s, tag, location) = self.take_typed_scalar(SfTag::Float, "floating point")?;
-        let v: f32 = parse_yaml12_float(s.as_ref(), location, tag, self.cfg.numeric_syntax())?;
+        let v: f32 = self.parse_typed_float()?;
         visitor.visit_f32(v)
     }
     /// Parse a 64-bit float (supports YAML 1.2 `+.inf`, `-.inf`, `.nan`).
     fn deserialize_f64<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        let (s, tag, location) = self.take_typed_scalar(SfTag::Float, "floating point")?;
-        let v: f64 = parse_yaml12_float(s.as_ref(), location, tag, self.cfg.numeric_syntax())?;
+        let v: f64 = self.parse_typed_float()?;
         visitor.visit_f64(v)
     }
 
@@ -2743,8 +2844,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         enum Mode<'de, 'a> {
             Unit(EnumScalarId<'de>),
             Map(String, Location),
-            /// Tag selects the variant, scalar value is the newtype payload.
-            TaggedNewtype(EnumScalarId<'de>, RecordedEvents<'a>),
+            /// Scalar and sequence payloads are replayed without the variant tag.
+            TaggedReplay(EnumScalarId<'de>, RecordedEvents<'a>),
         }
 
         let mut tagged_enum = None;
@@ -2773,7 +2874,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         };
                         ev.strip_node_tag();
                         let replay = RecordedEvents::from_event(ev, origin);
-                        Mode::TaggedNewtype(EnumScalarId::from_name(tag_name, location), replay)
+                        Mode::TaggedReplay(EnumScalarId::from_name(tag_name, location), replay)
                     }
                     other => {
                         tagged_enum = other.map(|name| (name, location));
@@ -2816,7 +2917,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         payload: VA {
                             ev: self.ev,
                             cfg: self.cfg,
-                            map_mode: false,
+                            kind: PayloadKind::TaggedMap,
+                            #[cfg(feature = "path_map")]
+                            path_recorder: self.path_recorder,
                         },
                     });
                 }
@@ -2906,23 +3009,13 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             None => return Err(eof_with_loc(self.ev)),
                         }
                     }
-                    let replay = Box::new(ReplayEvents::new(
-                        replay_events,
-                        #[cfg(feature = "properties")]
-                        self.ev.property_interpolation().clone(),
-                    ));
-                    return visitor.visit_enum(EA {
-                        variant: EnumScalarId::from_name(tag_name, start_loc),
-                        payload: TaggedVA {
-                            replay,
-                            cfg: self.cfg,
-                        },
-                    });
+                    Mode::TaggedReplay(EnumScalarId::from_name(tag_name, start_loc), replay_events)
+                } else {
+                    if let Some(event) = self.ev.peek()? {
+                        validate_node_tag_kind(event)?;
+                    }
+                    return Err(Error::ExternallyTaggedEnumExpectedScalarOrMapping { location });
                 }
-                if let Some(event) = self.ev.peek()? {
-                    validate_node_tag_kind(event)?;
-                }
-                return Err(Error::ExternallyTaggedEnumExpectedScalarOrMapping { location });
             }
             Some(Ev::SeqEnd { location }) => {
                 return Err(Error::UnexpectedSequenceEnd {
@@ -3006,13 +3099,45 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             }
         }
 
+        enum PayloadKind {
+            Mapping,
+            TaggedMap,
+            TaggedReplay,
+        }
+
         struct VA<'de, 'e> {
             ev: &'e mut dyn Events<'de>,
             cfg: Cfg,
-            map_mode: bool,
+            kind: PayloadKind,
+            #[cfg(feature = "path_map")]
+            path_recorder: Option<&'e mut PathRecorder>,
         }
 
-        impl VA<'_, '_> {
+        impl<'de> VA<'de, '_> {
+            fn payload(&mut self) -> Result<YamlDeserializer<'de, '_>, Error> {
+                // Wait until Serde accepts the variant name before peeking at its value.
+                // A tag selects the variant on the existing node. Only a mapping
+                // introduces a separate payload node under a variant key.
+                #[cfg(feature = "path_map")]
+                if matches!(self.kind, PayloadKind::Mapping)
+                    && let Some(recorder) = self.path_recorder.as_deref_mut()
+                    && let Some(defined_location) = self.ev.peek()?.map(Ev::location)
+                {
+                    recorder.map.insert(
+                        recorder.current.clone(),
+                        Locations {
+                            reference_location: self.ev.reference_location(),
+                            defined_location,
+                        },
+                    );
+                }
+                Ok(YamlDeserializer {
+                    #[cfg(feature = "path_map")]
+                    path_recorder: self.path_recorder.as_deref_mut(),
+                    ..YamlDeserializer::new(self.ev, self.cfg)
+                })
+            }
+
             /// In map mode (`{ Variant: ... }`) ensure the closing `}` is present.
             fn expect_map_end(&mut self) -> Result<(), Error> {
                 match self.ev.next()? {
@@ -3030,8 +3155,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
 
             /// Handle unit variants with an explicit payload.
             fn unit_variant(mut self) -> Result<(), Error> {
-                if self.map_mode {
-                    if YamlDeserializer::new(self.ev, self.cfg).peek_null_value()? {
+                if matches!(self.kind, PayloadKind::Mapping) {
+                    if self.payload()?.peek_null_value()? {
                         let _ = self.ev.next()?; // consume the null-like scalar
                         return self.expect_map_end();
                     }
@@ -3046,7 +3171,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         None => Err(eof_with_loc(self.ev)),
                     }
                 } else {
-                    de::Deserialize::deserialize(YamlDeserializer::new(self.ev, self.cfg))
+                    de::Deserialize::deserialize(self.payload()?)
                 }
             }
 
@@ -3055,6 +3180,12 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             where
                 T: de::DeserializeSeed<'de>,
             {
+                if matches!(self.kind, PayloadKind::TaggedReplay) {
+                    let mut de = self.payload()?;
+                    let redaction_ctx = de.peek_scalar_redaction_ctx()?;
+                    return with_subtree_redaction(redaction_ctx, || seed.deserialize(de));
+                }
+
                 // Get locations for error reporting before deserializing.
                 let defined_location = match self.ev.peek()? {
                     Some(ev) => ev.location(),
@@ -3062,7 +3193,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 };
                 let alias_reference_location = self.ev.alias_reference_location();
 
-                let mut de = YamlDeserializer::new(self.ev, self.cfg);
+                let mut de = self.payload()?;
                 let redaction_ctx = de.peek_scalar_redaction_ctx()?;
                 let value = with_subtree_redaction(redaction_ctx, || seed.deserialize(de))
                     .map_err(|e| {
@@ -3072,7 +3203,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             defined_location,
                         )
                     })?;
-                if self.map_mode {
+                if matches!(self.kind, PayloadKind::Mapping) {
                     self.expect_map_end()?;
                 }
                 Ok(value)
@@ -3083,9 +3214,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             where
                 Vv: Visitor<'de>,
             {
-                let result =
-                    YamlDeserializer::new(self.ev, self.cfg).deserialize_tuple(len, visitor)?;
-                if self.map_mode {
+                let result = self.payload()?.deserialize_tuple(len, visitor)?;
+                if matches!(self.kind, PayloadKind::Mapping) {
                     self.expect_map_end()?;
                 }
                 Ok(result)
@@ -3100,53 +3230,11 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             where
                 Vv: Visitor<'de>,
             {
-                let result = YamlDeserializer::new(self.ev, self.cfg)
-                    .deserialize_struct("", fields, visitor)?;
-                if self.map_mode {
+                let result = self.payload()?.deserialize_struct("", fields, visitor)?;
+                if matches!(self.kind, PayloadKind::Mapping) {
                     self.expect_map_end()?;
                 }
                 Ok(result)
-            }
-        }
-
-        struct TaggedVA<'de> {
-            replay: Box<ReplayEvents<'de>>,
-            cfg: Cfg,
-        }
-
-        impl<'de> de::VariantAccess<'de> for TaggedVA<'de> {
-            type Error = Error;
-
-            fn unit_variant(mut self) -> Result<(), Error> {
-                de::Deserialize::deserialize(YamlDeserializer::new(&mut *self.replay, self.cfg))
-            }
-
-            fn newtype_variant_seed<T>(mut self, seed: T) -> Result<T::Value, Error>
-            where
-                T: de::DeserializeSeed<'de>,
-            {
-                let mut de = YamlDeserializer::new(&mut *self.replay, self.cfg);
-                let redaction_ctx = de.peek_scalar_redaction_ctx()?;
-                with_subtree_redaction(redaction_ctx, || seed.deserialize(de))
-            }
-
-            fn tuple_variant<Vv>(mut self, len: usize, visitor: Vv) -> Result<Vv::Value, Error>
-            where
-                Vv: Visitor<'de>,
-            {
-                YamlDeserializer::new(&mut *self.replay, self.cfg).deserialize_tuple(len, visitor)
-            }
-
-            fn struct_variant<Vv>(
-                mut self,
-                fields: &'static [&'static str],
-                visitor: Vv,
-            ) -> Result<Vv::Value, Error>
-            where
-                Vv: Visitor<'de>,
-            {
-                YamlDeserializer::new(&mut *self.replay, self.cfg)
-                    .deserialize_struct("", fields, visitor)
             }
         }
 
@@ -3155,26 +3243,41 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 payload: UnitVariantAccess(variant.location),
                 variant,
             }),
-            Mode::Map(variant, variant_location) => visitor.visit_enum(EA {
-                variant: EnumScalarId::from_name(variant, variant_location),
-                payload: VA {
-                    ev: self.ev,
-                    cfg: self.cfg,
-                    map_mode: true,
-                },
-            }),
-            Mode::TaggedNewtype(variant, replay_buf) => {
-                let replay = Box::new(ReplayEvents::new(
+            Mode::Map(variant, variant_location) => {
+                #[cfg(feature = "path_map")]
+                if let Some(recorder) = self.path_recorder.as_deref_mut() {
+                    recorder.current.segments.push(variant.as_str().into());
+                }
+                let result = visitor.visit_enum(EA {
+                    variant: EnumScalarId::from_name(variant, variant_location),
+                    payload: VA {
+                        ev: self.ev,
+                        cfg: self.cfg,
+                        kind: PayloadKind::Mapping,
+                        #[cfg(feature = "path_map")]
+                        path_recorder: self.path_recorder.as_deref_mut(),
+                    },
+                });
+                #[cfg(feature = "path_map")]
+                if let Some(recorder) = self.path_recorder {
+                    recorder.current.segments.pop();
+                }
+                result
+            }
+            Mode::TaggedReplay(variant, replay_buf) => {
+                let mut replay = Box::new(ReplayEvents::new(
                     replay_buf,
                     #[cfg(feature = "properties")]
                     self.ev.property_interpolation().clone(),
                 ));
-                // We need to use a replay source for the payload
                 visitor.visit_enum(EA {
                     variant,
-                    payload: TaggedVA {
-                        replay,
+                    payload: VA {
+                        ev: &mut *replay,
                         cfg: self.cfg,
+                        kind: PayloadKind::TaggedReplay,
+                        #[cfg(feature = "path_map")]
+                        path_recorder: self.path_recorder,
                     },
                 })
             }

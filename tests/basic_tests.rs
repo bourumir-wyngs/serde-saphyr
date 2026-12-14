@@ -124,6 +124,26 @@ plain
             err.budget_breach(),
             Some(BudgetBreach::Nodes { nodes: 2 })
         ));
+        assert!(
+            err.to_string()
+                .contains("node count 2 exceeds Budget::max_nodes (1)")
+        );
+    }
+
+    #[test]
+    fn event_budget_error_names_the_configured_limit() {
+        let options = serde_saphyr::options! {
+            budget: serde_saphyr::budget! { max_events: 3 },
+        };
+        let err = from_str_with_options::<Vec<u8>>("[1, 2, 3]", options).unwrap_err();
+        assert!(matches!(
+            err.budget_breach(),
+            Some(BudgetBreach::Events { events: 4 })
+        ));
+        assert!(
+            err.to_string()
+                .contains("event count 4 exceeds Budget::max_events (3)")
+        );
     }
 
     #[test]
