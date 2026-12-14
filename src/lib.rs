@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 // The README documents both halves of the default API. Always render it as the
 // crate-level documentation, but only extract its doctests when both halves are
 // available.

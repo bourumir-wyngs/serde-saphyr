@@ -110,7 +110,7 @@ divan = { version = "6", package = "codspeed-divan-compat" }
 status = "actively developed"
 
 [package.metadata.docs.rs]
-features = ["garde", "validator"]
+all-features = true
 
 [[bin]]
 name = "serde-saphyr"
