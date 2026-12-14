@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `Budget::max_buffered_comment_events` now defaults to the limit from
+  `granit-parser` (96 in version 3.1.0). Previously it defaulted to 32.
+  Explicit limits, including those in saved configurations, still apply.
+
 ## 3.1.0
 
 ### Streaming error recovery

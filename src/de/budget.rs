@@ -14,8 +14,6 @@ use std::collections::HashSet;
 const DEFAULT_MAX_SCALAR_BYTES: usize = 64 * 1024 * 1024;
 #[cfg(feature = "comments")]
 const DEFAULT_MAX_TOTAL_COMMENT_BYTES: usize = 64 * 1024 * 1024;
-#[cfg(feature = "comments")]
-const DEFAULT_MAX_BUFFERED_COMMENT_EVENTS: usize = 32;
 const DEFAULT_SIMPLE_KEY_MAX_LOOKAHEAD: usize = 1024;
 const DEFAULT_FLOW_NESTING_LIMIT: usize = 255;
 const DEFAULT_MAX_PROPERTY_EXPANSION_DEPTH: usize = 64;
@@ -36,9 +34,9 @@ fn default_max_recorded_anchor_bytes() -> usize {
     64 * 1024 * 1024
 }
 
-#[cfg(all(feature = "serde_derived_types", feature = "comments"))]
+#[cfg(feature = "comments")]
 fn default_max_buffered_comment_events() -> usize {
-    DEFAULT_MAX_BUFFERED_COMMENT_EVENTS
+    granit_parser::Options::default().max_buffered_comment_events
 }
 
 #[cfg(feature = "serde_derived_types")]
@@ -116,11 +114,10 @@ pub struct Budget {
     /// Default: 256 Mb
     pub max_reader_input_bytes: Option<usize>,
     /// Maximum number of consecutive comment events the parser may buffer while resolving an
-    /// ambiguous collection entry.
+    /// ambiguous collection entry or looking for the next document during recovery.
     ///
+    /// `granit-parser` enforces this limit. It defaults to the linked parser's setting.
     /// A value of `0` rejects the first comment that would need buffering.
-    ///
-    /// Default: 32
     #[cfg_attr(
         feature = "serde_derived_types",
         serde(default = "default_max_buffered_comment_events")
@@ -286,7 +283,7 @@ impl Default for Budget {
         Self {
             max_reader_input_bytes: Some(256 * 1024 * 1024), // 256 Mb
             #[cfg(feature = "comments")]
-            max_buffered_comment_events: DEFAULT_MAX_BUFFERED_COMMENT_EVENTS,
+            max_buffered_comment_events: default_max_buffered_comment_events(),
             simple_key_max_lookahead: DEFAULT_SIMPLE_KEY_MAX_LOOKAHEAD,
             flow_nesting_limit: DEFAULT_FLOW_NESTING_LIMIT,
             max_events: 1_000_000, // plenty for normal configs
@@ -1290,6 +1287,27 @@ e: *A
 
         let rep = check_yaml_budget(&y, b, EnforcingPolicy::AllContent).unwrap();
         assert!(matches!(rep.breached, Some(BudgetBreach::Depth { .. })));
+    }
+
+    #[cfg(feature = "comments")]
+    #[test]
+    fn buffered_comment_limit_inherits_the_parser_default_unless_overridden() {
+        let default = granit_parser::Options::default().max_buffered_comment_events;
+        assert_eq!(Budget::default().max_buffered_comment_events, default);
+        for options in [
+            crate::Options::default(),
+            crate::options! { budget: None },
+            crate::options! { budget: crate::budget! { max_nodes: 10 } },
+        ] {
+            assert_eq!(options.parser_options().max_buffered_comment_events, default);
+        }
+
+        for limit in [0, 32, usize::MAX] {
+            let options = crate::options! {
+                budget: crate::budget! { max_buffered_comment_events: limit },
+            };
+            assert_eq!(options.parser_options().max_buffered_comment_events, limit);
+        }
     }
 
     #[test]
