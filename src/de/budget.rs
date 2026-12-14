@@ -235,7 +235,11 @@ pub struct Budget {
     pub max_documents: usize,
     /// Maximum number of *nodes* (SequenceStart/MappingStart/Scalar).
     ///
-    /// Default: 250,000
+    /// Each node also counts toward [`Self::max_events`]. Collection ends and
+    /// document boundaries count as events only, so the event limit can be
+    /// reached first.
+    ///
+    /// Default: 1,000,000
     pub max_nodes: usize,
     /// Maximum total bytes of scalar contents plus explicit tag spellings.
     ///
@@ -296,7 +300,7 @@ impl Default for Budget {
             max_depth: 64, // protects stack/CPU
             max_inclusion_depth: 24,
             max_documents: 1_024, // doc separator storms
-            max_nodes: 250_000,   // sequences + maps + scalars
+            max_nodes: 1_000_000, // sequences + maps + scalars
             max_total_scalar_bytes: DEFAULT_MAX_SCALAR_BYTES, // 64 MiB of scalar text
             #[cfg(feature = "comments")]
             max_total_comment_bytes: DEFAULT_MAX_TOTAL_COMMENT_BYTES, // 64 MiB of comment text
@@ -1287,6 +1291,22 @@ e: *A
 
         let rep = check_yaml_budget(&y, b, EnforcingPolicy::AllContent).unwrap();
         assert!(matches!(rep.breached, Some(BudgetBreach::Depth { .. })));
+    }
+
+    #[test]
+    fn default_node_limit_allows_one_million_nodes() {
+        let mut enforcer = BudgetEnforcer::new(
+            Budget::default(),
+            EnforcingPolicy::AllContent,
+            MergeKeyPolicy::Merge,
+        );
+        // Exercise the node counter independently of the event limit.
+        enforcer.report.nodes = 999_999;
+        enforcer.bump_nodes().unwrap();
+        assert!(matches!(
+            enforcer.bump_nodes(),
+            Err(BudgetBreach::Nodes { nodes: 1_000_001 })
+        ));
     }
 
     #[cfg(feature = "comments")]
