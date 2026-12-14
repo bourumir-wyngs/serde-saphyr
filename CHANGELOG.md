@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `Budget::max_buffered_comment_events` now defaults to the limit from
+  `granit-parser`.
+
 ## 3.1.0
 
 ### Streaming error recovery
