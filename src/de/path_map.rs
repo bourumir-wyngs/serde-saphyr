@@ -1,16 +1,13 @@
 //! YAML paths and their source locations, recorded during deserialization.
 //!
-//! The key problem is that validation paths are derived from Rust field identifiers (typically
-//! `snake_case`), while YAML keys can use different spellings (`camelCase`, `kebab-case`, etc.).
-//! The parser has no direct access to Rust field names as reported by validation crates.
+//! Use [`PathMap::locations_exact`] or [`PathMap::contains_exact`] to query paths
+//! recorded by [`crate::Deserializer::with_path_map`]. Keys use the spelling
+//! in the YAML document, including any [`serde(rename)`](https://serde.rs/field-attrs.html) names.
 //!
-//! We apply a small, ordered set of comparison strategies and only accept a match when it is
-//! **unique**.
-//!
-//! [`PathKey::segments`] exposes the individual keys and indices in a validation path.
-//! [`PathMap::locations_for`] resolves that path to its YAML use and definition locations.
-//!
-//! Use [`PathMap::locations_exact`] or [`PathMap::contains_exact`] to skip all fallback.
+//! Validation libraries may use Rust field identifiers such as `user_id` for
+//! a YAML key spelled `userId`. [`PathKey::segments`] exposes the individual keys
+//! and indices. [`PathMap::locations_for`] resolves the path to its YAML use and
+//! definition locations, allowing spelling differences and ancestor fallback.
 //!
 //! Matching rules for [`PathMap::locations_for`]:
 //! - Paths must have the same length. All but the final key-to-index fallback also
@@ -260,9 +257,18 @@ pub(crate) fn path_key_from_garde(path: &garde::error::Path) -> PathKey {
 /// This is a record of deserialization. Complex mapping keys may have no string
 /// segment, and custom deserializers and merge processing can change which paths
 /// are visited. An unrecorded path does not prove that a key was absent in the input.
+///
+/// Each entry owns all its path segments. Memory use grows with the total
+/// length of recorded paths, including repeated parent keys. Parser budgets
+/// do not set a separate limit on this storage. Validation also records a map.
+///
 #[cfg_attr(
     any(feature = "garde", feature = "validator"),
-    doc = "Validation errors also expose this map through [`crate::Error::ValidationError`] so callers can look up each [`crate::ValidationIssue::path`]."
+    doc = "Use the map attached to [`crate::Error::ValidationError`] to look up each [`crate::ValidationIssue::path`]."
+)]
+#[cfg_attr(
+    feature = "garde",
+    doc = "For garde, the validation map omits enum variant names and includes the tuple field index `[0]` of newtype variants. Manual path maps follow the YAML representation."
 )]
 #[derive(Debug, Clone)]
 pub struct PathMap {
@@ -302,6 +308,21 @@ impl PathMap {
     /// Locations remain relative to their YAML sources, regardless of rendering
     /// options such as [`crate::RenderOptions::line_offset`].
     ///
+    /// ```rust
+    /// use serde_saphyr::{path_map::PathKey, with_deserializer_from_str};
+    /// use std::collections::BTreeMap;
+    ///
+    /// let (_, map) = with_deserializer_from_str("items: [a, b]", |de| {
+    ///     de.deserialize_with_path_map::<BTreeMap<String, Vec<String>>>()
+    /// })?;
+    /// let items = PathKey::new().join_key("items");
+    /// let missing = items.clone().join_index(2);
+    /// assert!(!map.contains_exact(&missing));
+    /// let parent = map.locations_exact(&items).unwrap();
+    /// assert_eq!(map.locations_for(&missing), Some(parent));
+    /// # Ok::<(), serde_saphyr::Error>(())
+    /// ```
+    ///
     /// With `garde` or `validator` enabled, each validation issue supplies a path to look up.
     ///
     /// ```rust
@@ -321,11 +342,23 @@ impl PathMap {
     /// ```
     #[must_use]
     pub fn locations_for(&self, path: &PathKey) -> Option<Locations> {
-        self.search_with_ancestor_fallback(path)
-            .map(|(locations, _)| locations)
-            // The rendering lookup also returns a leaf label, which an empty root
-            // path does not have. A location-only lookup can use its recorded entry.
-            .or_else(|| self.locations_exact(&PathKey::new()))
+        self.resolve(path).0
+    }
+
+    /// Use the same lookup for plain messages, snippets and miette. Only the
+    /// display layer needs a localized label for the empty path.
+    #[cfg(any(feature = "garde", feature = "validator"))]
+    pub(crate) fn resolve_for_display(
+        &self,
+        path: &PathKey,
+        l10n: &dyn crate::localizer::Localizer,
+    ) -> (Locations, String) {
+        let (locations, leaf) = self.resolve(path);
+        let label = leaf.unwrap_or_else(|| l10n.root_path_label().into_owned());
+        (
+            locations.unwrap_or(Locations::UNKNOWN),
+            format_path_with_resolved_leaf(path, &label),
+        )
     }
 
     pub(crate) fn new() -> Self {
@@ -368,28 +401,23 @@ impl PathMap {
             .or_else(|| self.find_unique_by(path, segments_equal_key_to_index_fallback))
     }
 
-    pub(crate) fn search_with_ancestor_fallback(
-        &self,
-        path: &PathKey,
-    ) -> Option<(Locations, String)> {
-        // Validation crates may report a path below the shape that deserialization recorded,
-        // for example after custom deserialization reshapes a YAML subtree. In that case, use
-        // the nearest recorded ancestor for locations, but keep the original leaf name for
-        // user-facing path text.
-        if let Some(found) = self.search(path) {
-            return Some(found);
+    /// Location and leaf are independent. The root has no leaf, and an
+    /// unrecorded field still has a name to display.
+    fn resolve(&self, path: &PathKey) -> (Option<Locations>, Option<String>) {
+        if let Some((locs, leaf)) = self.search(path) {
+            return (Some(locs), Some(leaf));
         }
 
-        let original_leaf = path.leaf_string();
-        let mut p = path.parent();
-        while let Some(cur) = p {
-            if let Some((locs, resolved_leaf)) = self.search(&cur) {
-                return Some((locs, original_leaf.unwrap_or(resolved_leaf)));
+        // Custom deserialization may reshape a subtree. Use the closest
+        // recorded ancestor but keep the reported field name.
+        let mut parent = path.parent();
+        while let Some(cur) = parent {
+            if let Some((locs, _)) = self.search(&cur) {
+                return (Some(locs), path.leaf_string());
             }
-            p = cur.parent();
+            parent = cur.parent();
         }
-
-        None
+        (self.locations_exact(&PathKey::new()), path.leaf_string())
     }
 
     fn find_unique_by(
@@ -594,6 +622,8 @@ fn segments_equal_tokenized_case_insensitive(target: &PathKey, candidate: &PathK
 pub(crate) struct PathRecorder {
     pub(crate) current: PathKey,
     pub(crate) map: PathMap,
+    /// Garde identifies enum fields by their Rust field or tuple position.
+    pub(crate) garde_enum_paths: bool,
 }
 
 impl PathRecorder {
@@ -601,6 +631,7 @@ impl PathRecorder {
         Self {
             current: PathKey::empty(),
             map: PathMap::new(),
+            garde_enum_paths: false,
         }
     }
 }

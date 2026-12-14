@@ -6,7 +6,11 @@
   one-pass deserialization with YAML locations. Enable `path_map` directly or
   through `garde` or `validator`. Use `PathMap::contains_exact` and
   `locations_exact` to query recorded paths without spelling or ancestor fallback.
-- Path recording now follows `Spanned<T>` and externally tagged enum payloads.
+- Path recording now follows `Spanned<T>`, externally tagged enum payloads
+  and local tags buffered by Serde for untagged enums.
+- Validation diagnostics now locate root values, including scalars and
+  sequences. Garde errors inside enum variants point to the failing field
+  or sequence item in both tag and mapping forms.
 - Raised the default `Budget::max_nodes` from 250,000 to 1,000,000 so that
   large, shallow datasets can load with the default budget. The event limit
   remains 1,000,000. Set `max_nodes: 250_000` to keep the previous cap.

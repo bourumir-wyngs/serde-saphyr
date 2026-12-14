@@ -671,6 +671,20 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         Ok((value, recorder.map))
     }
 
+    /// Use the same root and empty-stream semantics as the public path API.
+    #[cfg(any(feature = "garde", feature = "validator"))]
+    pub(super) fn deserialize_for_validation<T: de::Deserialize<'de>>(
+        self,
+        source: super::error::ValidationSource,
+    ) -> Result<(T, crate::path_map::PathMap), Error> {
+        self.with_path_map(|mut de| {
+            if let Some(recorder) = de.path_recorder.as_deref_mut() {
+                recorder.garde_enum_paths = source == super::error::ValidationSource::Garde;
+            }
+            T::deserialize(de)
+        })
+    }
+
     /// Deserialize a value and record its YAML locations in the same pass.
     ///
     /// This is the typed form of [`Self::with_path_map`]. A deserializer callback can
@@ -1096,15 +1110,11 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         Ok(None)
     }
 
-    /// Attribute visitor errors and validation paths to the current mapping.
+    /// Attribute visitor errors to the current mapping. The root or parent
+    /// already recorded this node, which may share its path with an enum.
     fn mapping_location_guards(
-        &mut self,
         locations: Locations,
     ) -> (MissingFieldLocationGuard, MappingStartGuard) {
-        #[cfg(feature = "path_map")]
-        if let Some(recorder) = self.path_recorder.as_deref_mut() {
-            recorder.map.insert(recorder.current.clone(), locations);
-        }
         (
             MissingFieldLocationGuard::new(locations.reference_location),
             MappingStartGuard::new(locations.defined_location),
@@ -1358,7 +1368,12 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 #[cfg(feature = "properties")]
                 self.ev.property_interpolation().clone(),
             );
-            return YamlDeserializer::new(&mut replay, self.cfg).deserialize_map(visitor);
+            return YamlDeserializer {
+                #[cfg(feature = "path_map")]
+                path_recorder: self.path_recorder,
+                ..YamlDeserializer::new(&mut replay, self.cfg)
+            }
+            .deserialize_map(visitor);
         }
 
         match self.ev.peek()? {
@@ -1988,7 +2003,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// (which Serde also requests via `deserialize_map`).
     fn deserialize_map<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
         if let Some(locations) = self.take_empty_collection()? {
-            let _guards = self.mapping_location_guards(locations);
+            let _guards = Self::mapping_location_guards(locations);
             struct EmptyMap {
                 location: Location,
             }
@@ -2043,7 +2058,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 None
             }
         };
-        let _guards = self.mapping_location_guards(Locations {
+        let _guards = Self::mapping_location_guards(Locations {
             reference_location: map_reference_location,
             defined_location: map_location,
         });
@@ -2919,6 +2934,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             cfg: self.cfg,
                             kind: PayloadKind::TaggedMap,
                             #[cfg(feature = "path_map")]
+                            segment: None,
+                            #[cfg(feature = "path_map")]
                             path_recorder: self.path_recorder,
                         },
                     });
@@ -3110,28 +3127,41 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             cfg: Cfg,
             kind: PayloadKind,
             #[cfg(feature = "path_map")]
+            segment: Option<super::path_map::PathSegment>,
+            #[cfg(feature = "path_map")]
             path_recorder: Option<&'e mut PathRecorder>,
         }
 
         impl<'de> VA<'de, '_> {
-            fn payload(&mut self) -> Result<YamlDeserializer<'de, '_>, Error> {
-                // Wait until Serde accepts the variant name before peeking at its value.
-                // A tag selects the variant on the existing node. Only a mapping
-                // introduces a separate payload node under a variant key.
+            /// Enter the payload only after Serde accepts the variant. Restore
+            /// the parent path even when the payload visitor returns an error.
+            fn with_payload<R>(
+                &mut self,
+                f: impl FnOnce(YamlDeserializer<'de, '_>) -> Result<R, Error>,
+            ) -> Result<R, Error> {
                 #[cfg(feature = "path_map")]
-                if matches!(self.kind, PayloadKind::Mapping)
-                    && let Some(recorder) = self.path_recorder.as_deref_mut()
-                    && let Some(defined_location) = self.ev.peek()?.map(Ev::location)
+                if let (Some(recorder), Some(segment)) =
+                    (self.path_recorder.as_deref_mut(), self.segment.take())
                 {
-                    recorder.map.insert(
-                        recorder.current.clone(),
-                        Locations {
-                            reference_location: self.ev.reference_location(),
-                            defined_location,
-                        },
-                    );
+                    let defined_location = self.ev.peek()?.map(Ev::location);
+                    recorder.current.segments.push(segment);
+                    if let Some(defined_location) = defined_location {
+                        recorder.map.insert(
+                            recorder.current.clone(),
+                            Locations {
+                                reference_location: self.ev.reference_location(),
+                                defined_location,
+                            },
+                        );
+                    }
+                    let result = f(YamlDeserializer::new_with_path_recorder(
+                        self.ev, self.cfg, recorder,
+                    ));
+                    recorder.current.segments.pop();
+                    return result;
                 }
-                Ok(YamlDeserializer {
+
+                f(YamlDeserializer {
                     #[cfg(feature = "path_map")]
                     path_recorder: self.path_recorder.as_deref_mut(),
                     ..YamlDeserializer::new(self.ev, self.cfg)
@@ -3156,7 +3186,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             /// Handle unit variants with an explicit payload.
             fn unit_variant(mut self) -> Result<(), Error> {
                 if matches!(self.kind, PayloadKind::Mapping) {
-                    if self.payload()?.peek_null_value()? {
+                    if self.with_payload(|mut de| de.peek_null_value())? {
                         let _ = self.ev.next()?; // consume the null-like scalar
                         return self.expect_map_end();
                     }
@@ -3171,7 +3201,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         None => Err(eof_with_loc(self.ev)),
                     }
                 } else {
-                    de::Deserialize::deserialize(self.payload()?)
+                    self.with_payload(|de| de::Deserialize::deserialize(de))
                 }
             }
 
@@ -3180,29 +3210,32 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             where
                 T: de::DeserializeSeed<'de>,
             {
+                // Garde derives a one-field tuple path even when Serde
+                // deserializes the newtype directly from its payload.
+                #[cfg(feature = "path_map")]
+                if self
+                    .path_recorder
+                    .as_ref()
+                    .is_some_and(|r| r.garde_enum_paths)
+                {
+                    self.segment = Some(0usize.into());
+                }
+                let deserialize = |mut de: YamlDeserializer<'de, '_>| {
+                    let ctx = de.peek_scalar_redaction_ctx()?;
+                    with_subtree_redaction(ctx, || seed.deserialize(de))
+                };
                 if matches!(self.kind, PayloadKind::TaggedReplay) {
-                    let mut de = self.payload()?;
-                    let redaction_ctx = de.peek_scalar_redaction_ctx()?;
-                    return with_subtree_redaction(redaction_ctx, || seed.deserialize(de));
+                    return self.with_payload(deserialize);
                 }
 
-                // Get locations for error reporting before deserializing.
                 let defined_location = match self.ev.peek()? {
                     Some(ev) => ev.location(),
                     None => self.ev.last_location(),
                 };
                 let alias_reference_location = self.ev.alias_reference_location();
-
-                let mut de = self.payload()?;
-                let redaction_ctx = de.peek_scalar_redaction_ctx()?;
-                let value = with_subtree_redaction(redaction_ctx, || seed.deserialize(de))
-                    .map_err(|e| {
-                        attach_alias_locations_if_missing(
-                            e,
-                            alias_reference_location,
-                            defined_location,
-                        )
-                    })?;
+                let value = self.with_payload(deserialize).map_err(|e| {
+                    attach_alias_locations_if_missing(e, alias_reference_location, defined_location)
+                })?;
                 if matches!(self.kind, PayloadKind::Mapping) {
                     self.expect_map_end()?;
                 }
@@ -3214,7 +3247,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             where
                 Vv: Visitor<'de>,
             {
-                let result = self.payload()?.deserialize_tuple(len, visitor)?;
+                let result = self.with_payload(|de| de.deserialize_tuple(len, visitor))?;
                 if matches!(self.kind, PayloadKind::Mapping) {
                     self.expect_map_end()?;
                 }
@@ -3230,7 +3263,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             where
                 Vv: Visitor<'de>,
             {
-                let result = self.payload()?.deserialize_struct("", fields, visitor)?;
+                let result = self.with_payload(|de| de.deserialize_struct("", fields, visitor))?;
                 if matches!(self.kind, PayloadKind::Mapping) {
                     self.expect_map_end()?;
                 }
@@ -3244,25 +3277,26 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 variant,
             }),
             Mode::Map(variant, variant_location) => {
+                // A YAML mapping introduces a key, whereas garde paths start
+                // directly at the variant's fields for either YAML spelling.
                 #[cfg(feature = "path_map")]
-                if let Some(recorder) = self.path_recorder.as_deref_mut() {
-                    recorder.current.segments.push(variant.as_str().into());
-                }
-                let result = visitor.visit_enum(EA {
+                let segment = self
+                    .path_recorder
+                    .as_ref()
+                    .filter(|r| !r.garde_enum_paths)
+                    .map(|_| variant.as_str().into());
+                visitor.visit_enum(EA {
                     variant: EnumScalarId::from_name(variant, variant_location),
                     payload: VA {
                         ev: self.ev,
                         cfg: self.cfg,
                         kind: PayloadKind::Mapping,
                         #[cfg(feature = "path_map")]
-                        path_recorder: self.path_recorder.as_deref_mut(),
+                        segment,
+                        #[cfg(feature = "path_map")]
+                        path_recorder: self.path_recorder,
                     },
-                });
-                #[cfg(feature = "path_map")]
-                if let Some(recorder) = self.path_recorder {
-                    recorder.current.segments.pop();
-                }
-                result
+                })
             }
             Mode::TaggedReplay(variant, replay_buf) => {
                 let mut replay = Box::new(ReplayEvents::new(
@@ -3276,6 +3310,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         ev: &mut *replay,
                         cfg: self.cfg,
                         kind: PayloadKind::TaggedReplay,
+                        #[cfg(feature = "path_map")]
+                        segment: None,
                         #[cfg(feature = "path_map")]
                         path_recorder: self.path_recorder,
                     },

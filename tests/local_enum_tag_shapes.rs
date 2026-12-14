@@ -247,6 +247,28 @@ fn untagged_enum_reads_a_local_extension_as_a_map() {
     let opts = options! { local_tags_as_maps: true };
     let Reading::Map(map) = from_str_with_options(yaml, opts).unwrap();
     assert_eq!(map["time"], [1, 2]);
+
+    #[cfg(feature = "path_map")]
+    {
+        use serde_saphyr::{path_map::PathKey, with_deserializer_from_str_with_options};
+
+        // Serde buffers the untagged enum. Both replay and live tag handling
+        // must retain the original locations of the sequence elements.
+        for local_tags_as_maps in [false, true] {
+            let opts = options! { local_tags_as_maps: local_tags_as_maps };
+            let (_, paths) = with_deserializer_from_str_with_options(yaml, opts, |de| {
+                de.deserialize_with_path_map::<Reading>()
+            })
+            .unwrap();
+            for (index, column) in [(0, 8), (1, 11)] {
+                let path = PathKey::new().join_key("time").join_index(index);
+                let locations = paths.locations_exact(&path).unwrap();
+                let loc = locations.defined_location;
+                assert_eq!(locations.reference_location, loc);
+                assert_eq!((loc.line(), loc.column()), (1, column));
+            }
+        }
+    }
 }
 
 #[rstest]

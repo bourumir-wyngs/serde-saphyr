@@ -26,55 +26,55 @@ fn synthesized_null_error_should_be_eof(error: &Error) -> bool {
 }
 
 #[cfg(feature = "garde")]
-fn garde_validation_error(report: &garde::Report, locations: &PathMap) -> Error {
+fn garde_validation_error(report: &garde::Report, locations: PathMap) -> Error {
     Error::validation_error(
         ValidationSource::Garde,
         collect_garde_issues(report)
             .into_iter()
             .map(redact_issue)
             .collect(),
-        locations.clone(),
+        locations,
     )
 }
 
 #[cfg(feature = "validator")]
-fn validator_validation_error(errors: &validator::ValidationErrors, locations: &PathMap) -> Error {
+fn validator_validation_error(errors: &validator::ValidationErrors, locations: PathMap) -> Error {
     Error::validation_error(
         ValidationSource::Validator,
         collect_validator_issues(errors)
             .into_iter()
             .map(redact_issue)
             .collect(),
-        locations.clone(),
+        locations,
     )
 }
 
-/// Deserialize a single YAML document with configurable [`Options`], and also
-/// return a map from validation paths to source [`Location`]s.
-fn from_str_with_options_and_path_recorder_validated<T, F>(
+/// Parse `input` with `options`, then return the value if `validate` succeeds.
+/// The validation `source` determines how enum fields are addressed.
+fn from_str_with_options_validated<T, F>(
     input: &str,
     options: Options,
+    source: ValidationSource,
     validate: F,
 ) -> Result<T, Error>
 where
     T: DeserializeOwned,
-    F: FnOnce(&T, &PathMap) -> Result<(), Error>,
+    F: FnOnce(&T, PathMap) -> Result<(), Error>,
 {
     options.validate()?;
     let snippet_ctx = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
     let cfg = crate::de::Cfg::from_options(&options);
     let mut src = LiveEvents::from_str(input, options);
-    let mut recorder = crate::path_map::PathRecorder::new();
     let wrap_err = |e, src: &LiveEvents<'_>| snippet_ctx.attach_snippet(e, src);
 
     let value = run_with_document_scope(
         &mut src,
         |src| {
-            let value = crate::de::with_root_redaction(
-                crate::de::YamlDeserializer::new_with_path_recorder(src, cfg, &mut recorder),
-                |de| T::deserialize(de),
-            )?;
-            validate(&value, &recorder.map)?;
+            let (value, locations) =
+                crate::de::with_root_redaction(crate::de::YamlDeserializer::new(src, cfg), |de| {
+                    de.deserialize_for_validation::<T>(source)
+                })?;
+            validate(&value, locations)?;
             Ok(value)
         },
         wrap_err,
@@ -111,9 +111,14 @@ where
     T: DeserializeOwned + garde::Validate,
     <T as garde::Validate>::Context: Default,
 {
-    from_str_with_options_and_path_recorder_validated::<T, _>(input, options, |value, locs| {
-        Validate::validate(value).map_err(|report| garde_validation_error(&report, locs))
-    })
+    from_str_with_options_validated::<T, _>(
+        input,
+        options,
+        ValidationSource::Garde,
+        |value, locs| {
+            Validate::validate(value).map_err(|report| garde_validation_error(&report, locs))
+        },
+    )
 }
 
 /// Deserialize a single YAML document with configurable [`Options`] and validate it with
@@ -129,10 +134,15 @@ pub fn from_str_with_options_context_valid<T>(
 where
     T: DeserializeOwned + garde::Validate,
 {
-    from_str_with_options_and_path_recorder_validated::<T, _>(input, options, |value, locs| {
-        Validate::validate_with(value, context)
-            .map_err(|report| garde_validation_error(&report, locs))
-    })
+    from_str_with_options_validated::<T, _>(
+        input,
+        options,
+        ValidationSource::Garde,
+        |value, locs| {
+            Validate::validate_with(value, context)
+                .map_err(|report| garde_validation_error(&report, locs))
+        },
+    )
 }
 
 /// Deserialize multiple YAML documents from a YAML string and validate each with `garde`.
@@ -151,10 +161,10 @@ where
 
 /// Return the non-null documents or the collected validation errors.
 ///
-/// - `input`: YAML document stream.
-/// - `options`: parsing, interpolation, and resource-limit policies.
-/// - `source`: validation backend named in aggregated errors.
-/// - `validate`: validates a value using its recorded source paths.
+/// - `input` contains a YAML document stream.
+/// - `options` specifies parsing, interpolation, and resource-limit policies.
+/// - `source` selects the enum path convention and names the backend in aggregated errors.
+/// - `validate` checks each value using its recorded source paths.
 fn from_multiple_with_options_validated<T, F>(
     input: &str,
     options: Options,
@@ -163,7 +173,7 @@ fn from_multiple_with_options_validated<T, F>(
 ) -> Result<Vec<T>, Error>
 where
     T: DeserializeOwned,
-    F: Fn(&T, &PathMap) -> Result<(), Error>,
+    F: Fn(&T, PathMap) -> Result<(), Error>,
 {
     options.validate()?;
     let snippet_ctx = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
@@ -181,22 +191,17 @@ where
 
         match peeked {
             Some(_) => {
-                let mut recorder = crate::path_map::PathRecorder::new();
                 let value_res: Result<Option<T>, Error> = run_with_document_scope(
                     &mut src,
                     |src| {
-                        let Some(value) = with_root_redaction_unless_null(
-                            crate::de::YamlDeserializer::new_with_path_recorder(
-                                src,
-                                cfg,
-                                &mut recorder,
-                            ),
-                            |de| T::deserialize(de),
+                        let Some((value, locations)) = with_root_redaction_unless_null(
+                            crate::de::YamlDeserializer::new(src, cfg),
+                            |de| de.deserialize_for_validation::<T>(source),
                         )?
                         else {
                             return Ok(None);
                         };
-                        validate(&value, &recorder.map)?;
+                        validate(&value, locations)?;
                         Ok(Some(value))
                     },
                     |e, _| e,
@@ -305,33 +310,35 @@ where
     from_reader_with_options_valid(reader, Options::default())
 }
 
+/// Parse `reader` with `options` and return the value if `validate` succeeds.
+/// Use `source` for enum paths and `multiple_documents_hint` if more input follows.
 fn from_reader_with_options_validated<R, T, F>(
     reader: R,
     options: Options,
+    source: ValidationSource,
     validate: F,
     multiple_documents_hint: &'static str,
 ) -> Result<T, Error>
 where
     R: Read,
     T: DeserializeOwned,
-    F: FnOnce(&T, &PathMap) -> Result<(), Error>,
+    F: FnOnce(&T, PathMap) -> Result<(), Error>,
 {
     options.validate()?;
     let cfg = crate::de::Cfg::from_options(&options);
     let (mut src, snippet_ctx) =
         ReaderSnippetContext::from_reader(reader, options, EnforcingPolicy::AllContent);
 
-    let mut recorder = crate::path_map::PathRecorder::new();
     let wrap_err = |e, src: &LiveEvents<'_>| snippet_ctx.attach_snippet(e, src);
 
     let value = run_with_document_scope(
         &mut src,
         |src| {
-            let value = crate::de::with_root_redaction(
-                crate::de::YamlDeserializer::new_with_path_recorder(src, cfg, &mut recorder),
-                |de| T::deserialize(de),
-            )?;
-            validate(&value, &recorder.map)?;
+            let (value, locations) =
+                crate::de::with_root_redaction(crate::de::YamlDeserializer::new(src, cfg), |de| {
+                    de.deserialize_for_validation::<T>(source)
+                })?;
+            validate(&value, locations)?;
             Ok(value)
         },
         wrap_err,
@@ -357,6 +364,7 @@ where
     from_reader_with_options_validated(
         reader,
         options,
+        ValidationSource::Garde,
         |value, locs| {
             Validate::validate(value).map_err(|report| garde_validation_error(&report, locs))
         },
@@ -381,23 +389,26 @@ where
 
 /// Return an iterator that skips null documents and validates each remaining value.
 ///
-/// - `reader`: source borrowed for the lifetime of the iterator.
-/// - `options`: parsing, interpolation, and resource-limit policies.
-/// - `validate`: validates a value using its recorded source paths.
+/// - `reader` is borrowed for the lifetime of the iterator.
+/// - `options` specifies parsing, interpolation, and resource-limit policies.
+/// - `source` selects the validation backend's enum path convention.
+/// - `validate` checks each value using its recorded source paths.
 fn read_with_options_validated<'a, R, T, F>(
     reader: &'a mut R,
     options: Options,
+    source: ValidationSource,
     validate: F,
 ) -> impl Iterator<Item = Result<T, Error>> + 'a
 where
     R: Read + 'a,
     T: DeserializeOwned + 'a,
-    F: Fn(&T, &PathMap) -> Result<(), Error> + 'a,
+    F: Fn(&T, PathMap) -> Result<(), Error> + 'a,
 {
     struct ReadValidatedIter<'a, R, T, F> {
         snippet_ctx: ReaderSnippetContext<&'a mut R>,
         src: LiveEvents<'a>, // borrows from `reader`
         cfg: crate::de::Cfg,
+        source: ValidationSource,
         validate: F,
         _marker: std::marker::PhantomData<T>,
     }
@@ -406,7 +417,7 @@ where
     where
         R: Read + 'a,
         T: DeserializeOwned + 'a,
-        F: Fn(&T, &PathMap) -> Result<(), Error> + 'a,
+        F: Fn(&T, PathMap) -> Result<(), Error> + 'a,
     {
         type Item = Result<T, Error>;
 
@@ -417,23 +428,19 @@ where
                     Ok(false) => return None,
                     Err(e) => return Some(Err(self.snippet_ctx.attach_snippet(e, &self.src))),
                 }
-                let mut recorder = crate::path_map::PathRecorder::new();
                 let value = run_with_document_scope(
                     &mut self.src,
                     |src| {
                         let value = with_root_redaction_unless_null(
-                            crate::de::YamlDeserializer::new_with_path_recorder(
-                                src,
-                                self.cfg,
-                                &mut recorder,
-                            ),
-                            T::deserialize,
+                            crate::de::YamlDeserializer::new(src, self.cfg),
+                            |de| de.deserialize_for_validation::<T>(self.source),
                         )?;
                         src.finish_root_include()?;
-                        if let Some(value) = &value {
-                            (self.validate)(value, &recorder.map)?;
-                        }
-                        Ok(value)
+                        let Some((value, locations)) = value else {
+                            return Ok(None);
+                        };
+                        (self.validate)(&value, locations)?;
+                        Ok(Some(value))
                     },
                     |e, src| self.snippet_ctx.attach_snippet(e, src),
                     |_| false,
@@ -461,6 +468,7 @@ where
         snippet_ctx,
         src,
         cfg,
+        source,
         validate,
         _marker: std::marker::PhantomData,
     }
@@ -488,7 +496,7 @@ where
     T: DeserializeOwned + garde::Validate + 'a,
     <T as garde::Validate>::Context: Default,
 {
-    read_with_options_validated(reader, options, |value, locs| {
+    read_with_options_validated(reader, options, ValidationSource::Garde, |value, locs| {
         Validate::validate(value).map_err(|report| garde_validation_error(&report, locs))
     })
 }
@@ -512,10 +520,15 @@ pub fn from_str_with_options_validate<T>(input: &str, options: Options) -> Resul
 where
     T: DeserializeOwned + ValidatorValidate,
 {
-    from_str_with_options_and_path_recorder_validated::<T, _>(input, options, |value, locs| {
-        ValidatorValidate::validate(value)
-            .map_err(|errors| validator_validation_error(&errors, locs))
-    })
+    from_str_with_options_validated::<T, _>(
+        input,
+        options,
+        ValidationSource::Validator,
+        |value, locs| {
+            ValidatorValidate::validate(value)
+                .map_err(|errors| validator_validation_error(&errors, locs))
+        },
+    )
 }
 
 /// Deserialize multiple YAML documents from a YAML string and validate each with `validator`.
@@ -619,6 +632,7 @@ where
     from_reader_with_options_validated(
         reader,
         options,
+        ValidationSource::Validator,
         |value, locs| {
             ValidatorValidate::validate(value)
                 .map_err(|errors| validator_validation_error(&errors, locs))
@@ -662,8 +676,13 @@ where
     R: Read + 'a,
     T: DeserializeOwned + ValidatorValidate + 'a,
 {
-    read_with_options_validated(reader, options, |value, locs| {
-        ValidatorValidate::validate(value)
-            .map_err(|errors| validator_validation_error(&errors, locs))
-    })
+    read_with_options_validated(
+        reader,
+        options,
+        ValidationSource::Validator,
+        |value, locs| {
+            ValidatorValidate::validate(value)
+                .map_err(|errors| validator_validation_error(&errors, locs))
+        },
+    )
 }

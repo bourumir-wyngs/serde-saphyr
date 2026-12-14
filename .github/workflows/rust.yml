@@ -67,7 +67,7 @@ jobs:
         run: cargo test --locked --offline --no-default-features --features garde,validator --test reader_errors
 
       - name: Test path maps without validation crates
-        run: cargo test --locked --offline --no-default-features --features path_map --test with_deserializer_entrypoints --test path_map_enums
+        run: cargo test --locked --offline --no-default-features --features path_map --test with_deserializer_entrypoints --test path_map_enums --test local_enum_tag_shapes
 
       - name: Compile documentation examples
         run: |

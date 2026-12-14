@@ -1738,6 +1738,21 @@ deserializer with `serde_ignored` or `serde_path_to_error`, or to run a
 Complex keys, merge expansion and custom deserializers can change which paths
 are available.
 
+For a `garde` validation error, use `locations.locations_for(&issue.path)`.
+The map attached to the error follows garde's enum conventions. It skips
+the variant name and includes the tuple field index for newtype variants.
+For example, if `Ports(Vec<u16>)` rejects the second item of `Ports: [80, 0]`,
+garde reports `[0][1]`. The manual path map records `Ports[1]`. Both locate
+the same `0`. For a single-field tuple **struct** that wraps a value
+transparently, add `#[garde(transparent)]` so garde also skips the wrapper's
+field index.
+
+Each recorded entry owns its full path. A long parent key is stored again
+for every descendant, so deep documents and large collections can use much
+more memory than the YAML text. Parser budgets limit input processing but
+do not cap the bytes retained by a path map. This also applies to `garde`
+and `validator`. Ordinary deserialization skips path recording.
+
 To keep a location on an individual field, use [`Spanned<T>`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Spanned.html).
 Its inner value keeps the same path. See the [limitations](#unsupported-features)
 for cases where Serde buffers values.

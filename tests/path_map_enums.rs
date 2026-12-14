@@ -110,3 +110,83 @@ fn root_newtype_records_the_payload_and_its_children() {
         assert_eq!(coordinates(port.defined_location), (1, 13));
     }
 }
+
+#[cfg(feature = "garde")]
+mod validation {
+    use super::coordinates;
+    use serde::Deserialize;
+    use serde_saphyr::{Error, from_str_valid, path_map::PathKey};
+
+    #[derive(Debug, Deserialize, garde::Validate)]
+    enum Endpoint {
+        Ports(#[garde(inner(range(min = 1)))] Vec<u16>),
+        Group(
+            #[garde(inner(range(min = 1)))] Vec<u16>,
+            #[garde(range(min = 1))] u16,
+        ),
+        Tcp {
+            #[garde(range(min = 1))]
+            port: u16,
+        },
+    }
+
+    #[track_caller]
+    fn assert_location(error: &Error, expected: (u64, u64)) {
+        let Error::ValidationError {
+            issues, locations, ..
+        } = error.without_snippet()
+        else {
+            panic!("expected validation error, got {error:?}");
+        };
+        assert_eq!(issues.len(), 1);
+        let loc = error.locations().expect("validation location");
+        assert_eq!(coordinates(loc.defined_location), expected);
+        assert_eq!(locations.locations_for(&issues[0].path), Some(loc));
+    }
+
+    #[test]
+    fn newtype_slot_does_not_select_the_first_sequence_item() {
+        // Garde reports [0][1], but only [1] indexes the YAML sequence.
+        for yaml in ["!Ports [80, 0]\n", "Ports: [80, 0]\n"] {
+            let error = from_str_valid::<Endpoint>(yaml).unwrap_err();
+            assert_location(&error, (1, 13));
+        }
+    }
+
+    #[test]
+    fn tuple_slot_preserves_the_outer_sequence_index() {
+        // The same garde path [0][1] now contains two real YAML indices.
+        for yaml in ["!Group [[80, 0], 42]\n", "Group: [[80, 0], 42]\n"] {
+            let error = from_str_valid::<Endpoint>(yaml).unwrap_err();
+            assert_location(&error, (1, 14));
+        }
+    }
+
+    #[test]
+    fn struct_payload_does_not_replace_the_enum_root() {
+        let error = from_str_valid::<Endpoint>("Tcp:\n  port: 0\n").unwrap_err();
+        assert_location(&error, (2, 9));
+        let Error::ValidationError { locations, .. } = error.without_snippet() else {
+            panic!("expected validation error, got {error:?}");
+        };
+        let root = locations.locations_exact(&PathKey::new()).unwrap();
+        assert_eq!(coordinates(root.defined_location), (1, 1));
+    }
+
+    #[test]
+    fn nested_struct_variant_locates_the_field_in_both_yaml_forms() {
+        #[derive(Debug, Deserialize, garde::Validate)]
+        struct Config {
+            #[garde(dive)]
+            connection: Endpoint,
+        }
+
+        for (yaml, expected) in [
+            ("connection:\n  Tcp:\n    port: 0\n", (3, 11)),
+            ("connection: !Tcp\n  port: 0\n", (2, 9)),
+        ] {
+            let error = from_str_valid::<Config>(yaml).unwrap_err();
+            assert_location(&error, expected);
+        }
+    }
+}
