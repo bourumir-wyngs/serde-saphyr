@@ -259,4 +259,44 @@ mod with_deserializer_tests {
         assert!(rendered.contains("x: *n"), "{rendered}");
         assert!(rendered.contains('^'), "{rendered}");
     }
+
+    #[test]
+    fn missing_field_keeps_sequence_index_and_mapping_location() {
+        use serde_path_to_error::{Deserializer, Segment, Track};
+        use serde_saphyr::{options, with_deserializer_from_str_with_options};
+
+        #[derive(Debug, Deserialize)]
+        struct Lock {
+            #[serde(rename = "deployments")]
+            _deployments: Vec<Deployment>,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct Deployment {
+            #[serde(rename = "target")]
+            _target: String,
+        }
+
+        let yaml = "deployments:\n  - target: first\n  - kind: demo\n    name: second\n";
+        let opts = options! { with_snippet: false };
+        let mut track = Track::new();
+        let err = with_deserializer_from_str_with_options(yaml, opts, |de| {
+            Lock::deserialize(Deserializer::new(de, &mut track))
+        })
+        .unwrap_err();
+
+        let Error::SerdeMissingField { field, .. } = err.original_error() else {
+            panic!("expected a missing field, got {err:?}");
+        };
+        assert_eq!(*field, "target");
+        let loc = err.location().unwrap();
+        assert_eq!((loc.line(), loc.column()), (3, 5));
+
+        // The absent field has no path segment. The path ends at the second item.
+        let path = track.path();
+        let mut segments = path.iter();
+        assert!(matches!(segments.next(), Some(Segment::Map { key }) if key == "deployments"));
+        assert!(matches!(segments.next(), Some(Segment::Seq { index: 1 })));
+        assert!(segments.next().is_none());
+    }
 }
