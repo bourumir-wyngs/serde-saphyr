@@ -196,7 +196,7 @@ required-features = ["serialize", "deserialize"]
 
 [[example]]
 name = "serde_path_to_error"
-required-features = ["serialize", "deserialize"]
+required-features = ["deserialize"]
 
 [[example]]
 name = "spaced_yaml"
