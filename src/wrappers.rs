@@ -137,6 +137,7 @@ pub struct NullableTilde<T>(pub Option<T>);
 ///   inner value is serialized to preserve indentation and layout.
 /// - Newlines in comments are sanitized to spaces so the comment remains on a
 ///   single line (e.g., "a\nb" becomes "a b").
+/// - Empty blank lines in comments are preserved.
 /// - Deserialization of `Commented<T>` captures nearby source comments when the
 ///   `serde-saphyr` deserializer can provide them. Other deserializers treat it
 ///   transparently and produce an empty comment string.

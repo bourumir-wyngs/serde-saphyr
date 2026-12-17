@@ -188,6 +188,27 @@ fn commented_deserialize_captures_inline_comment_and_keeps_value() {
 }
 
 #[test]
+fn commented_deserialize_preserves_empty_comment_lines() {
+    let input = "\
+# First paragraph.
+#
+# Second paragraph.
+#
+#
+# Third paragraph.
+k: 5
+";
+    let value: BTreeMap<String, Commented<i32>> = serde_saphyr::from_str(input).unwrap();
+    assert_eq!(
+        value["k"],
+        Commented(
+            5,
+            "First paragraph.\n\nSecond paragraph.\n\n\nThird paragraph.".into()
+        )
+    );
+}
+
+#[test]
 fn commented_deserialize_from_reader_trims_owned_comment_text() {
     let input = b"5 #   whatever   \n";
     let value: Commented<i32> =
