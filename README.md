@@ -1695,6 +1695,11 @@ error: line 3 column 23: invalid here, validation error: length (min=2, value="x
 
 ### Locations for manual validation
 
+Run [the worker pool example](examples/path_map.rs) with
+`cargo run --example path_map --features path_map`. It checks each pool's
+maximum against its minimum, points to both ends of a YAML alias, and
+reports an omitted field near the mapping where it belongs.
+
 Enable `path_map` to keep YAML locations alongside a successfully deserialized
 value. For example, a versioned configuration may forbid a key even when its
 value is explicitly null. Both an omitted `writeback` and `writeback: null`

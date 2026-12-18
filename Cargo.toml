@@ -173,6 +173,10 @@ name = "legacy_misplaced_bracket"
 required-features = ["serialize", "deserialize"]
 
 [[example]]
+name = "path_map"
+required-features = ["path_map"]
+
+[[example]]
 name = "pirate_formatter"
 required-features = ["serialize", "deserialize"]
 
