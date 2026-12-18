@@ -293,6 +293,38 @@ fn commented_deserialize_captures_sequence_dash_comment_before_value() {
 }
 
 #[test]
+fn commented_sequence_preserves_empty_comment_position() {
+    let input = "- # First\n  #\n  5 # Second\n";
+    let values: Vec<Commented<i32>> = serde_saphyr::from_str(input).unwrap();
+
+    assert_eq!(values, vec![Commented(5, "First\n\nSecond".into())]);
+}
+
+#[test]
+fn commented_sequence_keeps_comments_on_both_sides_of_the_dash_in_order() {
+    let input = "\
+- 1 # previous
+# above
+- # dash
+  #
+  #
+  # below
+  5 # tail
+- 6
+";
+    let expected = vec![
+        Commented(1, "previous".into()),
+        Commented(5, "above\ndash\n\n\nbelow\ntail".into()),
+        Commented(6, String::new()),
+    ];
+
+    let values: Vec<Commented<i32>> = serde_saphyr::from_str(input).unwrap();
+    assert_eq!(values, expected);
+    let values: Vec<Commented<i32>> = serde_saphyr::from_reader(input.as_bytes()).unwrap();
+    assert_eq!(values, expected);
+}
+
+#[test]
 fn commented_deserialize_keeps_trailing_and_dash_comments_separate() {
     let input = "- 1 # one\n- # two\n  2\n";
     let value: Vec<Commented<i32>> = serde_saphyr::from_str(input).unwrap();

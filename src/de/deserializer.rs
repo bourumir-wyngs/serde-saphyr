@@ -275,9 +275,9 @@ pub struct YamlDeserializer<'de, 'e> {
     map_kind: MapKind,
     /// True when the recorded key node was exactly an empty mapping (`MapStart` followed by `MapEnd`).
     key_empty_map_node: bool,
-    /// Comments that the parent mapping associated with this value.
+    /// Comments associated with a mapping key or sequence item.
     pub(super) pending_comments: Vec<Cow<'de, str>>,
-    /// Same-line comments after the parent container separator (`key:` or `-`).
+    /// Same-line comments after a mapping key separator (`key:`).
     pub(super) pending_value_separator_comments: Vec<Cow<'de, str>>,
     /// Comments that appeared above the value node itself.
     pub(super) pending_value_comments: Vec<Cow<'de, str>>,
@@ -1774,10 +1774,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 let alias_reference_location = self.ev.alias_reference_location();
                 let _missing_field_guard = MissingFieldLocationGuard::new(reference_location);
                 let mut item_comments = std::mem::take(&mut self.pending_first_element_comments);
-                item_comments.extend(self.ev.take_leading_comments_for_next_node()?);
-                let value_separator_comments = self
-                    .ev
-                    .take_separator_comments_before_sequence_item_value()?;
+                self.ev.append_sequence_item_comments(&mut item_comments)?;
 
                 #[cfg(any(feature = "garde", feature = "validator"))]
                 {
@@ -1798,7 +1795,6 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         let mut de =
                             YamlDeserializer::new_with_path_recorder(self.ev, self.cfg, recorder);
                         de.pending_comments = item_comments;
-                        de.pending_value_separator_comments = value_separator_comments;
                         let redaction_ctx = de.peek_scalar_redaction_ctx()?;
                         let res = with_subtree_redaction(redaction_ctx, || seed.deserialize(de))
                             .map(Some)
@@ -1818,7 +1814,6 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
 
                 let mut de = YamlDeserializer::new(self.ev, self.cfg);
                 de.pending_comments = item_comments;
-                de.pending_value_separator_comments = value_separator_comments;
                 let redaction_ctx = de.peek_scalar_redaction_ctx()?;
                 with_subtree_redaction(redaction_ctx, || seed.deserialize(de))
                     .map(Some)
