@@ -522,14 +522,14 @@ pub(crate) trait Events<'de> {
         Ok(Vec::new())
     }
 
-    /// Take same-line comments after a block sequence item marker.
-    ///
-    /// This is the `# comment` in `- # comment`, separated from ordinary
-    /// trailing comments after the previous sequence value.
-    fn take_separator_comments_before_sequence_item_value(
+    /// Append comments before the item in source order, including any comment
+    /// on the dash, but excluding the previous item's trailing comment.
+    fn append_sequence_item_comments(
         &mut self,
-    ) -> Result<Vec<Cow<'de, str>>, Error> {
-        Ok(Vec::new())
+        comments: &mut Vec<Cow<'de, str>>,
+    ) -> Result<(), Error> {
+        comments.extend(self.take_leading_comments_for_next_node()?);
+        Ok(())
     }
 
     /// Take same-line comments immediately after the node that was just deserialized.
