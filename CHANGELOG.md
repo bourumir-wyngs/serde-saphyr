@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-
+- Preserve blank lines in comments
 - Raised the default `Budget::max_nodes` from 250,000 to 1,000,000 so that
   large, shallow datasets can load with the default budget. The event limit
   remains 1,000,000. Set `max_nodes: 250_000` to keep the previous cap.
