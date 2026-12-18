@@ -89,10 +89,60 @@ mod path_map_tests {
         .unwrap();
         assert_eq!(settings["copy"].value["port"], 8080);
         let copy = PathKey::new().join_key("copy");
-        let port = map.locations_exact(&copy.clone().join_key("port")).unwrap();
+        let path = copy.clone().join_key("port");
+        let port = map.locations_exact(&path).unwrap();
         assert_eq!(port.reference_location.line(), 4);
         assert_eq!(port.defined_location.line(), 3);
+        let key = map.key_locations_exact(&path).unwrap();
+        assert_eq!(key.reference_location, port.reference_location);
+        assert_eq!(
+            (key.defined_location.line(), key.defined_location.column()),
+            (3, 3)
+        );
         assert!(!map.contains_exact(&copy.join_key("value")));
+    }
+
+    #[test]
+    fn a_key_can_be_an_alias_independently_of_its_value() {
+        let yaml = "key: &k retries\n*k : 3\n";
+        let (config, map) = serde_saphyr::with_deserializer_from_str(yaml, |de| {
+            de.deserialize_with_path_map::<BTreeMap<String, String>>()
+        })
+        .unwrap();
+        assert_eq!(config["retries"], "3");
+        let path = PathKey::new().join_key("retries");
+        let key = map.key_locations_exact(&path).unwrap();
+        let usage = key.reference_location;
+        let definition = key.defined_location;
+        assert_eq!((usage.line(), usage.column()), (2, 1));
+        assert_eq!((definition.line(), definition.column()), (1, 9));
+        let value = map.locations_exact(&path).unwrap();
+        assert_eq!(value.reference_location, value.defined_location);
+        let definition = value.defined_location;
+        assert_eq!((definition.line(), definition.column()), (2, 6));
+    }
+
+    #[test]
+    fn last_wins_records_the_surviving_key_and_value() {
+        use serde_saphyr::{DuplicateKeyPolicy, options, with_deserializer_from_str_with_options};
+
+        #[derive(Deserialize)]
+        struct Config {
+            port: u16,
+        }
+
+        let opts = options! { duplicate_keys: DuplicateKeyPolicy::LastWins };
+        let yaml = "port: 80\nport: 443\n";
+        let (config, map) = with_deserializer_from_str_with_options(yaml, opts, |de| {
+            de.deserialize_with_path_map::<Config>()
+        })
+        .unwrap();
+        assert_eq!(config.port, 443);
+        let path = PathKey::new().join_key("port");
+        let key = map.key_locations_exact(&path).unwrap().reference_location;
+        let value = map.locations_exact(&path).unwrap().reference_location;
+        assert_eq!((key.line(), key.column()), (2, 1));
+        assert_eq!((value.line(), value.column()), (2, 7));
     }
 
     #[test]
@@ -138,16 +188,26 @@ mod path_map_tests {
         assert_eq!(config["server"]["port"], 443);
 
         let server = PathKey::new().join_key("server");
-        let inherited = map
-            .locations_exact(&server.clone().join_key("retries"))
-            .unwrap();
+        let retries = server.clone().join_key("retries");
+        let inherited = map.locations_exact(&retries).unwrap();
         let usage = inherited.reference_location;
         let definition = inherited.defined_location;
         assert_eq!((usage.line(), usage.column()), (5, 7));
         assert_eq!((definition.line(), definition.column()), (3, 12));
-        let port = map
-            .locations_exact(&server.clone().join_key("port"))
-            .unwrap();
+        let key = map.key_locations_exact(&retries).unwrap();
+        assert_eq!(key.reference_location, usage);
+        assert_eq!(
+            (key.defined_location.line(), key.defined_location.column()),
+            (3, 3)
+        );
+        let path = server.clone().join_key("port");
+        let key = map.key_locations_exact(&path).unwrap();
+        assert_eq!(key.reference_location, key.defined_location);
+        assert_eq!(
+            (key.defined_location.line(), key.defined_location.column()),
+            (6, 3)
+        );
+        let port = map.locations_exact(&path).unwrap();
         assert_eq!(port.reference_location, port.defined_location);
         assert_eq!(port.defined_location.line(), 6);
         assert!(!map.contains_exact(&server.join_key("<<")));

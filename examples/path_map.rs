@@ -86,9 +86,9 @@ fn check(yaml: &str) -> Result<Vec<String>, Error> {
                 let origin = position(site.defined_location);
                 messages.push(format!("{here}: {message} (value defined at {origin})"));
             }
-        } else if let Some(nearby) = paths.locations_for(&path) {
-            // This lookup also tries alternate spellings and ancestors. Here
-            // it finds the enclosing pool, so label the location as approximate.
+        } else if let Some(nearby) = paths.locations_exact_or_ancestor(&path) {
+            // The field is missing. Point to the enclosing pool without
+            // accidentally selecting a similarly spelled setting.
             let here = position(nearby.reference_location);
             messages.push(format!("near {here}: {message}"));
         } else {

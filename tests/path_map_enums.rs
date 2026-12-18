@@ -48,6 +48,14 @@ fn variant_names_are_path_segments_only_when_written_as_keys() {
         assert_eq!(config.connection, Connection::Tcp { port: 8080 });
         assert_eq!(config.timeout, 30);
         assert!(paths.contains_exact(payload));
+        let key = paths.key_locations_exact(payload).unwrap();
+        assert_eq!(
+            coordinates(key.defined_location),
+            if payload == &tcp { (2, 3) } else { (1, 1) }
+        );
+        if payload == &connection {
+            assert_eq!(paths.key_locations_exact(&tcp), None);
+        }
         let loc = paths
             .locations_exact(&payload.clone().join_key("port"))
             .unwrap();
@@ -90,9 +98,10 @@ fn root_newtype_records_the_payload_and_its_children() {
     let root = PathKey::new();
     let (value, paths) = parse::<Connection>("Port: 443\n");
     assert_eq!(value, Connection::Port(443));
-    let port = paths
-        .locations_exact(&root.clone().join_key("Port"))
-        .unwrap();
+    let path = root.clone().join_key("Port");
+    let key = paths.key_locations_exact(&path).unwrap();
+    assert_eq!(coordinates(key.defined_location), (1, 1));
+    let port = paths.locations_exact(&path).unwrap();
     assert_eq!(coordinates(port.defined_location), (1, 7));
     assert_eq!(
         coordinates(paths.locations_exact(&root).unwrap().defined_location),

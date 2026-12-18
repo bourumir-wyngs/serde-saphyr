@@ -343,8 +343,7 @@ pub(crate) fn render_line_offset(err: &Error, requested: u64) -> u64 {
             } => root_line(locations.reference_location).max(root_line(locations.defined_location)),
             #[cfg(any(feature = "garde", feature = "validator"))]
             Error::ValidationError { locations, .. } => locations
-                .map
-                .values()
+                .all_locations()
                 .flat_map(|locs| {
                     [
                         root_line(locs.reference_location),
@@ -2083,7 +2082,7 @@ fn fmt_error_plain_with_formatter(
         } = err
     {
         let mut locations = locations.clone();
-        for locs in locations.map.values_mut() {
+        for locs in locations.all_locations_mut() {
             locs.reference_location = display_location(locs.reference_location, line_offset);
             locs.defined_location = display_location(locs.defined_location, line_offset);
         }

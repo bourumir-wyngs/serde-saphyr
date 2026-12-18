@@ -233,7 +233,7 @@ impl<'a> KeyNode<'a> {
         Ok(())
     }
 
-    /// Scalar text for diagnostics and validation paths, including omitted string keys.
+    /// Scalar text for duplicate-key diagnostics, including omitted string keys.
     pub(super) fn stringy_scalar_value(&self, null_as_string: bool) -> Option<&str> {
         match self.events() {
             [

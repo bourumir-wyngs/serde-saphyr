@@ -1,8 +1,9 @@
 //! YAML paths and their source locations, recorded during deserialization.
 //!
-//! Use [`PathMap::locations_exact`] or [`PathMap::contains_exact`] to query paths
-//! recorded by [`crate::Deserializer::with_path_map`]. Keys use the spelling
-//! in the YAML document, including any [`serde(rename)`](https://serde.rs/field-attrs.html) names.
+//! Use [`PathMap::locations_exact`] for a value and [`PathMap::key_locations_exact`]
+//! for its mapping key. For a missing value, [`PathMap::locations_exact_or_ancestor`]
+//! finds the nearest recorded parent without guessing a different spelling.
+//! See [`crate::Deserializer::with_path_map`] for key spelling and coverage.
 //!
 //! Validation libraries may use Rust field identifiers such as `user_id` for
 //! a YAML key spelled `userId`. [`PathKey::segments`] exposes the individual keys
@@ -28,7 +29,7 @@
 
 use crate::location::Locations;
 
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::collections::HashMap;
 use std::mem;
 
@@ -90,6 +91,14 @@ impl From<usize> for PathSegment {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct PathKey {
     pub(crate) segments: Vec<PathSegment>,
+}
+
+// A slice hashes just like the Vec in PathKey. This lets a lookup borrow
+// successive prefixes without cloning the path or any of its strings.
+impl Borrow<[PathSegment]> for PathKey {
+    fn borrow(&self) -> &[PathSegment] {
+        &self.segments
+    }
 }
 
 impl PathKey {
@@ -272,7 +281,13 @@ pub(crate) fn path_key_from_garde(path: &garde::error::Path) -> PathKey {
 )]
 #[derive(Debug, Clone)]
 pub struct PathMap {
-    pub(crate) map: HashMap<PathKey, Locations>,
+    map: HashMap<PathKey, PathEntry>,
+}
+
+#[derive(Debug, Clone)]
+struct PathEntry {
+    value: Locations,
+    key: Option<Locations>,
 }
 
 impl PathMap {
@@ -283,14 +298,50 @@ impl PathMap {
         self.map.contains_key(path)
     }
 
-    /// Return the recorded locations for this exact path, or `None` if unrecorded.
+    /// Return the value locations for this exact path, or `None` if unrecorded.
     ///
     /// Key spelling and case must match. The key `"0"` and index `0` are distinct.
-    /// Use [`Self::locations_for`] if spelling adjustments or ancestor fallback
-    /// are useful for diagnostics.
+    /// Use [`Self::locations_exact_or_ancestor`] for a missing field or
+    /// [`Self::locations_for`] for validation paths with different spellings.
     #[must_use]
     pub fn locations_exact(&self, path: &PathKey) -> Option<Locations> {
-        self.map.get(path).copied()
+        self.map.get(path).map(|entry| entry.value)
+    }
+
+    /// Return the mapping key's use and definition sites for an exact path.
+    ///
+    /// Use this to highlight an unknown setting even when its value starts on
+    /// another line. Returns `None` for unrecorded paths, the root, sequence
+    /// indices and synthetic segments without a YAML key.
+    ///
+    /// ```
+    /// use serde_saphyr::{path_map::PathKey, with_deserializer_from_str};
+    /// use std::collections::BTreeMap;
+    ///
+    /// let (_, paths) = with_deserializer_from_str("ports:\n  - 80\n", |de| {
+    ///     de.deserialize_with_path_map::<BTreeMap<String, Vec<u16>>>()
+    /// })?;
+    /// let ports = PathKey::new().join_key("ports");
+    /// assert_eq!(paths.key_locations_exact(&ports).unwrap().reference_location.line(), 1);
+    /// assert_eq!(paths.locations_exact(&ports).unwrap().reference_location.line(), 2);
+    /// # Ok::<(), serde_saphyr::Error>(())
+    /// ```
+    #[must_use]
+    pub fn key_locations_exact(&self, path: &PathKey) -> Option<Locations> {
+        self.map.get(path).and_then(|entry| entry.key)
+    }
+
+    /// Return the value locations for this path or its nearest recorded ancestor.
+    ///
+    /// Each lookup follows [`Self::locations_exact`], preserving spelling, case
+    /// and segment kind. For example, a missing `server.time_out` can resolve to
+    /// `server` even when `server.timeOut` exists. Probes only prefixes of the
+    /// path, including the root. Returns `None` if none were recorded.
+    #[must_use]
+    pub fn locations_exact_or_ancestor(&self, path: &PathKey) -> Option<Locations> {
+        (0..=path.len())
+            .rev()
+            .find_map(|len| self.map.get(&path.segments[..len]).map(|entry| entry.value))
     }
 
     /// Find the use and definition locations associated with a path.
@@ -367,15 +418,42 @@ impl PathMap {
         }
     }
 
+    // Rendering a validation error must apply the same line offset to a key
+    // and its value, including in a custom formatter's temporary display map.
+    #[cfg(any(feature = "garde", feature = "validator"))]
+    pub(crate) fn all_locations(&self) -> impl Iterator<Item = &Locations> {
+        self.map
+            .values()
+            .flat_map(|entry| std::iter::once(&entry.value).chain(&entry.key))
+    }
+
+    #[cfg(any(feature = "garde", feature = "validator"))]
+    pub(crate) fn all_locations_mut(&mut self) -> impl Iterator<Item = &mut Locations> {
+        self.map
+            .values_mut()
+            .flat_map(|entry| std::iter::once(&mut entry.value).chain(&mut entry.key))
+    }
+
     pub(crate) fn insert(&mut self, path: PathKey, locations: Locations) {
-        self.map.insert(path, locations);
+        self.insert_with_key(path, locations, None);
+    }
+
+    /// Store the value and optional mapping key together at `path` so that
+    /// replacing a duplicate entry always replaces both locations.
+    pub(crate) fn insert_with_key(
+        &mut self,
+        path: PathKey,
+        value: Locations,
+        key: Option<Locations>,
+    ) {
+        self.map.insert(path, PathEntry { value, key });
     }
 
     pub(crate) fn search(&self, path: &PathKey) -> Option<(Locations, String)> {
         // 1) Direct lookup.
-        if let Some(loc) = self.map.get(path) {
+        if let Some(loc) = self.locations_exact(path) {
             let leaf = path.leaf_string()?;
-            return Some((*loc, leaf));
+            return Some((loc, leaf));
         }
 
         // Multi-pass matching (more exact -> more fuzzy). Each pass succeeds only if it yields
@@ -430,12 +508,12 @@ impl PathMap {
         }
 
         let mut found: Option<(Locations, String)> = None;
-        for (candidate, loc) in &self.map {
+        for (candidate, entry) in &self.map {
             if matches(target, candidate) {
                 if found.is_some() {
                     return None; // ambiguous
                 }
-                found = Some((*loc, candidate.leaf_string()?));
+                found = Some((entry.value, candidate.leaf_string()?));
             }
         }
         found

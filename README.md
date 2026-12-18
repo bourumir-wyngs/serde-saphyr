@@ -1700,6 +1700,11 @@ Run [the worker pool example](examples/path_map.rs) with
 maximum against its minimum, points to both ends of a YAML alias, and
 reports an omitted field near the mapping where it belongs.
 
+To warn about unknown settings, run [the `serde_ignored` example](examples/path_map_ignored.rs)
+with `cargo run --example path_map_ignored --features path_map`. It keeps
+`old.tls` as a single key and points to line 4, where the key appears,
+even though its value starts on line 5.
+
 Enable `path_map` to keep YAML locations alongside a successfully deserialized
 value. For example, a versioned configuration may forbid a key even when its
 value is explicitly null. Both an omitted `writeback` and `writeback: null`
@@ -1730,11 +1735,22 @@ assert!(!paths.contains_exact(&PathKey::new().join_key("missing")));
 - `contains_exact` and `locations_exact` match the recorded key spelling and
   distinguish mapping keys from sequence indices. A location describes the
   value, with separate use and definition sites for aliases.
-- `locations_for` also tries alternate spellings and enclosing values, down to
-  the root. Use it for diagnostics where a nearby location is helpful.
+- `key_locations_exact` returns the corresponding mapping key's use and
+  definition sites. Roots, indices and synthetic tag names have no key.
+- `locations_exact_or_ancestor` checks the path and then each parent up to
+  the root. Use it for missing fields when you know the YAML spelling.
+- `locations_for` also tries alternate spellings. It can match a similarly
+  named sibling, which helps when a validator reports Rust field names.
 - `PathKey::new()` identifies the root, including a scalar or sequence. For a typed
   externally tagged enum, `Tcp: {port: 80}` adds a `Tcp` key. A tag in
   `!Tcp {port: 80}` leaves `port` directly under the current path.
+
+Use the key as it appears in YAML, including a Serde rename or alias.
+For example, `!!int 0x2A` uses `"0x2A"`. A `!!binary` key uses decoded UTF-8
+unless `ignore_binary_tag_for_string` is set or the bytes are invalid UTF-8,
+in which case the path keeps the base64 text. Tags on scalar keys do not
+distinguish paths. If two keys yield the same path, the last recorded
+locations for that path are available.
 
 The same methods work in `with_deserializer_from_slice` and
 `with_deserializer_from_reader`. Use `de.with_path_map(|de| ...)` to wrap the
