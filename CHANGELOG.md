@@ -8,7 +8,8 @@
 - Node and event budget errors now show the observed count and configured
   limit. Developer messages also name the corresponding `Budget` field.
 - `Budget::max_buffered_comment_events` now defaults to the limit from
-  `granit-parser`.
+  `granit-parser`. Due optimizations in granit-parser, the limit has
+   been raised from 32 to 1024.
 
 ## 3.1.0
 
