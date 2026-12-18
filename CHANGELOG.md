@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+
+- `Commented<T>` now keeps sequence item comments in source order, including
+  empty `#` lines between a comment on the dash and the value.
 - Preserve blank lines in comments
 - Raised the default `Budget::max_nodes` from 250,000 to 1,000,000 so that
   large, shallow datasets can load with the default budget. The event limit
