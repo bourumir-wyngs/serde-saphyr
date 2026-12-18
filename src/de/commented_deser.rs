@@ -46,12 +46,7 @@ where
 }
 
 fn joined_comments(comments: Vec<Cow<'_, str>>) -> String {
-    comments
-        .into_iter()
-        .filter(|comment| !comment.is_empty())
-        .map(Cow::into_owned)
-        .collect::<Vec<_>>()
-        .join("\n")
+    comments.join("\n")
 }
 
 struct CommentedSeqAccess<'de, 'e> {

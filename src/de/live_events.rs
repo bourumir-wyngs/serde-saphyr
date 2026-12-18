@@ -176,6 +176,8 @@ enum PendingTrailingCommentKind {
 struct PendingTrailingComment<'a> {
     text: Cow<'a, str>,
     kind: PendingTrailingCommentKind,
+    /// Number of leading comments already seen when this comment was read.
+    leading_before: usize,
 }
 
 /// Position occupied by a complete YAML node relative to its immediate parent.
@@ -962,23 +964,12 @@ impl<'a> LiveEvents<'a> {
     }
 
     #[cfg(feature = "comments")]
-    fn take_pending_trailing_comments_where(
+    fn take_pending_trailing_comments(
         &mut self,
-        mut predicate: impl FnMut(PendingTrailingCommentKind) -> bool,
-    ) -> Vec<Cow<'a, str>> {
-        let mut taken = Vec::new();
-        let mut retained = Vec::new();
-
-        for comment in std::mem::take(&mut self.pending_trailing_comments) {
-            if predicate(comment.kind) {
-                taken.push(comment.text);
-            } else {
-                retained.push(comment);
-            }
-        }
-
-        self.pending_trailing_comments = retained;
-        taken
+        kind: PendingTrailingCommentKind,
+    ) -> impl Iterator<Item = PendingTrailingComment<'a>> + '_ {
+        self.pending_trailing_comments
+            .extract_if(.., move |comment| comment.kind == kind)
     }
 
     #[cfg(feature = "comments")]
@@ -997,6 +988,7 @@ impl<'a> LiveEvents<'a> {
             Placement::Right => self.pending_trailing_comments.push(PendingTrailingComment {
                 text,
                 kind: self.trailing_comment_kind(location),
+                leading_before: self.pending_leading_comments.len(),
             }),
             _ => {}
         }
@@ -1837,13 +1829,29 @@ impl<'de> Events<'de> for LiveEvents<'de> {
     }
 
     #[cfg(feature = "comments")]
-    fn take_separator_comments_before_sequence_item_value(
+    fn append_sequence_item_comments(
         &mut self,
-    ) -> Result<Vec<Cow<'de, str>>, Error> {
-        let _ = self.peek()?;
-        Ok(self.take_pending_trailing_comments_where(|kind| {
-            kind == PendingTrailingCommentKind::BeforeUpcomingNode
-        }))
+        comments: &mut Vec<Cow<'de, str>>,
+    ) -> Result<(), Error> {
+        let leading = self.take_leading_comments_for_next_node()?;
+        if self.pending_trailing_comments.is_empty() {
+            comments.extend(leading);
+            return Ok(());
+        }
+
+        // Leading comments can appear on either side of the dash. Merge the
+        // two streams before handing the item to its deserializer.
+        let mut leading = leading.into_iter().enumerate().peekable();
+        let separators =
+            self.take_pending_trailing_comments(PendingTrailingCommentKind::BeforeUpcomingNode);
+        for separator in separators {
+            while let Some((_, text)) = leading.next_if(|(i, _)| *i < separator.leading_before) {
+                comments.push(text);
+            }
+            comments.push(separator.text);
+        }
+        comments.extend(leading.map(|(_, text)| text));
+        Ok(())
     }
 
     #[cfg(feature = "comments")]
@@ -1853,9 +1861,10 @@ impl<'de> Events<'de> for LiveEvents<'de> {
         if self.last_consumed_event_kind.is_some() {
             self.fill_lookahead(true)?;
         }
-        Ok(self.take_pending_trailing_comments_where(|kind| {
-            kind == PendingTrailingCommentKind::AfterConsumedNode
-        }))
+        Ok(self
+            .take_pending_trailing_comments(PendingTrailingCommentKind::AfterConsumedNode)
+            .map(|comment| comment.text)
+            .collect())
     }
 
     fn input_for_borrowing(&self) -> Option<&'de str> {

@@ -188,6 +188,27 @@ fn commented_deserialize_captures_inline_comment_and_keeps_value() {
 }
 
 #[test]
+fn commented_deserialize_preserves_empty_comment_lines() {
+    let input = "\
+# First paragraph.
+#
+# Second paragraph.
+#
+#
+# Third paragraph.
+k: 5
+";
+    let value: BTreeMap<String, Commented<i32>> = serde_saphyr::from_str(input).unwrap();
+    assert_eq!(
+        value["k"],
+        Commented(
+            5,
+            "First paragraph.\n\nSecond paragraph.\n\n\nThird paragraph.".into()
+        )
+    );
+}
+
+#[test]
 fn commented_deserialize_from_reader_trims_owned_comment_text() {
     let input = b"5 #   whatever   \n";
     let value: Commented<i32> =
@@ -269,6 +290,38 @@ fn commented_deserialize_captures_sequence_dash_comment_before_value() {
 
     assert_eq!(value[0], Commented(1, "one".to_string()));
     assert_eq!(value[1], Commented(2, "two".to_string()));
+}
+
+#[test]
+fn commented_sequence_preserves_empty_comment_position() {
+    let input = "- # First\n  #\n  5 # Second\n";
+    let values: Vec<Commented<i32>> = serde_saphyr::from_str(input).unwrap();
+
+    assert_eq!(values, vec![Commented(5, "First\n\nSecond".into())]);
+}
+
+#[test]
+fn commented_sequence_keeps_comments_on_both_sides_of_the_dash_in_order() {
+    let input = "\
+- 1 # previous
+# above
+- # dash
+  #
+  #
+  # below
+  5 # tail
+- 6
+";
+    let expected = vec![
+        Commented(1, "previous".into()),
+        Commented(5, "above\ndash\n\n\nbelow\ntail".into()),
+        Commented(6, String::new()),
+    ];
+
+    let values: Vec<Commented<i32>> = serde_saphyr::from_str(input).unwrap();
+    assert_eq!(values, expected);
+    let values: Vec<Commented<i32>> = serde_saphyr::from_reader(input.as_bytes()).unwrap();
+    assert_eq!(values, expected);
 }
 
 #[test]
