@@ -96,6 +96,64 @@ mod path_map_tests {
     }
 
     #[test]
+    fn tagged_records_children_without_a_tag_segment() {
+        use serde_saphyr::Tagged;
+
+        let yaml = "ports: !tcp [80, 443]\n";
+        let (config, map) = serde_saphyr::with_deserializer_from_str(yaml, |de| {
+            de.deserialize_with_path_map::<BTreeMap<String, Tagged<Vec<u16>>>>()
+        })
+        .unwrap();
+        assert_eq!(config["ports"].1.as_deref(), Some("!tcp"));
+        let ports = PathKey::new().join_key("ports");
+        let second = map.locations_exact(&ports.clone().join_index(1)).unwrap();
+        assert_eq!(second.defined_location.column(), 18);
+        assert!(!map.contains_exact(&ports.join_key("tcp")));
+    }
+
+    #[cfg(feature = "comments")]
+    #[test]
+    fn commented_keeps_the_comment_and_records_the_child() {
+        use serde_saphyr::Commented;
+
+        let yaml = "ports: # public\n  - 443\n";
+        let (config, map) = serde_saphyr::with_deserializer_from_str(yaml, |de| {
+            de.deserialize_with_path_map::<BTreeMap<String, Commented<Vec<u16>>>>()
+        })
+        .unwrap();
+        assert_eq!(config["ports"].1, "public");
+        let first = PathKey::new().join_key("ports").join_index(0);
+        let loc = map.locations_exact(&first).unwrap().defined_location;
+        assert_eq!((loc.line(), loc.column()), (2, 5));
+    }
+
+    #[test]
+    fn merged_fields_use_the_alias_site_and_overrides_keep_their_own_location() {
+        let yaml = "defaults: &d\n  port: 80\n  retries: 3\nserver:\n  <<: *d\n  port: 443\n";
+        let (config, map) = serde_saphyr::with_deserializer_from_str(yaml, |de| {
+            de.deserialize_with_path_map::<BTreeMap<String, BTreeMap<String, u16>>>()
+        })
+        .unwrap();
+        assert_eq!(config["server"]["retries"], 3);
+        assert_eq!(config["server"]["port"], 443);
+
+        let server = PathKey::new().join_key("server");
+        let inherited = map
+            .locations_exact(&server.clone().join_key("retries"))
+            .unwrap();
+        let usage = inherited.reference_location;
+        let definition = inherited.defined_location;
+        assert_eq!((usage.line(), usage.column()), (5, 7));
+        assert_eq!((definition.line(), definition.column()), (3, 12));
+        let port = map
+            .locations_exact(&server.clone().join_key("port"))
+            .unwrap();
+        assert_eq!(port.reference_location, port.defined_location);
+        assert_eq!(port.defined_location.line(), 6);
+        assert!(!map.contains_exact(&server.join_key("<<")));
+    }
+
+    #[test]
     fn scalar_root_records_the_value_after_leading_comments() {
         let (_, map) = serde_saphyr::with_deserializer_from_str("# comment\n42\n", |de| {
             de.deserialize_with_path_map::<u8>()
@@ -104,6 +162,9 @@ mod path_map_tests {
         let root = map.locations_exact(&PathKey::new()).unwrap();
         assert_eq!(root.reference_location, root.defined_location);
         assert_eq!(root.defined_location.line(), 2);
+        let missing = PathKey::new().join_key("missing");
+        assert_eq!(map.locations_exact(&missing), None);
+        assert_eq!(map.locations_for(&missing), Some(root));
     }
 
     #[test]
@@ -164,10 +225,9 @@ mod path_map_tests {
         .unwrap();
         assert_eq!(values, [1, 2, 3]);
         let root = PathKey::new();
-        assert_eq!(
-            map.locations_exact(&root).unwrap().defined_location.line(),
-            2
-        );
+        let start = map.locations_exact(&root).unwrap();
+        assert_eq!(start.defined_location.line(), 2);
+        assert_eq!(map.locations_for(&root.clone().join_index(2)), Some(start));
         assert!(!map.contains_exact(&root.clone().join_key("1")));
         let last = map.locations_exact(&root.join_index(1)).unwrap();
         assert_eq!(last.defined_location.line(), 3);

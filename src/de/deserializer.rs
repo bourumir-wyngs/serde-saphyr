@@ -625,6 +625,16 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
     /// Recording peeks at the root first, so an initial read or parse error can
     /// be returned before the callback runs.
     ///
+    /// Key segments use the spelling in the YAML input. For a Rust field
+    /// `user_id` with `#[serde(rename = "userId")]`, look up `userId`.
+    /// If the input uses a name accepted via `#[serde(alias)]`, look up that name.
+    ///
+    /// The map follows the values visited during deserialization. It omits
+    /// absent fields (even with `#[serde(default)]`), values under complex
+    /// mapping keys, and individual bytes read via `deserialize_bytes`.
+    /// With merge expansion enabled, inherited values appear under the
+    /// receiving mapping's keys. The `<<` directive has no separate entry.
+    ///
     /// ```
     /// use serde::Deserialize;
     /// use serde_saphyr::{path_map::PathKey, with_deserializer_from_str};
@@ -691,6 +701,11 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
     /// return both the value and an owned [`PathMap`](crate::path_map::PathMap).
     /// Use the map to report a problem discovered after deserialization, such as
     /// a setting that is valid YAML but outside the range your application allows.
+    ///
+    /// Look up keys by their YAML spelling, including any `#[serde(rename)]`.
+    /// Use [`PathMap::locations_exact`](crate::path_map::PathMap::locations_exact)
+    /// to distinguish an explicit value from an unrecorded path. See
+    /// [`Self::with_path_map`] for omissions and merge-key handling.
     /// [`PathMap::locations_for`](crate::path_map::PathMap::locations_for) can
     /// fall back to an ancestor when the requested path has no recorded location.
     /// If deserialization fails, this method returns the deserialization error.
@@ -701,16 +716,17 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
     ///
     /// #[derive(Deserialize)]
     /// struct Config {
+    ///     #[serde(rename = "listenPorts")]
     ///     ports: Vec<u16>,
     /// }
     ///
-    /// let yaml = "ports:\n  - 8080\n  - 0\n";
+    /// let yaml = "listenPorts:\n  - 8080\n  - 0\n";
     /// let (config, paths) = with_deserializer_from_str(yaml, |de| {
     ///     de.deserialize_with_path_map::<Config>()
     /// })?;
     ///
     /// let index = config.ports.iter().position(|&port| port == 0).unwrap();
-    /// let path = PathKey::new().join_key("ports").join_index(index);
+    /// let path = PathKey::new().join_key("listenPorts").join_index(index);
     /// let loc = paths.locations_exact(&path).unwrap().reference_location;
     /// assert_eq!((loc.line(), loc.column()), (3, 5));
     /// # Ok::<(), serde_saphyr::Error>(())
