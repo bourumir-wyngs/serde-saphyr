@@ -440,6 +440,11 @@ pub(crate) trait Events<'de> {
     /// - Lookahead logic (merge, container boundaries, option/unit handling).
     fn peek(&mut self) -> Result<Option<&Ev<'de>>, Error>;
 
+    /// Whether the source supplied a synthetic null for a stream with no documents.
+    fn synthesized_null_emitted(&self) -> bool {
+        false
+    }
+
     /// Consume the synthetic null representing a stream with no documents.
     /// Returns false for actual YAML nodes and replayed events.
     fn take_empty_stream(&mut self) -> Result<bool, Error> {

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Added `Deserializer::with_path_map` and `deserialize_with_path_map` for
+  one-pass deserialization with YAML locations. Enable `path_map` directly or
+  through `garde` or `validator`. Use `PathMap::contains_exact` and
+  `locations_exact` to query recorded paths. `key_locations_exact` locates
+  mapping keys separately from their values. `locations_exact_or_ancestor`
+  finds the nearest recorded path without trying alternate spellings.
+- Path maps now record explicitly tagged scalar keys, including `!!timestamp`,
+  `!!int` and `!!binary`.
+- Path recording now follows `Spanned<T>`, externally tagged enum payloads
+  and local tags buffered by Serde for untagged enums.
+- Validation diagnostics now locate root values, including scalars and
+  sequences. Garde errors inside enum variants point to the failing field
+  or sequence item in both tag and mapping forms.
 - `Commented<T>` now keeps sequence item comments in source order, including
   empty `#` lines between a comment on the dash and the value.
 - Preserve blank lines in comments

@@ -879,7 +879,7 @@ pub fn from_reader_with_options<'a, R: std::io::Read + 'a, T: DeserializeOwned>(
 /// - `R`: the concrete reader type implementing [`std::io::Read`]. You almost never need to
 ///   write this explicitly; the compiler will infer it from the `reader` you pass. When using
 ///   turbofish, write `_` to let the compiler infer `R`.
-/// - `T`: the type to deserialize each YAML document into. Must implement [`serde::de::DeserializeOwned`].
+/// - `T`: the type to deserialize each YAML document into. Must implement [`DeserializeOwned`].
 ///
 /// Lifetimes
 /// - `'a`: the lifetime of the returned iterator, tied to the lifetime of the provided `reader`.
@@ -967,7 +967,7 @@ where
 /// - `R`: the concrete reader type that implements [`std::io::Read`]. You rarely need to spell
 ///   this out; it is almost always inferred from the `reader` value you pass in. When using
 ///   turbofish, you can write `_` for this parameter to let the compiler infer it.
-/// - `T`: the type to deserialize each YAML document into. This must implement [`serde::de::DeserializeOwned`].
+/// - `T`: the type to deserialize each YAML document into. This must implement [`DeserializeOwned`].
 ///
 /// Lifetimes
 /// - `'a`: the lifetime of the returned iterator. It is tied to the lifetime of the provided

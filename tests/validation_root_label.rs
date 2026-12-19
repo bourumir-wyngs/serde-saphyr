@@ -24,8 +24,8 @@ fn root_validation_uses_the_localized_label() {
         serde_saphyr::from_reader_valid::<_, Root>("ab".as_bytes()).unwrap_err(),
     ] {
         assert_eq!(
-            error.to_string(),
-            "validation error at <root>: length is lower than 3"
+            error.without_snippet().to_string(),
+            "validation error at <root>: length is lower than 3 at line 1, column 1"
         );
         for (label, escaped) in [
             ("ROOT", "ROOT"),
@@ -33,9 +33,13 @@ fn root_validation_uses_the_localized_label() {
             ("ROOT\n\u{1b}", r"ROOT\n\u{1b}"),
         ] {
             let localizer = RootLabel(label);
-            let expected = format!("validation error at {escaped}: length is lower than 3");
+            let expected = format!(
+                "validation error at {escaped}: length is lower than 3 at line 1, column 1"
+            );
             let formatter = DefaultMessageFormatter.with_localizer(&localizer);
-            assert_eq!(error.render_with_formatter(&formatter), expected);
+            let snippet = error.render_with_formatter(&formatter);
+            assert!(snippet.contains(" --> "), "{snippet}");
+            assert!(snippet.contains(&format!("for `{escaped}`")), "{snippet}");
             assert_eq!(
                 error.render_with_options(serde_saphyr::render_options! {
                     formatter: &formatter,
@@ -44,7 +48,9 @@ fn root_validation_uses_the_localized_label() {
                 expected
             );
             assert_eq!(
-                error.render_with_formatter(&UserMessageFormatter.with_localizer(&localizer)),
+                error
+                    .without_snippet()
+                    .render_with_formatter(&UserMessageFormatter.with_localizer(&localizer)),
                 expected
             );
         }
@@ -69,9 +75,14 @@ fn miette_root_validation_uses_the_localized_label() {
             &formatter,
         );
         let mut related = report.related().expect("validation issue diagnostics");
+        let issue = related.next().expect("root validation issue");
         assert_eq!(
-            related.next().expect("root validation issue").to_string(),
+            issue.to_string(),
             format!("validation error: length is lower than 3 for `{escaped}`")
+        );
+        assert_eq!(
+            issue.labels().expect("root span").next().unwrap().offset(),
+            0
         );
         assert!(related.next().is_none());
     }

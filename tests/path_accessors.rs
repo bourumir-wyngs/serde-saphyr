@@ -155,22 +155,76 @@ fn validator_paths_and_locations_are_available_for_strings_and_readers() {
 
 #[cfg(feature = "garde")]
 #[test]
-fn unrecorded_root_has_no_invented_location() {
+fn explicit_null_has_a_validation_location_but_synthesized_null_does_not() {
     #[derive(Debug, Deserialize, garde::Validate)]
     #[garde(transparent)]
-    struct Scalar(#[garde(length(min = 3))] String);
+    struct Required(#[garde(required)] Option<String>);
 
-    let error = serde_saphyr::from_str_valid::<Scalar>("x").unwrap_err();
+    for (yaml, expected) in [
+        ("", None),
+        ("# comment\n", None),
+        ("# comment\nnull\n", Some((2, 1))),
+    ] {
+        let error = serde_saphyr::from_str_valid::<Required>(yaml).unwrap_err();
+        let Error::ValidationError {
+            issues, locations, ..
+        } = error.without_snippet()
+        else {
+            panic!("expected validation error, got {error:?}");
+        };
+        let root = PathKey::new();
+        assert_eq!(issues[0].path, root);
+        let recorded = locations.locations_exact(&root);
+        assert_eq!(
+            recorded.map(|loc| coordinates(loc.defined_location)),
+            expected
+        );
+        assert_eq!(locations.locations_for(&root), recorded);
+        assert_eq!(error.locations(), recorded);
+    }
+}
+
+#[cfg(feature = "garde")]
+#[test]
+fn validation_uses_the_sequence_root_of_the_failing_document() {
+    #[derive(Debug, Deserialize, garde::Validate)]
+    #[garde(transparent)]
+    struct Numbers(#[garde(length(min = 2))] Vec<u8>);
+
+    let yaml = "null\n---\n[1]\n";
+    let mut reader = yaml.as_bytes();
+    let mut stream = serde_saphyr::read_valid::<_, Numbers>(&mut reader);
+    for error in [
+        serde_saphyr::from_multiple_valid::<Numbers>(yaml).unwrap_err(),
+        stream.next().unwrap().unwrap_err(),
+    ] {
+        assert_eq!(
+            coordinates(error.locations().unwrap().defined_location),
+            (3, 1)
+        );
+    }
+    assert!(stream.next().is_none());
+}
+
+#[cfg(feature = "validator")]
+#[test]
+fn validator_records_the_root_of_a_transparent_scalar() {
+    #[derive(Debug, Deserialize, validator::Validate)]
+    #[serde(transparent)]
+    struct Scalar {
+        #[validate(length(min = 3))]
+        value: String,
+    }
+
+    let error = serde_saphyr::from_str_validate::<Scalar>("# comment\nx\n").unwrap_err();
     let Error::ValidationError {
         issues, locations, ..
     } = error.without_snippet()
     else {
         panic!("expected validation error, got {error:?}");
     };
-    assert!(issues[0].path.segments().next().is_none());
-    assert_eq!(locations.locations_for(&issues[0].path), None);
-    assert_eq!(
-        locations.locations_for(&PathKey::new().join_key("missing")),
-        None
-    );
+    let root = locations.locations_exact(&PathKey::new()).unwrap();
+    assert_eq!(coordinates(root.defined_location), (2, 1));
+    assert_eq!(locations.locations_for(&issues[0].path), Some(root));
+    assert_eq!(error.locations(), Some(root));
 }

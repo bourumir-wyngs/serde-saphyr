@@ -12,7 +12,7 @@ use crate::properties_redaction::{
 #[cfg(any(feature = "garde", feature = "validator"))]
 use crate::{
     localizer::ExternalMessage,
-    path_map::{PathKey, PathMap, format_path_with_resolved_leaf},
+    path_map::{PathKey, PathMap},
 };
 use annotate_snippets::Level;
 use granit_parser::{ErrorKind, ScalarStyle, ScanError};
@@ -343,8 +343,7 @@ pub(crate) fn render_line_offset(err: &Error, requested: u64) -> u64 {
             } => root_line(locations.reference_location).max(root_line(locations.defined_location)),
             #[cfg(any(feature = "garde", feature = "validator"))]
             Error::ValidationError { locations, .. } => locations
-                .map
-                .values()
+                .all_locations()
                 .flat_map(|locs| {
                     [
                         root_line(locs.reference_location),
@@ -1441,7 +1440,7 @@ impl Error {
             } => {
                 let mut seen_sites = HashSet::new();
                 for issue in issues {
-                    if let Some((locs, _)) = locations.search_with_ancestor_fallback(&issue.path) {
+                    if let Some(locs) = locations.locations_for(&issue.path) {
                         push_pair(&mut regions, locs);
                         if let Some(primary) = locs.primary_location() {
                             issue.include_sites = include_sites_for(primary.source_id());
@@ -1992,8 +1991,7 @@ impl Error {
                 issues, locations, ..
             } => issues
                 .first()
-                .and_then(|issue| locations.search_with_ancestor_fallback(&issue.path))
-                .map(|(locs, _)| locs),
+                .and_then(|issue| locations.locations_for(&issue.path)),
             #[cfg(any(feature = "garde", feature = "validator"))]
             Error::ValidationErrors { errors, .. } => errors.first().and_then(Error::locations),
         }
@@ -2084,7 +2082,7 @@ fn fmt_error_plain_with_formatter(
         } = err
     {
         let mut locations = locations.clone();
-        for locs in locations.map.values_mut() {
+        for locs in locations.all_locations_mut() {
             locs.reference_location = display_location(locs.reference_location, line_offset);
             locs.defined_location = display_location(locs.defined_location, line_offset);
         }
@@ -2522,19 +2520,11 @@ fn fmt_validation_error_with_snippets_offset(
         }
         first = false;
 
-        let original_leaf = issue
-            .path
-            .leaf_string()
-            .unwrap_or_else(|| l10n.root_path_label().into_owned());
-
-        let (locs, resolved_leaf) = locations
-            .search_with_ancestor_fallback(&issue.path)
-            .unwrap_or((Locations::UNKNOWN, original_leaf));
+        let (locs, resolved_path) = locations.resolve_for_display(&issue.path, l10n);
 
         let ref_loc = locs.reference_location;
         let def_loc = locs.defined_location;
 
-        let resolved_path = format_path_with_resolved_leaf(&issue.path, &resolved_leaf);
         let entry = issue.display_entry_overridden(l10n, (*source).clone());
         let base_msg = sanitize_message_text(Cow::Owned(
             l10n.validation_base_message(&entry, &resolved_path),

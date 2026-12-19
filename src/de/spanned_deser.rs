@@ -150,18 +150,7 @@ impl<'de> de::MapAccess<'de> for SpannedMapAccess<'de, '_> {
                 // internal marker
                 seed.deserialize(true.into_deserializer())
             }
-            2 => {
-                // value
-                // Reborrow the event source instead of moving `&mut` out of `self.de`.
-                // The delegated value still belongs to the same YAML node, so preserve
-                // any comments the parent map/sequence associated with that node.
-                let mut de = Deserializer::new(&mut *self.de.ev, self.de.cfg);
-                de.pending_comments = std::mem::take(&mut self.de.pending_comments);
-                de.pending_value_separator_comments =
-                    std::mem::take(&mut self.de.pending_value_separator_comments);
-                de.pending_value_comments = std::mem::take(&mut self.de.pending_value_comments);
-                seed.deserialize(de)
-            }
+            2 => seed.deserialize(self.de.wrapped_value()),
             3 => {
                 // referenced
                 seed.deserialize(LocationDeser {

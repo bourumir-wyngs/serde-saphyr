@@ -47,7 +47,7 @@ pub(crate) mod message_formatters;
 pub mod miette;
 #[cfg(feature = "deserialize")]
 pub mod options;
-#[cfg(any(feature = "garde", feature = "validator"))]
+#[cfg(feature = "path_map")]
 pub mod path_map;
 #[cfg(feature = "properties")]
 pub mod properties;

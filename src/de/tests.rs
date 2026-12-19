@@ -436,7 +436,7 @@ fn internal_tag_visitor_is_recognized() {
     assert_eq!(untagged.to_string(), "false");
 }
 
-#[cfg(any(feature = "garde", feature = "validator"))]
+#[cfg(feature = "path_map")]
 #[test]
 fn rejected_map_start_does_not_record_a_mapping_location() {
     use super::error::DocumentLocationGuard;
@@ -458,7 +458,7 @@ fn rejected_map_start_does_not_record_a_mapping_location() {
     assert!(missing.location().is_none());
 }
 
-#[cfg(any(feature = "garde", feature = "validator"))]
+#[cfg(feature = "path_map")]
 #[test]
 fn local_tags_as_maps_records_payload_locations() {
     use super::live_events::LiveEvents;

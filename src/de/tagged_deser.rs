@@ -36,40 +36,7 @@ impl<'de> de::SeqAccess<'de> for TaggedSeqAccess<'de, '_> {
         match self.state {
             0 => {
                 self.state = 1;
-
-                #[cfg(any(feature = "garde", feature = "validator"))]
-                let value = if let Some(garde_ref) = self.de.garde.as_mut() {
-                    let recorder: &mut super::path_map::PathRecorder = garde_ref;
-                    let mut de = Deserializer::new_with_path_recorder(
-                        &mut *self.de.ev,
-                        self.de.cfg,
-                        recorder,
-                    );
-                    de.pending_comments = std::mem::take(&mut self.de.pending_comments);
-                    de.pending_value_separator_comments =
-                        std::mem::take(&mut self.de.pending_value_separator_comments);
-                    de.pending_value_comments = std::mem::take(&mut self.de.pending_value_comments);
-                    seed.deserialize(de)?
-                } else {
-                    let mut de = Deserializer::new(&mut *self.de.ev, self.de.cfg);
-                    de.pending_comments = std::mem::take(&mut self.de.pending_comments);
-                    de.pending_value_separator_comments =
-                        std::mem::take(&mut self.de.pending_value_separator_comments);
-                    de.pending_value_comments = std::mem::take(&mut self.de.pending_value_comments);
-                    seed.deserialize(de)?
-                };
-
-                #[cfg(not(any(feature = "garde", feature = "validator")))]
-                let value = {
-                    let mut de = Deserializer::new(&mut *self.de.ev, self.de.cfg);
-                    de.pending_comments = std::mem::take(&mut self.de.pending_comments);
-                    de.pending_value_separator_comments =
-                        std::mem::take(&mut self.de.pending_value_separator_comments);
-                    de.pending_value_comments = std::mem::take(&mut self.de.pending_value_comments);
-                    seed.deserialize(de)?
-                };
-
-                Ok(Some(value))
+                seed.deserialize(self.de.wrapped_value()).map(Some)
             }
             1 => {
                 self.state = 2;
