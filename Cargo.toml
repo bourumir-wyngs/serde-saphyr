@@ -181,6 +181,10 @@ name = "path_map_ignored"
 required-features = ["path_map"]
 
 [[example]]
+name = "path_map_settings"
+required-features = ["path_map"]
+
+[[example]]
 name = "pirate_formatter"
 required-features = ["serialize", "deserialize"]
 

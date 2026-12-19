@@ -1705,6 +1705,12 @@ with `cargo run --example path_map_ignored --features path_map`. It keeps
 `old.tls` as a single key and points to line 4, where the key appears,
 even though its value starts on line 5.
 
+To apply user overrides on top of built-in defaults, run [the settings example](examples/path_map_settings.rs)
+with `cargo run --example path_map_settings --features path_map`. It decodes
+an intermediate map into typed settings using `serde_path_to_error`, then
+reports both type and validation errors at their original YAML locations.
+Values supplied only by defaults have no YAML location.
+
 Enable `path_map` to keep YAML locations alongside a successfully deserialized
 value. For example, a versioned configuration may forbid a key even when its
 value is explicitly null. Both an omitted `writeback` and `writeback: null`
