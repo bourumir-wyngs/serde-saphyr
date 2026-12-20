@@ -68,9 +68,10 @@ jobs:
 
       - name: Test path maps without validation crates
         run: |
+          cargo build --locked --offline --no-default-features --features path_map \
+            --example path_map --example path_map_ignored --example path_map_settings
           cargo test --locked --offline --no-default-features --features path_map --lib \
-            --example path_map --example path_map_ignored --example path_map_settings \
-            --test with_deserializer_entrypoints \
+            --test with_deserializer_entrypoints --test path_map_examples \
             --test path_map_keys --test path_map_enums --test local_enum_tag_shapes
           cargo test --locked --offline --no-default-features --features path_map --doc
 

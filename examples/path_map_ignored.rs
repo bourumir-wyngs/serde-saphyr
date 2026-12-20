@@ -1,8 +1,8 @@
-//! Warn about unknown keys while still loading the settings we understand.
-//! Run with `cargo run --example path_map_ignored --features path_map`.
-//!
-//! The second server has an obsolete setting. Its key is on line 4, but
-//! its value starts on line 5. Point the reader at the key to remove.
+// Warn about unknown keys while still loading the settings we understand.
+// Run with `cargo run --example path_map_ignored --features path_map`.
+//
+// The second server has an obsolete setting. Its key is on line 4, but
+// its value starts on line 5. Point the reader at the key to remove.
 
 use serde::Deserialize;
 use serde_ignored::Path;
@@ -88,11 +88,4 @@ fn yaml_path(path: &Path<'_>) -> Option<PathKey> {
         // The adapter omits the variant name, which may be a YAML key.
         Path::NewtypeVariant { .. } => None,
     }
-}
-
-#[test]
-fn warning_points_to_the_dotted_key_above_its_value() {
-    let (config, warnings) = load(YAML).unwrap();
-    assert_eq!(config.servers[1].port, 443);
-    assert_eq!(warnings, [r#"4:5: Unknown setting "old.tls""#]);
 }

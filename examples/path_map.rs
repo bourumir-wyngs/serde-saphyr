@@ -1,9 +1,9 @@
-//! Report several configuration problems after a single successful YAML parse.
-//! Run with `cargo run --example path_map --features path_map`.
-//!
-//! Each worker pool needs a maximum at least as large as its minimum. A limit
-//! of 4 works for the first pool but is too low for the second. The last two
-//! pools both deserialize to `max_replicas: None` for different reasons.
+// Report several configuration problems after a single successful YAML parse.
+// Run with `cargo run --example path_map --features path_map`.
+//
+// Each worker pool needs a maximum at least as large as its minimum. A limit
+// of 4 works for the first pool but is too low for the second. The last two
+// pools both deserialize to `max_replicas: None` for different reasons.
 
 use serde::Deserialize;
 use serde_saphyr::{Error, Location, path_map::PathKey, with_deserializer_from_str};
@@ -107,16 +107,4 @@ fn check(yaml: &str) -> Result<Vec<String>, Error> {
 fn position(location: Location) -> String {
     // Both coordinates start at one. Columns count characters.
     format!("{}:{}", location.line(), location.column())
-}
-
-#[test]
-fn reports_alias_null_and_omission_in_source_order() {
-    assert_eq!(
-        check(YAML).unwrap(),
-        [
-            "5:18: pools[1].maxReplicas is 4 but minReplicas is 6 (value defined at 3:25)",
-            "7:18: pools[2].maxReplicas cannot be null",
-            "near 8:5: pools[3].maxReplicas is missing",
-        ]
-    );
 }
