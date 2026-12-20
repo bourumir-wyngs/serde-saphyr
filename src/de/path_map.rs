@@ -86,9 +86,10 @@ impl From<usize> for PathSegment {
 /// A structured path to a deserialized value.
 ///
 /// Use `PathKey::from("servers")` for a top-level mapping key or [`Self::new`]
-/// for the document root. `PathKey::from` accepts `&str`, `&String` and `String`.
-/// Extend the path with [`Self::join_key`] and
-/// [`Self::join_index`], then pass it to a [`PathMap`].
+/// for the document root. Like [`Self::join_key`], `PathKey::from` accepts
+/// any `Into<String>` key, including `&str`, `&String` and `String`.
+/// Extend the path with [`Self::join_key`] and [`Self::join_index`], then
+/// pass it to a [`PathMap`].
 ///
 /// Each string is one literal YAML key, including any dots or brackets.
 /// `PathKey::from("")` refers to a key with an empty name.
@@ -129,8 +130,9 @@ pub struct PathKey {
     segments: Vec<PathSegment>,
 }
 
-impl From<&str> for PathKey {
+impl<T: Into<String>> From<T> for PathKey {
     /// Start a path with one literal YAML mapping key.
+    /// Passing a `String` moves it into the path. Borrowed strings are copied.
     ///
     /// Use [`PathKey::new()`] for the document root. An empty string selects
     /// the empty key in a YAML mapping such as `"": value`.
@@ -145,22 +147,7 @@ impl From<&str> for PathKey {
     /// assert_eq!(empty_key.segments().next(), Some((PathKind::Key, "")));
     /// assert_eq!(port.segments().next(), Some((PathKind::Key, "port")));
     /// ```
-    fn from(key: &str) -> Self {
-        Self::new().join_key(key)
-    }
-}
-
-impl From<&String> for PathKey {
-    /// Copy one mapping key while leaving the original string available.
-    fn from(key: &String) -> Self {
-        Self::from(key.as_str())
-    }
-}
-
-impl From<String> for PathKey {
-    /// Start a path with one mapping key, taking ownership of its string.
-    /// An empty string is still a key. Use [`PathKey::new()`] for the root.
-    fn from(key: String) -> Self {
+    fn from(key: T) -> Self {
         Self::new().join_key(key)
     }
 }

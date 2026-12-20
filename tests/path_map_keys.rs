@@ -17,6 +17,17 @@ fn coordinates(location: Location) -> (u64, u64) {
 }
 
 #[test]
+fn from_accepts_any_key_convertible_to_string() {
+    fn path(key: impl Into<String>) -> PathKey {
+        PathKey::from(key)
+    }
+
+    let expected = PathKey::from("http.port");
+    assert_eq!(path(std::borrow::Cow::Borrowed("http.port")), expected);
+    assert_eq!(path(Box::<str>::from("http.port")), expected);
+}
+
+#[test]
 fn from_treats_borrowed_and_owned_strings_as_one_literal_key() {
     let yaml = "'': empty\n'items[0].name': literal\nitems: [{name: nested}]\n";
     let (_, paths) = parse::<serde_json::Value>(yaml);
