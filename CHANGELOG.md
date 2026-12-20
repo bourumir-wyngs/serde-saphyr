@@ -12,6 +12,8 @@
   `!!int` and `!!binary`.
 - Path recording now follows `Spanned<T>`, externally tagged enum payloads
   and local tags buffered by Serde for untagged enums.
+- Path maps now store each parent key once per mapping. This reduces memory
+  use for nested collections, including when validating with `garde` or `validator`.
 - Validation diagnostics now locate root values, including scalars and
   sequences. Garde errors inside enum variants point to the failing field
   or sequence item in both tag and mapping forms.

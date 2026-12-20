@@ -676,7 +676,9 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
     /// and `!Second 1` can be distinct Rust keys but both use `join_key("1")`.
     /// Each exact path retains the last key and value locations recorded there.
     ///
-    /// The map follows the values visited during deserialization. It omits
+    /// The map follows the values visited during deserialization, including
+    /// the contents of fields that Serde ignores. Descendants share their
+    /// parent paths in the resulting [`PathMap`](crate::path_map::PathMap). It omits
     /// absent fields (even with `#[serde(default)]`), values under complex
     /// mapping keys, and individual bytes read via `deserialize_bytes`.
     /// With merge expansion enabled, inherited values appear under the
@@ -713,7 +715,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         }
         if let Some(defined_location) = root {
             recorder.map.insert(
-                crate::path_map::PathKey::new(),
+                crate::path_map::PathKey::empty(),
                 Locations {
                     reference_location: self.ev.reference_location(),
                     defined_location,
@@ -1983,13 +1985,13 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
 
                 #[cfg(feature = "path_map")]
                 if let Some(recorder) = self.path_recorder.as_deref_mut() {
-                    recorder.current.segments.push(self.idx.into());
-                    recorder.map.insert(
-                        recorder.current.clone(),
-                        Locations {
+                    recorder.push(
+                        self.idx.into(),
+                        Some(Locations {
                             reference_location,
                             defined_location,
-                        },
+                        }),
+                        None,
                     );
                     de.path_recorder = Some(recorder);
                 }
@@ -1999,7 +2001,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
 
                 #[cfg(feature = "path_map")]
                 if let Some(recorder) = self.path_recorder.as_deref_mut() {
-                    recorder.current.segments.pop();
+                    recorder.pop();
                     self.idx += 1;
                 }
 
@@ -2706,13 +2708,12 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         if let (Some(seg), Some(recorder)) =
                             (pending_segment, self.path_recorder.as_deref_mut())
                         {
-                            recorder.current.segments.push(seg.segment);
-                            recorder.map.insert_with_key(
-                                recorder.current.clone(),
-                                Locations {
+                            recorder.push(
+                                seg.segment,
+                                Some(Locations {
                                     reference_location,
                                     defined_location,
-                                },
+                                }),
                                 seg.key,
                             );
 
@@ -2729,7 +2730,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                                 alias_reference_location,
                                 defined_location,
                             );
-                            recorder.current.segments.pop();
+                            recorder.pop();
                             return res;
                         }
                     }
@@ -2766,13 +2767,12 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         if let (Some(seg), Some(recorder)) =
                             (pending_segment, self.path_recorder.as_deref_mut())
                         {
-                            recorder.current.segments.push(seg.segment);
-                            recorder.map.insert_with_key(
-                                recorder.current.clone(),
-                                Locations {
+                            recorder.push(
+                                seg.segment,
+                                Some(Locations {
                                     reference_location,
                                     defined_location,
-                                },
+                                }),
                                 seg.key,
                             );
 
@@ -2788,7 +2788,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                                 alias_reference_location,
                                 defined_location,
                             );
-                            recorder.current.segments.pop();
+                            recorder.pop();
                             return res;
                         }
                     }
@@ -3193,21 +3193,15 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     (self.path_recorder.as_deref_mut(), self.segment.take())
                 {
                     let defined_location = self.ev.peek()?.map(Ev::location);
-                    recorder.current.segments.push(segment.segment);
-                    if let Some(defined_location) = defined_location {
-                        recorder.map.insert_with_key(
-                            recorder.current.clone(),
-                            Locations {
-                                reference_location: self.ev.reference_location(),
-                                defined_location,
-                            },
-                            segment.key,
-                        );
-                    }
+                    let value = defined_location.map(|defined_location| Locations {
+                        reference_location: self.ev.reference_location(),
+                        defined_location,
+                    });
+                    recorder.push(segment.segment, value, segment.key);
                     let result = f(YamlDeserializer::new_with_path_recorder(
                         self.ev, self.cfg, recorder,
                     ));
-                    recorder.current.segments.pop();
+                    recorder.pop();
                     return result;
                 }
 

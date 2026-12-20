@@ -1774,11 +1774,14 @@ the same `0`. For a single-field tuple **struct** that wraps a value
 transparently, add `#[garde(transparent)]` so garde also skips the wrapper's
 field index.
 
-Each recorded entry owns its full path. A long parent key is stored again
-for every descendant, so deep documents and large collections can use much
-more memory than the YAML text. Parser budgets limit input processing but
-do not cap the bytes retained by a path map. This also applies to `garde`
-and `validator`. Ordinary deserialization skips path recording.
+Recorded paths share their prefixes. For example, the map stores the key
+`servers` once for the whole sequence and adds one index per element.
+Memory grows with the number of distinct path prefixes and the bytes in
+their keys and indices. Serde also visits ignored fields, so even a small
+Rust struct can produce a large map. The same applies to `garde` and
+`validator`. For untrusted input, set `Budget::max_nodes` and
+`Budget::max_total_scalar_bytes` to suit your documents. There is no separate
+byte limit for the map. Ordinary deserialization skips path recording.
 
 To keep a location on an individual field, use [`Spanned<T>`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Spanned.html).
 Its inner value keeps the same path. See the [limitations](#unsupported-features)

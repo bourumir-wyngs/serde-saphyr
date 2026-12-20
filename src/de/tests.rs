@@ -469,12 +469,18 @@ fn failed_sequence_element_restores_the_parent_path() {
     let cfg = Cfg::from_options(&opts);
     let mut events = LiveEvents::from_str("[[1], [2, invalid]]", opts);
     let mut paths = PathRecorder::new();
-    paths.current = PathKey::new().join_key("rows");
+    paths.push("rows".into(), None, None);
     let de = super::YamlDeserializer::new_with_path_recorder(&mut events, cfg, &mut paths);
     assert!(Vec::<Vec<u8>>::deserialize(de).is_err());
 
     let rows = PathKey::new().join_key("rows");
-    assert_eq!(paths.current, rows);
+    // The next sibling must be recorded directly under the original parent.
+    paths.push("after".into(), Some(crate::Locations::UNKNOWN), None);
+    assert!(
+        paths
+            .map
+            .contains_exact(&PathKey::new().join_key("rows").join_key("after"))
+    );
     assert!(paths.map.contains_exact(&rows.join_index(1).join_index(1)));
 }
 
@@ -496,7 +502,8 @@ fn missing_property_in_sequence_mapping_restores_the_parent_path() {
         err.without_snippet(),
         Error::UnresolvedProperty { .. }
     ));
-    assert_eq!(paths.current, PathKey::new());
+    paths.push("after".into(), Some(crate::Locations::UNKNOWN), None);
+    assert!(paths.map.contains_exact(&PathKey::new().join_key("after")));
 }
 
 #[cfg(feature = "path_map")]

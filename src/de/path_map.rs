@@ -29,7 +29,7 @@
 
 use crate::location::Locations;
 
-use std::borrow::{Borrow, Cow};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// Kind of a segment returned by [`PathKey::segments`].
@@ -121,15 +121,7 @@ impl From<usize> for PathSegment {
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct PathKey {
-    pub(crate) segments: Vec<PathSegment>,
-}
-
-// A slice hashes just like the Vec in PathKey. This lets a lookup borrow
-// successive prefixes without cloning the path or any of its strings.
-impl Borrow<[PathSegment]> for PathKey {
-    fn borrow(&self) -> &[PathSegment] {
-        &self.segments
-    }
+    segments: Vec<PathSegment>,
 }
 
 impl PathKey {
@@ -186,7 +178,7 @@ impl PathKey {
         self
     }
 
-    pub(crate) fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.segments.len()
     }
 
@@ -330,9 +322,10 @@ pub(crate) fn path_key_from_garde(path: &garde::error::Path) -> PathKey {
 /// segment, and custom deserializers and merge processing can change which paths
 /// are visited. An unrecorded path does not prove that a key was absent in the input.
 ///
-/// Each entry owns all its path segments. Memory use grows with the total
-/// length of recorded paths, including repeated parent keys. Parser budgets
-/// do not set a separate limit on this storage. Validation also records a map.
+/// Descendants share their parent paths. The map stores one node per distinct
+/// path prefix and one copy of each key or index under its parent. This includes
+/// ignored fields visited by Serde. The parser's node and scalar budgets limit
+/// the input to recording. There is no separate byte limit for the map.
 ///
 #[cfg_attr(
     any(feature = "garde", feature = "validator"),
@@ -344,7 +337,18 @@ pub(crate) fn path_key_from_garde(path: &garde::error::Path) -> PathKey {
 )]
 #[derive(Debug, Clone)]
 pub struct PathMap {
-    map: HashMap<PathKey, PathEntry>,
+    // An indexed trie lets siblings share the entire path to their parent.
+    // Flat storage also keeps Clone and Drop independent of the YAML depth.
+    nodes: Vec<PathNode>,
+}
+
+const ROOT: usize = 0;
+
+#[derive(Debug, Clone, Default)]
+struct PathNode {
+    // A prefix can exist without having a recorded value of its own.
+    entry: Option<PathEntry>,
+    children: HashMap<PathSegment, usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -358,7 +362,7 @@ impl PathMap {
     /// [`Self::locations_exact`], including for explicitly null or empty values.
     #[must_use]
     pub fn contains_exact(&self, path: &PathKey) -> bool {
-        self.map.contains_key(path)
+        self.exact(&path.segments).is_some()
     }
 
     /// Return the value locations for this exact path, or `None` if unrecorded.
@@ -368,7 +372,7 @@ impl PathMap {
     /// [`Self::locations_for`] for validation paths with different spellings.
     #[must_use]
     pub fn locations_exact(&self, path: &PathKey) -> Option<Locations> {
-        self.map.get(path).map(|entry| entry.value)
+        self.exact(&path.segments).map(|entry| entry.value)
     }
 
     /// Return the mapping key's use and definition sites for an exact path.
@@ -391,7 +395,7 @@ impl PathMap {
     /// ```
     #[must_use]
     pub fn key_locations_exact(&self, path: &PathKey) -> Option<Locations> {
-        self.map.get(path).and_then(|entry| entry.key)
+        self.exact(&path.segments).and_then(|entry| entry.key)
     }
 
     /// Return the value locations for this path or its nearest recorded ancestor.
@@ -402,9 +406,16 @@ impl PathMap {
     /// path, including the root. Returns `None` if none were recorded.
     #[must_use]
     pub fn locations_exact_or_ancestor(&self, path: &PathKey) -> Option<Locations> {
-        (0..=path.len())
-            .rev()
-            .find_map(|len| self.map.get(&path.segments[..len]).map(|entry| entry.value))
+        let mut node = &self.nodes[ROOT];
+        let mut nearest = node.entry.as_ref();
+        for segment in &path.segments {
+            let Some(&child) = node.children.get(segment) else {
+                break;
+            };
+            node = &self.nodes[child];
+            nearest = node.entry.as_ref().or(nearest);
+        }
+        nearest.map(|entry| entry.value)
     }
 
     /// Find the use and definition locations associated with a path.
@@ -479,7 +490,7 @@ impl PathMap {
 
     pub(crate) fn new() -> Self {
         Self {
-            map: HashMap::new(),
+            nodes: vec![PathNode::default()],
         }
     }
 
@@ -487,40 +498,52 @@ impl PathMap {
     // and its value, including in a custom formatter's temporary display map.
     #[cfg(any(feature = "garde", feature = "validator"))]
     pub(crate) fn all_locations(&self) -> impl Iterator<Item = &Locations> {
-        self.map
-            .values()
+        self.nodes
+            .iter()
+            .filter_map(|node| node.entry.as_ref())
             .flat_map(|entry| std::iter::once(&entry.value).chain(&entry.key))
     }
 
     #[cfg(any(feature = "garde", feature = "validator"))]
     pub(crate) fn all_locations_mut(&mut self) -> impl Iterator<Item = &mut Locations> {
-        self.map
-            .values_mut()
+        self.nodes
+            .iter_mut()
+            .filter_map(|node| node.entry.as_mut())
             .flat_map(|entry| std::iter::once(&mut entry.value).chain(&mut entry.key))
     }
 
-    pub(crate) fn insert(&mut self, path: PathKey, locations: Locations) {
-        self.insert_with_key(path, locations, None);
-    }
-
-    /// Store the value and optional mapping key together at `path` so that
-    /// replacing a duplicate entry always replaces both locations.
-    pub(crate) fn insert_with_key(
-        &mut self,
-        path: PathKey,
-        value: Locations,
-        key: Option<Locations>,
-    ) {
-        self.map.insert(path, PathEntry { value, key });
-    }
-
-    fn search(&self, path: &[PathSegment]) -> Option<(&PathKey, &PathEntry)> {
-        // 1) Direct lookup. Only the empty path can match the root.
-        if let Some(found) = self.map.get_key_value(path) {
-            return Some(found);
+    // Only a new edge needs storage. Reusing a path keeps its descendants,
+    // even when a duplicate key replaces the locations on this node.
+    fn child(&mut self, parent: usize, segment: PathSegment) -> usize {
+        let next = self.nodes.len();
+        let id = *self.nodes[parent].children.entry(segment).or_insert(next);
+        if id == next {
+            self.nodes.push(PathNode::default());
         }
-        if path.is_empty() {
-            return None;
+        id
+    }
+
+    pub(crate) fn insert(&mut self, path: PathKey, value: Locations) {
+        let mut id = ROOT;
+        for segment in path.segments {
+            id = self.child(id, segment);
+        }
+        self.nodes[id].entry = Some(PathEntry { value, key: None });
+    }
+
+    fn exact(&self, path: &[PathSegment]) -> Option<&PathEntry> {
+        let mut node = &self.nodes[ROOT];
+        for segment in path {
+            node = &self.nodes[*node.children.get(segment)?];
+        }
+        node.entry.as_ref()
+    }
+
+    fn search<'a>(&'a self, path: &'a [PathSegment]) -> Option<(Locations, &'a str)> {
+        // 1) Direct lookup. The root has no leaf and is handled by resolve.
+        let leaf = path.last()?;
+        if let Some(entry) = self.exact(path) {
+            return Some((entry.value, &leaf.name));
         }
 
         // Multi-pass matching (more exact -> more fuzzy). Each pass succeeds only if it yields
@@ -549,31 +572,56 @@ impl PathMap {
     /// Location and leaf are independent. The root has no leaf, and an
     /// unrecorded field still has a name to display.
     fn resolve<'a>(&'a self, path: &'a PathKey) -> (Option<Locations>, Option<&'a str>) {
-        for len in (0..=path.len()).rev() {
-            if let Some((matched, entry)) = self.search(&path.segments[..len]) {
+        for len in (1..=path.len()).rev() {
+            if let Some((locations, leaf)) = self.search(&path.segments[..len]) {
                 // Use the YAML spelling for a full match. An ancestor supplies
                 // only the location, so keep the missing field's own name.
-                let label = if len == path.len() { matched } else { path };
-                return (Some(entry.value), label.leaf());
+                let label = if len == path.len() {
+                    Some(leaf)
+                } else {
+                    path.leaf()
+                };
+                return (Some(locations), label);
             }
         }
-        (None, path.leaf())
+        (
+            self.nodes[ROOT].entry.as_ref().map(|entry| entry.value),
+            path.leaf(),
+        )
     }
 
+    // A prefix can be ambiguous even when only one complete path matches.
+    // Walk matching branches depth first, keeping only one iterator per level.
     fn find_unique_by(
         &self,
         target: &[PathSegment],
         matches: impl Fn(&PathSegment, &PathSegment) -> bool,
-    ) -> Option<(&PathKey, &PathEntry)> {
-        let mut candidates = self.map.iter().filter(|(candidate, _)| {
-            target.len() == candidate.len()
-                && target
-                    .iter()
-                    .zip(&candidate.segments)
-                    .all(|(a, b)| matches(a, b))
-        });
-        let found = candidates.next()?;
-        candidates.next().is_none().then_some(found)
+    ) -> Option<(Locations, &str)> {
+        let mut found = None;
+        let mut stack = smallvec::SmallVec::<[_; 4]>::new();
+        stack.push(self.nodes[ROOT].children.iter());
+        while let Some(children) = stack.last_mut() {
+            let Some((segment, &child)) = children.next() else {
+                stack.pop();
+                continue;
+            };
+            let depth = stack.len();
+            let node = &self.nodes[child];
+            if depth < target.len() {
+                // Skip leaves before doing any spelling or token comparisons.
+                if !node.children.is_empty() && matches(&target[depth - 1], segment) {
+                    stack.push(node.children.iter());
+                }
+            } else if let Some(entry) = &node.entry
+                && matches(&target[depth - 1], segment)
+            {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((entry.value, segment.name.as_str()));
+            }
+        }
+        found
     }
 }
 
@@ -723,7 +771,8 @@ fn segments_equal_tokenized_case_insensitive(
 }
 
 pub(crate) struct PathRecorder {
-    pub(crate) current: PathKey,
+    // Node indices along the active path, excluding the root.
+    stack: Vec<usize>,
     pub(crate) map: PathMap,
     /// Garde identifies enum fields by their Rust field or tuple position.
     pub(crate) garde_enum_paths: bool,
@@ -732,10 +781,30 @@ pub(crate) struct PathRecorder {
 impl PathRecorder {
     pub(crate) fn new() -> Self {
         Self {
-            current: PathKey::empty(),
+            stack: Vec::new(),
             map: PathMap::new(),
             garde_enum_paths: false,
         }
+    }
+
+    /// Enter `segment` under the active node. A recorded `value` replaces
+    /// both locations together. Only a physical mapping key supplies `key`.
+    pub(crate) fn push(
+        &mut self,
+        segment: PathSegment,
+        value: Option<Locations>,
+        key: Option<Locations>,
+    ) {
+        let parent = self.stack.last().copied().unwrap_or(ROOT);
+        let child = self.map.child(parent, segment);
+        if let Some(value) = value {
+            self.map.nodes[child].entry = Some(PathEntry { value, key });
+        }
+        self.stack.push(child);
+    }
+
+    pub(crate) fn pop(&mut self) {
+        self.stack.pop();
     }
 }
 
@@ -754,6 +823,75 @@ mod tests {
 
     fn p2(a: &str, b: &str) -> PathKey {
         PathKey::empty().join(a).join(b)
+    }
+
+    #[test]
+    fn ignored_sequence_keeps_one_copy_of_its_long_parent_key() {
+        #[derive(serde::Deserialize)]
+        struct Config {
+            known: bool,
+        }
+
+        // An explicit key can be longer than the simple-key lookahead limit.
+        let key = "k".repeat(16 * 1024);
+        let yaml = format!("known: true\n? {key}\n: [{}0]\n", "0,".repeat(255));
+        let (config, map) =
+            crate::with_deserializer_from_str(&yaml, |de| de.deserialize_with_path_map::<Config>())
+                .unwrap();
+        assert!(config.known);
+        let last = PathKey::new().join_key(&key).join_index(255);
+        assert_eq!(
+            map.locations_exact(&last).unwrap().defined_location.line(),
+            3
+        );
+
+        // Count retained names directly, independent of allocator and platform.
+        let bytes: usize = map
+            .nodes
+            .iter()
+            .flat_map(|node| node.children.keys())
+            .filter(|segment| segment.kind == PathKind::Key)
+            .map(|segment| segment.name.len())
+            .sum();
+        assert_eq!(bytes, "known".len() + key.len());
+        assert_eq!(map.nodes.len(), 1 + 2 + 256);
+    }
+
+    #[test]
+    fn fuzzy_matching_checks_complete_paths_across_similar_parents() {
+        let mut map = PathMap::new();
+        map.insert(PathKey::new(), locs(1, 1));
+        map.insert(p2("serverList", "httpPort"), locs(2, 3));
+        map.insert(p2("server-list", "other"), locs(3, 4));
+        let target = p2("server_list", "http_port");
+        assert_eq!(map.resolve(&target), (Some(locs(2, 3)), Some("httpPort")));
+
+        // A branch without a recorded value is never a fallback candidate.
+        let prefix = PathKey::new().join_key("serverList");
+        assert!(!map.contains_exact(&prefix));
+        assert_eq!(map.locations_exact_or_ancestor(&prefix), Some(locs(1, 1)));
+        map.insert(p2("server-list", "http-port"), locs(4, 5));
+        assert_eq!(map.resolve(&target), (Some(locs(1, 1)), Some("http_port")));
+    }
+
+    #[test]
+    fn revisiting_a_prefix_replaces_its_locations_and_keeps_children() {
+        let mut recorder = PathRecorder::new();
+        recorder.push("parent".into(), Some(locs(1, 8)), Some(locs(1, 1)));
+        recorder.push("child".into(), Some(locs(2, 10)), None);
+        recorder.pop();
+        recorder.pop();
+        recorder.push("parent".into(), Some(locs(3, 8)), None);
+
+        let map = recorder.map;
+        let path = PathKey::new().join_key("parent");
+        assert_eq!(map.nodes.len(), 3);
+        assert_eq!(map.locations_exact(&path), Some(locs(3, 8)));
+        assert_eq!(map.key_locations_exact(&path), None);
+        assert_eq!(
+            map.locations_exact(&path.join_key("child")),
+            Some(locs(2, 10))
+        );
     }
 
     #[rstest::rstest]
