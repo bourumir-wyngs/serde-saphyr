@@ -86,8 +86,40 @@ impl From<usize> for PathSegment {
 
 /// A structured path to a deserialized value.
 ///
-/// The empty path refers to the root value. Use [`PathKey::join_key`] and
-/// [`PathKey::join_index`] to build paths to nested mapping and sequence values.
+/// Start at the document root with [`Self::new`]. For each step, use
+/// [`Self::join_key`] with the YAML key or [`Self::join_index`] with a
+/// zero-based sequence index. Pass the resulting path to a [`PathMap`].
+///
+/// # Example
+///
+/// Find the port of the second server. The YAML key `http.port` is a single
+/// segment, even though it contains a dot and Serde calls the field `port`.
+///
+/// ```rust
+/// use serde::Deserialize;
+/// use serde_saphyr::{path_map::PathKey, with_deserializer_from_str};
+///
+/// #[derive(Deserialize)]
+/// struct Server {
+///     #[serde(rename = "http.port")]
+///     port: u16,
+/// }
+///
+/// let yaml = "- http.port: 80\n- http.port: 443\n";
+/// let (servers, paths) = with_deserializer_from_str(yaml, |de| {
+///     de.deserialize_with_path_map::<Vec<Server>>()
+/// })?;
+///
+/// let second = PathKey::new().join_index(1);
+/// let port = second.join_key("http.port");
+/// let loc = paths.locations_exact(&port).unwrap().reference_location;
+/// assert_eq!(servers[1].port, 443);
+/// assert_eq!((loc.line(), loc.column()), (2, 14));
+///
+/// // A mapping key named "1" is distinct from sequence index 1.
+/// assert!(!paths.contains_exact(&PathKey::new().join_key("1")));
+/// # Ok::<(), serde_saphyr::Error>(())
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct PathKey {
     pub(crate) segments: Vec<PathSegment>,
@@ -257,9 +289,74 @@ pub(crate) fn path_key_from_garde(path: &garde::error::Path) -> PathKey {
 
 /// YAML locations recorded while deserializing a document.
 ///
-/// Obtain the map from [`crate::Deserializer::with_path_map`] or
-/// [`crate::Deserializer::deserialize_with_path_map`]. Paths follow the YAML values
-/// visited by Serde. For a typed externally tagged enum, `Tcp: {port: 80}`
+/// Enable the `path_map` feature and use [`crate::with_deserializer_from_str`]
+/// to return a typed value and its source locations in one pass. Build a
+/// [`PathKey`] from YAML key names and zero-based sequence indices.
+///
+/// # Examples
+///
+/// ## Locate a value after checking a configuration
+///
+/// [`crate::Deserializer::deserialize_with_path_map`] reads both limits as
+/// integers. The application checks their order and uses [`Self::locations_exact`]
+/// to point to the `4` on the second line.
+///
+/// ```rust
+/// use serde::Deserialize;
+/// use serde_saphyr::{path_map::PathKey, with_deserializer_from_str};
+///
+/// #[derive(Deserialize)]
+/// struct Limits { min: u16, max: u16 }
+///
+/// let yaml = "min: 6\nmax: 4\n";
+/// let (limits, paths) = with_deserializer_from_str(yaml, |de| {
+///     de.deserialize_with_path_map::<Limits>()
+/// })?;
+///
+/// assert!(limits.max < limits.min);
+/// let path = PathKey::new().join_key("max");
+/// let loc = paths.locations_exact(&path).unwrap().reference_location;
+/// assert_eq!((loc.line(), loc.column()), (2, 6));
+/// # Ok::<(), serde_saphyr::Error>(())
+/// ```
+///
+/// ## Locate an unknown key with `serde_ignored`
+///
+/// [`crate::Deserializer::with_path_map`] lets an adapter drive deserialization.
+/// Here we collect unknown top-level keys and use [`Self::key_locations_exact`]
+/// to highlight `old.tls` on line 2 even though its value starts on line 3.
+///
+/// ```rust
+/// use serde::Deserialize;
+/// use serde_ignored::Path;
+/// use serde_saphyr::{path_map::PathKey, with_deserializer_from_str};
+///
+/// #[derive(Deserialize)]
+/// struct Config { port: u16 }
+///
+/// let yaml = "port: 443\nold.tls:\n  enabled: true\n";
+/// let mut ignored = Vec::new();
+/// let (config, paths) = with_deserializer_from_str(yaml, |de| {
+///     de.with_path_map(|de| {
+///         serde_ignored::deserialize::<_, _, Config>(de, |path| {
+///             if let Path::Map { parent: Path::Root, key } = path {
+///                 // Keep the dot in the key as part of a single segment.
+///                 ignored.push(PathKey::new().join_key(key));
+///             }
+///         })
+///     })
+/// })?;
+///
+/// assert_eq!(config.port, 443);
+/// let loc = paths.key_locations_exact(&ignored[0]).unwrap().reference_location;
+/// assert_eq!((loc.line(), loc.column()), (2, 1));
+/// # Ok::<(), serde_saphyr::Error>(())
+/// ```
+///
+/// # Recorded paths
+///
+/// Paths follow the YAML values visited by Serde.
+/// For a typed externally tagged enum, `Tcp: {port: 80}`
 /// gives the path `Tcp.port`, while `!Tcp {port: 80}` gives `port`.
 /// Wrappers such as [`crate::Spanned`] introduce no extra segments.
 ///
