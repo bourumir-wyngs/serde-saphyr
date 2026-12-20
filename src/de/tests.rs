@@ -436,7 +436,7 @@ fn internal_tag_visitor_is_recognized() {
     assert_eq!(untagged.to_string(), "false");
 }
 
-#[cfg(any(feature = "garde", feature = "validator"))]
+#[cfg(feature = "path_map")]
 #[test]
 fn rejected_map_start_does_not_record_a_mapping_location() {
     use super::error::DocumentLocationGuard;
@@ -458,7 +458,55 @@ fn rejected_map_start_does_not_record_a_mapping_location() {
     assert!(missing.location().is_none());
 }
 
-#[cfg(any(feature = "garde", feature = "validator"))]
+#[cfg(feature = "path_map")]
+#[test]
+fn failed_sequence_element_restores_the_parent_path() {
+    use super::live_events::LiveEvents;
+    use super::path_map::{PathKey, PathRecorder};
+    use serde::Deserialize;
+
+    let opts = Options::default();
+    let cfg = Cfg::from_options(&opts);
+    let mut events = LiveEvents::from_str("[[1], [2, invalid]]", opts);
+    let mut paths = PathRecorder::new();
+    paths.push("rows".into(), None, None);
+    let de = super::YamlDeserializer::new_with_path_recorder(&mut events, cfg, &mut paths);
+    assert!(Vec::<Vec<u8>>::deserialize(de).is_err());
+
+    let rows = PathKey::from("rows");
+    // The next sibling must be recorded directly under the original parent.
+    paths.push("after".into(), Some(crate::Locations::UNKNOWN), None);
+    assert!(
+        paths
+            .map
+            .contains_exact(&PathKey::from("rows").join_key("after"))
+    );
+    assert!(paths.map.contains_exact(&rows.join_index(1).join_index(1)));
+}
+
+#[cfg(all(feature = "path_map", feature = "properties"))]
+#[test]
+fn missing_property_in_sequence_mapping_restores_the_parent_path() {
+    use super::live_events::LiveEvents;
+    use super::path_map::{PathKey, PathRecorder};
+    use serde::Deserialize;
+    use std::collections::HashMap;
+
+    let opts = Options::default().with_properties(HashMap::new());
+    let cfg = Cfg::from_options(&opts);
+    let mut events = LiveEvents::from_str("- name: ${MISSING}\n", opts);
+    let mut paths = PathRecorder::new();
+    let de = super::YamlDeserializer::new_with_path_recorder(&mut events, cfg, &mut paths);
+    let err = Vec::<HashMap<String, String>>::deserialize(de).unwrap_err();
+    assert!(matches!(
+        err.without_snippet(),
+        Error::UnresolvedProperty { .. }
+    ));
+    paths.push("after".into(), Some(crate::Locations::UNKNOWN), None);
+    assert!(paths.map.contains_exact(&PathKey::from("after")));
+}
+
+#[cfg(feature = "path_map")]
 #[test]
 fn local_tags_as_maps_records_payload_locations() {
     use super::live_events::LiveEvents;
@@ -473,11 +521,8 @@ fn local_tags_as_maps_records_payload_locations() {
     let de = super::YamlDeserializer::new_with_path_recorder(&mut events, cfg, &mut paths);
     serde_json::Value::deserialize(de).unwrap();
 
-    let field = PathKey::new()
-        .join_key("entry")
-        .join_key("Tag")
-        .join_key("second");
-    let sibling = PathKey::new().join_key("sibling");
+    let field = PathKey::from("entry").join_key("Tag").join_key("second");
+    let sibling = PathKey::from("sibling");
     let field = paths.map.locations_for(&field).unwrap();
     let sibling = paths.map.locations_for(&sibling).unwrap();
     assert_eq!(field.defined_location.line(), 3);

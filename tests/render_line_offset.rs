@@ -322,8 +322,25 @@ fn only_root_source_locations_and_include_sites_are_shifted() {
 #[cfg(any(feature = "garde", feature = "validator"))]
 mod validation {
     use super::*;
+    use serde_saphyr::path_map::PathKey;
 
     const YAML: &str = "a: \"\"\nb: \"\"\n";
+
+    struct KeyPosition;
+
+    impl MessageFormatter for KeyPosition {
+        fn format_message<'a>(&self, error: &'a Error) -> Cow<'a, str> {
+            let Error::ValidationError { locations, .. } = error else {
+                panic!("expected a validation error");
+            };
+            let path = PathKey::from("b");
+            let key = locations
+                .key_locations_exact(&path)
+                .unwrap()
+                .reference_location;
+            format!("key at {}:{}", key.line(), key.column()).into()
+        }
+    }
 
     #[track_caller]
     fn assert_validation(error: &Error) {
@@ -365,6 +382,16 @@ mod validation {
             snippets: SnippetMode::Off,
         });
         assert_eq!(custom, "custom error");
+        let key_position = error.render_with_options(serde_saphyr::render_options! {
+            formatter: &KeyPosition,
+            line_offset: LINE_OFFSET,
+            snippets: SnippetMode::Off,
+        });
+        assert_eq!(key_position, "key at 10001:1");
+        assert_eq!(
+            KeyPosition.format_message(error.without_snippet()),
+            "key at 2:1"
+        );
         assert_eq!(error.to_string(), original);
     }
 

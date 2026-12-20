@@ -6,11 +6,7 @@ use std::borrow::Cow;
 
 #[cfg(any(feature = "garde", feature = "validator"))]
 use crate::{
-    Location,
-    de_error::ValidationIssue,
-    localizer::ExternalMessageSource,
-    location::Locations,
-    path_map::{PathMap, format_path_with_resolved_leaf},
+    Location, de_error::ValidationIssue, localizer::ExternalMessageSource, path_map::PathMap,
 };
 
 /// Default developer-oriented message formatter.
@@ -45,21 +41,13 @@ fn format_validation_issue_lines(
     for issue in issues {
         let entry = issue.display_entry_overridden(l10n, (*source).clone());
         let path_key = &issue.path;
-        let original_leaf = path_key
-            .leaf_string()
-            .unwrap_or_else(|| l10n.root_path_label().into_owned());
-
-        let (locs, resolved_leaf) = locations
-            .search_with_ancestor_fallback(path_key)
-            .unwrap_or((Locations::UNKNOWN, original_leaf));
+        let (locs, resolved_path) = locations.resolve_for_display(path_key, l10n);
 
         let loc = if locs.reference_location == Location::UNKNOWN {
             locs.defined_location
         } else {
             locs.reference_location
         };
-
-        let resolved_path = format_path_with_resolved_leaf(path_key, &resolved_leaf);
 
         lines.push(l10n.validation_issue_line(
             &resolved_path,
@@ -1375,7 +1363,7 @@ mod tests {
         use crate::de_error::{ValidationIssue, ValidationSource};
         use crate::path_map::{PathKey, PathMap};
 
-        let path = PathKey::new().join_key("name");
+        let path = PathKey::from("name");
         let mut locations = PathMap::new();
         locations.insert(
             path.clone(),

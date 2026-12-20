@@ -16,12 +16,9 @@ use crate::de_error::{
 };
 use crate::de_snippet::sanitize_terminal_snippet_preserve_len;
 use crate::localizer::Localizer;
-use crate::{MessageFormatter, RenderOptions};
 #[cfg(any(feature = "garde", feature = "validator"))]
-use crate::{
-    location::Locations,
-    path_map::{PathKey, PathMap, format_path_with_resolved_leaf},
-};
+use crate::path_map::{PathKey, PathMap};
+use crate::{MessageFormatter, RenderOptions};
 
 /// Convert a deserialization [`Error`] into a `miette::Report`.
 ///
@@ -363,7 +360,7 @@ fn build_diagnostic(
                     for site in &issue.include_sites {
                         insert_selected_region_key(&mut used_regions, snippet_regions, site);
                     }
-                    if let Some((locs, _)) = locations.search_with_ancestor_fallback(&issue.path) {
+                    if let Some(locs) = locations.locations_for(&issue.path) {
                         insert_selected_region_key(
                             &mut used_regions,
                             snippet_regions,
@@ -524,18 +521,11 @@ fn build_validation_entry_diagnostic(
     locations: &PathMap,
     regions: &[CroppedRegion],
 ) -> ErrorDiagnostic {
-    let original_leaf = path_key
-        .leaf_string()
-        .unwrap_or_else(|| l10n.root_path_label().into_owned());
-
-    let (locs, resolved_leaf) = locations
-        .search_with_ancestor_fallback(path_key)
-        .unwrap_or((Locations::UNKNOWN, original_leaf));
+    let (locs, resolved_path) = locations.resolve_for_display(path_key, l10n);
 
     let ref_loc = locs.reference_location;
     let def_loc = locs.defined_location;
 
-    let resolved_path = format_path_with_resolved_leaf(path_key, &resolved_leaf);
     let base_msg = sanitize_message_text(Cow::Owned(
         l10n.validation_base_message(entry, &resolved_path),
     ))
@@ -801,6 +791,8 @@ fn to_source_span(src: &NamedSource<String>, location: &Location) -> Option<Sour
 #[cfg(all(test, feature = "miette"))]
 mod tests {
     use super::*;
+    #[cfg(any(feature = "garde", feature = "validator"))]
+    use crate::location::Locations;
 
     #[derive(Debug, serde::Deserialize)]
     struct AliasMappingConfig {
@@ -1351,7 +1343,7 @@ mod tests {
     #[cfg(any(feature = "garde", feature = "validator"))]
     #[test]
     fn validation_message_fields_are_sanitized() {
-        let path = PathKey::empty().join("field\n\u{1b}");
+        let path = PathKey::from("field\n\u{1b}");
         let error = Error::ValidationError {
             source: crate::de_error::ValidationSource::Validator,
             issues: vec![
@@ -1662,7 +1654,7 @@ mod tests {
         let mut issues = Vec::new();
         let mut locations = PathMap::new();
         for (field, value, line, column) in [("first", "bad", 1, 8), ("second", "wrong", 9, 9)] {
-            let path = PathKey::empty().join(field);
+            let path = PathKey::from(field);
             let location = Location {
                 line,
                 column,
@@ -2090,7 +2082,7 @@ mod tests {
 
         // Validation path uses snake_case (`second_string`), but the YAML key is camelCase.
         // We insert the recorded YAML spelling so `PathMap::search()` resolves the leaf.
-        let yaml_path = PathKey::empty().join("secondString");
+        let yaml_path = PathKey::from("secondString");
         locations.insert(
             yaml_path,
             Locations {
@@ -2171,7 +2163,7 @@ mod tests {
 
         // Validation path uses snake_case (`second_string`), but the YAML key is camelCase.
         // We insert the recorded YAML spelling so `PathMap::search()` resolves the leaf.
-        let yaml_path = PathKey::empty().join("secondString");
+        let yaml_path = PathKey::from("secondString");
         locations.insert(
             yaml_path,
             Locations {

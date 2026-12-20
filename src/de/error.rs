@@ -12,7 +12,7 @@ use crate::properties_redaction::{
 #[cfg(any(feature = "garde", feature = "validator"))]
 use crate::{
     localizer::ExternalMessage,
-    path_map::{PathKey, PathMap, format_path_with_resolved_leaf},
+    path_map::{PathKey, PathMap},
 };
 use annotate_snippets::Level;
 use granit_parser::{ErrorKind, ScalarStyle, ScanError};
@@ -343,8 +343,7 @@ pub(crate) fn render_line_offset(err: &Error, requested: u64) -> u64 {
             } => root_line(locations.reference_location).max(root_line(locations.defined_location)),
             #[cfg(any(feature = "garde", feature = "validator"))]
             Error::ValidationError { locations, .. } => locations
-                .map
-                .values()
+                .all_locations()
                 .flat_map(|locs| {
                     [
                         root_line(locs.reference_location),
@@ -1441,7 +1440,7 @@ impl Error {
             } => {
                 let mut seen_sites = HashSet::new();
                 for issue in issues {
-                    if let Some((locs, _)) = locations.search_with_ancestor_fallback(&issue.path) {
+                    if let Some(locs) = locations.locations_for(&issue.path) {
                         push_pair(&mut regions, locs);
                         if let Some(primary) = locs.primary_location() {
                             issue.include_sites = include_sites_for(primary.source_id());
@@ -1992,8 +1991,7 @@ impl Error {
                 issues, locations, ..
             } => issues
                 .first()
-                .and_then(|issue| locations.search_with_ancestor_fallback(&issue.path))
-                .map(|(locs, _)| locs),
+                .and_then(|issue| locations.locations_for(&issue.path)),
             #[cfg(any(feature = "garde", feature = "validator"))]
             Error::ValidationErrors { errors, .. } => errors.first().and_then(Error::locations),
         }
@@ -2084,7 +2082,7 @@ fn fmt_error_plain_with_formatter(
         } = err
     {
         let mut locations = locations.clone();
-        for locs in locations.map.values_mut() {
+        for locs in locations.all_locations_mut() {
             locs.reference_location = display_location(locs.reference_location, line_offset);
             locs.defined_location = display_location(locs.defined_location, line_offset);
         }
@@ -2522,19 +2520,11 @@ fn fmt_validation_error_with_snippets_offset(
         }
         first = false;
 
-        let original_leaf = issue
-            .path
-            .leaf_string()
-            .unwrap_or_else(|| l10n.root_path_label().into_owned());
-
-        let (locs, resolved_leaf) = locations
-            .search_with_ancestor_fallback(&issue.path)
-            .unwrap_or((Locations::UNKNOWN, original_leaf));
+        let (locs, resolved_path) = locations.resolve_for_display(&issue.path, l10n);
 
         let ref_loc = locs.reference_location;
         let def_loc = locs.defined_location;
 
-        let resolved_path = format_path_with_resolved_leaf(&issue.path, &resolved_leaf);
         let entry = issue.display_entry_overridden(l10n, (*source).clone());
         let base_msg = sanitize_message_text(Cow::Owned(
             l10n.validation_base_message(&entry, &resolved_path),
@@ -2650,7 +2640,7 @@ fn fmt_error_with_snippets_offset(
 #[cfg(feature = "validator")]
 pub(crate) fn collect_validator_issues(errors: &ValidationErrors) -> Vec<ValidationIssue> {
     let mut out = Vec::new();
-    let root = PathKey::empty();
+    let root = PathKey::new();
     collect_validator_issues_inner(errors, &root, &mut out);
     out
 }
@@ -2662,7 +2652,7 @@ fn collect_validator_issues_inner(
     out: &mut Vec<ValidationIssue>,
 ) {
     for (field, kind) in errors.errors() {
-        let field_path = path.clone().join(field.as_ref());
+        let field_path = path.clone().join_key(field.as_ref());
         match kind {
             ValidationErrorsKind::Field(entries) => {
                 for entry in entries {
@@ -2685,7 +2675,7 @@ fn collect_validator_issues_inner(
             }
             ValidationErrorsKind::List(list) => {
                 for (idx, inner) in list {
-                    let index_path = field_path.clone().join(*idx);
+                    let index_path = field_path.clone().join_index(*idx);
                     collect_validator_issues_inner(inner, &index_path, out);
                 }
             }
@@ -2937,7 +2927,7 @@ mod tests {
             }
         }
 
-        let path = PathKey::new().join_key("value");
+        let path = PathKey::from("value");
         let mut locations = PathMap::new();
         locations.insert(
             path.clone(),
@@ -2992,9 +2982,9 @@ mod tests {
         let error = Error::ValidationError {
             source: ValidationSource::Validator,
             issues: vec![
-                ValidationIssue::new(PathKey::new().join_key("first\nkey"), "bad")
+                ValidationIssue::new(PathKey::from("first\nkey"), "bad")
                     .with_message("invalid\nvalue\r\t\u{1b}\u{9b}\u{2028}\u{2029}"),
-                ValidationIssue::new(PathKey::new().join_key("second"), "bad")
+                ValidationIssue::new(PathKey::from("second"), "bad")
                     .with_message("literal \\n stays literal"),
             ],
             locations: PathMap::new(),
@@ -3046,7 +3036,7 @@ mod tests {
             source: ValidationSource::Validator,
             issues: ["first", "second"]
                 .into_iter()
-                .map(|key| ValidationIssue::new(PathKey::new().join_key(key), "bad"))
+                .map(|key| ValidationIssue::new(PathKey::from(key), "bad"))
                 .collect(),
             locations: PathMap::new(),
         };
@@ -3078,7 +3068,7 @@ mod tests {
             source: ValidationSource::Validator,
             issues: ["first", "second"]
                 .into_iter()
-                .map(|key| ValidationIssue::new(PathKey::new().join_key(key), "bad"))
+                .map(|key| ValidationIssue::new(PathKey::from(key), "bad"))
                 .collect(),
             locations: PathMap::new(),
         };
@@ -3093,7 +3083,7 @@ mod tests {
     #[cfg(any(feature = "garde", feature = "validator"))]
     #[test]
     fn validation_messages_cross_the_same_sanitization_boundary() {
-        let path = PathKey::empty().join("field\n\u{1b}");
+        let path = PathKey::from("field\n\u{1b}");
         let mut locations = PathMap::new();
         locations.insert(
             path.clone(),
@@ -3492,7 +3482,7 @@ mod tests {
 
         let mut locations = PathMap::new();
         locations.insert(
-            PathKey::empty().join("secondString"),
+            PathKey::from("secondString"),
             Locations {
                 reference_location: referenced_loc,
                 defined_location: defined_loc,
@@ -3522,7 +3512,7 @@ mod tests {
 
         let mut locations = PathMap::new();
         locations.insert(
-            PathKey::empty().join("parent"),
+            PathKey::from("parent"),
             Locations {
                 reference_location: referenced_loc,
                 defined_location: defined_loc,
@@ -3532,7 +3522,7 @@ mod tests {
         let err = Error::ValidationError {
             source: ValidationSource::Validator,
             issues: vec![ValidationIssue {
-                path: PathKey::empty().join("parent").join("child").join("value"),
+                path: PathKey::from("parent").join_key("child").join_key("value"),
                 code: "custom".to_owned(),
                 message: Some("custom validation failed".to_owned()),
                 params: Vec::new(),

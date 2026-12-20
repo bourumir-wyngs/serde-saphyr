@@ -105,6 +105,7 @@ The default features are `serialize` for writing YAML, `deserialize` for reading
 
 - `include` supports custom resolvers for `!include`. `include_fs` provides a filesystem resolver.
 - `properties` interpolates values in YAML scalars. `robotics` supports angle and time expressions.
+- `path_map` enables recording YAML locations for custom diagnostics. Both `garde` and `validator` enable this feature.
 - `garde` and `validator` provide declarative validation. `miette` adds graphical diagnostics.
 - `figment` and `figment2` provide YAML configuration sources for the corresponding crates.
 - `huge_documents` tracks byte spans in YAML inputs larger than 4 GiB.
@@ -1692,7 +1693,102 @@ error: line 3 column 23: invalid here, validation error: length (min=2, value="x
   |
 ```
 
-If you prefer to validate without validation crates, use the [`Spanned<T>`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Spanned.html) wrapper to retain YAML locations for manual checks. Location information can be lost when Serde buffers values, as described in the [limitations](#unsupported-features) below.
+### Locations for manual validation
+
+Run [the worker pool example](examples/path_map.rs) with
+`cargo run --example path_map --features path_map`. It checks each pool's
+maximum against its minimum, points to both ends of a YAML alias, and
+reports an omitted field near the mapping where it belongs.
+
+To warn about unknown settings, run [the `serde_ignored` example](examples/path_map_ignored.rs)
+with `cargo run --example path_map_ignored --features path_map`. It keeps
+`old.tls` as a single key and points to line 4, where the key appears,
+even though its value starts on line 5.
+
+To apply user overrides on top of built-in defaults, run [the settings example](examples/path_map_settings.rs)
+with `cargo run --example path_map_settings --features path_map`. It decodes
+an intermediate map into typed settings using `serde_path_to_error`, then
+reports both type and validation errors at their original YAML locations.
+Values supplied only by defaults have no YAML location.
+
+Enable `path_map` to keep YAML locations alongside a successfully deserialized
+value. For example, a versioned configuration may forbid a key even when its
+value is explicitly null. Both an omitted `writeback` and `writeback: null`
+deserialize to `None`, but only the latter has a recorded path.
+
+```rust
+# #[cfg(feature = "path_map")]
+# {
+use serde::Deserialize;
+use serde_saphyr::{path_map::PathKey, with_deserializer_from_str};
+
+#[derive(Deserialize)]
+struct Config {
+    writeback: Option<bool>,
+}
+
+let (config, paths) = with_deserializer_from_str("writeback: null\n", |de| {
+    de.deserialize_with_path_map::<Config>()
+}).unwrap();
+let key = PathKey::from("writeback");
+assert_eq!(config.writeback, None);
+assert!(paths.contains_exact(&key));
+assert_eq!(paths.locations_exact(&key).unwrap().reference_location.line(), 1);
+assert!(!paths.contains_exact(&PathKey::from("missing")));
+# }
+```
+
+- `contains_exact` and `locations_exact` match the recorded key spelling and
+  distinguish mapping keys from sequence indices. A location describes the
+  value, with separate use and definition sites for aliases.
+- `key_locations_exact` returns the corresponding mapping key's use and
+  definition sites. Roots, indices and synthetic tag names have no key.
+- `locations_exact_or_ancestor` checks the path and then each parent up to
+  the root. Use it for missing fields when you know the YAML spelling.
+- `locations_for` also tries alternate spellings. It can match a similarly
+  named sibling, which helps when a validator reports Rust field names.
+- Use `PathKey::new()` for the document root. `PathKey::from("")` selects an
+  empty mapping key. `PathKey::from("http.port")` selects a single key named
+  `http.port`. For nested values, chain steps such as
+  `PathKey::from("servers").join_index(1).join_key("port")`.
+- For a typed externally tagged enum, `Tcp: {port: 80}` adds a `Tcp` key. A tag in
+  `!Tcp {port: 80}` leaves `port` directly under the current path.
+
+Use the key as it appears in YAML, including a Serde rename or alias.
+For example, `!!int 0x2A` uses `"0x2A"`. A `!!binary` key uses decoded UTF-8
+unless `ignore_binary_tag_for_string` is set or the bytes are invalid UTF-8,
+in which case the path keeps the base64 text. Tags on scalar keys do not
+distinguish paths. If two keys yield the same path, the last recorded
+locations for that path are available.
+
+The same methods work in `with_deserializer_from_slice` and
+`with_deserializer_from_reader`. Use `de.with_path_map(|de| ...)` to wrap the
+deserializer with `serde_ignored` or `serde_path_to_error`, or to run a
+`DeserializeSeed`. Recording follows the values visited during deserialization.
+Complex keys, merge expansion and custom deserializers can change which paths
+are available.
+
+For a `garde` validation error, use `locations.locations_for(&issue.path)`.
+The map attached to the error follows garde's enum conventions. It skips
+the variant name and includes the tuple field index for newtype variants.
+For example, if `Ports(Vec<u16>)` rejects the second item of `Ports: [80, 0]`,
+garde reports `[0][1]`. The manual path map records `Ports[1]`. Both locate
+the same `0`. For a single-field tuple **struct** that wraps a value
+transparently, add `#[garde(transparent)]` so garde also skips the wrapper's
+field index.
+
+Recorded paths share their prefixes. For example, the map stores the key
+`servers` once for the whole sequence and adds one index per element.
+Memory grows with the number of distinct path prefixes and the bytes in
+their keys and indices. Serde also visits ignored fields, so even a small
+Rust struct can produce a large map. The same applies to `garde` and
+`validator`. For untrusted input, set `Budget::max_nodes` and
+`Budget::max_total_scalar_bytes` to suit your documents. There is no separate
+byte limit for the map. Ordinary deserialization skips path recording.
+
+To keep a location on an individual field, use [`Spanned<T>`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Spanned.html).
+Its inner value keeps the same path. See the [limitations](#unsupported-features)
+for cases where Serde buffers values.
 
 ### Custom messages
 
@@ -1928,7 +2024,7 @@ Safety hardening measures with this feature enabled include limits on maximal ex
 - Common Serde renames made to follow naming conventions (case changes, snake_case, kebab-case, r# stripping) are supported in snippets, as long as they do not introduce ambiguity. Arbitrary renames, flattening, aliases and other complex manipulations possible with serde are not. Parsing and validation will still work, but error messages for arbitrarily renamed fields will only show the Rust path.
 - [`Spanned<T>`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Spanned.html) deserializes successfully within variants of untagged or internally tagged enums, but Serde buffers the values without preserving YAML location of the possible error. Values passing through `#[serde(flatten)]` buffering can also lose their locations. Wrap the entire enum in `Spanned<T>` to retain the enum's location, or use externally tagged enums (the default).
 - Anchors are not fully compatible with `#[serde(flatten)]` directive (this is Serde limitation we can't work around). Deserialization succeeds, but full strong-pointer identity may be lost for nested anchors inside flattened payloads.
-- Borrowing works for any scalar whose parsed value exists **verbatim** in the input. This includes plain scalars and simple quoted strings without escape sequences (e.g., `"hello world"` can be borrowed, but `"hello\nworld"` cannot because `\n` is transformed to a newline). To allow both borrowed and owned strings, use a Cow<'a, str> field annotated with #[serde(borrow)]. It borrows when the deserializer can provide borrowed data and otherwise owns the string, for example when transformation is required. Borrowing is explicit because it ties the result’s lifetime to the input. Without this annotation, Serde’s default deserialization of Cow<str> produces Cow::Owned, even when the input could be borrowed.
+- Borrowing works for any scalar whose parsed value exists **verbatim** in the input. This includes plain scalars and simple quoted strings without escape sequences (e.g., `"hello world"` can be borrowed, but `"hello\nworld"` cannot because `\n` is transformed to a newline). To allow both borrowed and owned strings, use a Cow<'a, str> field annotated with #[serde(borrow)]. It borrows when the deserializer can provide borrowed data and otherwise owns the string, for example when transformation is required. Borrowing is explicit because it ties the result’s lifetime to the input. Without this annotation, Serde’s default deserialization of `Cow<str>` produces `Cow::Owned`, even when the input could be borrowed.
 - Reader-based entry points (`from_reader`) require `DeserializeOwned` and cannot return borrowed values.
 - `serde-saphyr` does not capture freestanding comments, not obviously attached to any node (separated by multiple empty lines, or at the end of the document). Use [`granit-parser`](https://crates.io/crates/granit-parser) directly to capture such comments (serde-saphyr re-exports it). 
 

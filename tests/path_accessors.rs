@@ -9,7 +9,7 @@ use validator::Validate as _;
 #[test]
 fn segments_preserve_order_and_distinguish_keys_from_indices() {
     assert!(PathKey::new().segments().next().is_none());
-    let path = PathKey::new().join_key("items").join_index(0).join_key("0");
+    let path = PathKey::from("items").join_index(0).join_key("0");
     let segments: Vec<(PathKind, &str)> = path.segments().collect();
     assert_eq!(
         segments,
@@ -19,7 +19,7 @@ fn segments_preserve_order_and_distinguish_keys_from_indices() {
             (PathKind::Key, "0")
         ]
     );
-    assert_ne!(PathKey::new().join_key("0"), PathKey::new().join_index(0));
+    assert_ne!(PathKey::from("0"), PathKey::new().join_index(0));
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,8 +75,7 @@ fn assert_accessors(error: &Error) {
         .expect("validation field location");
     assert_eq!(coordinates(alias.reference_location), (3, 18));
     assert_eq!(coordinates(alias.defined_location), (1, 18));
-    let yaml_path = PathKey::new()
-        .join_key("myItems")
+    let yaml_path = PathKey::from("myItems")
         .join_index(0)
         .join_key("displayName");
     assert_eq!(locations.locations_for(&yaml_path), Some(alias));
@@ -86,7 +85,7 @@ fn assert_accessors(error: &Error) {
         locations.locations_for(&path.clone().join_key("missing")),
         Some(alias)
     );
-    let parent = PathKey::new().join_key("my_items").join_index(0);
+    let parent = PathKey::from("my_items").join_index(0);
     let parent_location = locations.locations_for(&parent).expect("mapping location");
     assert_eq!(coordinates(parent_location.reference_location), (3, 5));
     assert_eq!(
@@ -100,7 +99,7 @@ fn assert_accessors(error: &Error) {
     assert_eq!(coordinates(root.reference_location), (1, 1));
     assert_eq!(root.defined_location, root.reference_location);
     assert_eq!(
-        locations.locations_for(&PathKey::new().join_key("absent").join_index(42)),
+        locations.locations_for(&PathKey::from("absent").join_index(42)),
         Some(root)
     );
 }
@@ -130,7 +129,7 @@ fn omitted_and_tilde_keys_have_distinct_validation_locations_after_merge() {
         panic!("expected validation error, got {error:?}");
     };
     for (key, line) in [("", 3), ("~", 4)] {
-        let path = PathKey::new().join_key(key).join_key("displayName");
+        let path = PathKey::from(key).join_key("displayName");
         assert_eq!(
             locations
                 .locations_for(&path)
@@ -155,22 +154,76 @@ fn validator_paths_and_locations_are_available_for_strings_and_readers() {
 
 #[cfg(feature = "garde")]
 #[test]
-fn unrecorded_root_has_no_invented_location() {
+fn explicit_null_has_a_validation_location_but_synthesized_null_does_not() {
     #[derive(Debug, Deserialize, garde::Validate)]
     #[garde(transparent)]
-    struct Scalar(#[garde(length(min = 3))] String);
+    struct Required(#[garde(required)] Option<String>);
 
-    let error = serde_saphyr::from_str_valid::<Scalar>("x").unwrap_err();
+    for (yaml, expected) in [
+        ("", None),
+        ("# comment\n", None),
+        ("# comment\nnull\n", Some((2, 1))),
+    ] {
+        let error = serde_saphyr::from_str_valid::<Required>(yaml).unwrap_err();
+        let Error::ValidationError {
+            issues, locations, ..
+        } = error.without_snippet()
+        else {
+            panic!("expected validation error, got {error:?}");
+        };
+        let root = PathKey::new();
+        assert_eq!(issues[0].path, root);
+        let recorded = locations.locations_exact(&root);
+        assert_eq!(
+            recorded.map(|loc| coordinates(loc.defined_location)),
+            expected
+        );
+        assert_eq!(locations.locations_for(&root), recorded);
+        assert_eq!(error.locations(), recorded);
+    }
+}
+
+#[cfg(feature = "garde")]
+#[test]
+fn validation_uses_the_sequence_root_of_the_failing_document() {
+    #[derive(Debug, Deserialize, garde::Validate)]
+    #[garde(transparent)]
+    struct Numbers(#[garde(length(min = 2))] Vec<u8>);
+
+    let yaml = "null\n---\n[1]\n";
+    let mut reader = yaml.as_bytes();
+    let mut stream = serde_saphyr::read_valid::<_, Numbers>(&mut reader);
+    for error in [
+        serde_saphyr::from_multiple_valid::<Numbers>(yaml).unwrap_err(),
+        stream.next().unwrap().unwrap_err(),
+    ] {
+        assert_eq!(
+            coordinates(error.locations().unwrap().defined_location),
+            (3, 1)
+        );
+    }
+    assert!(stream.next().is_none());
+}
+
+#[cfg(feature = "validator")]
+#[test]
+fn validator_records_the_root_of_a_transparent_scalar() {
+    #[derive(Debug, Deserialize, validator::Validate)]
+    #[serde(transparent)]
+    struct Scalar {
+        #[validate(length(min = 3))]
+        value: String,
+    }
+
+    let error = serde_saphyr::from_str_validate::<Scalar>("# comment\nx\n").unwrap_err();
     let Error::ValidationError {
         issues, locations, ..
     } = error.without_snippet()
     else {
         panic!("expected validation error, got {error:?}");
     };
-    assert!(issues[0].path.segments().next().is_none());
-    assert_eq!(locations.locations_for(&issues[0].path), None);
-    assert_eq!(
-        locations.locations_for(&PathKey::new().join_key("missing")),
-        None
-    );
+    let root = locations.locations_exact(&PathKey::new()).unwrap();
+    assert_eq!(coordinates(root.defined_location), (2, 1));
+    assert_eq!(locations.locations_for(&issues[0].path), Some(root));
+    assert_eq!(error.locations(), Some(root));
 }

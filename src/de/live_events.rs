@@ -1767,6 +1767,10 @@ impl<'de> Events<'de> for LiveEvents<'de> {
         Ok((&self.look).into())
     }
 
+    fn synthesized_null_emitted(&self) -> bool {
+        self.synthesized_null_emitted
+    }
+
     fn take_empty_stream(&mut self) -> Result<bool, Error> {
         let _ = self.peek()?;
         // Synthesis happens only at EOF. Requiring a pending event prevents
@@ -1874,10 +1878,6 @@ impl<'de> Events<'de> for LiveEvents<'de> {
 }
 
 impl LiveEvents<'_> {
-    pub(crate) fn synthesized_null_emitted(&self) -> bool {
-        self.synthesized_null_emitted
-    }
-
     #[cfg(feature = "include")]
     pub(crate) fn recorded_source(
         &self,

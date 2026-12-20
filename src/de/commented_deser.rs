@@ -41,10 +41,6 @@ where
     visitor.visit_seq(CommentedSeqAccess {
         de,
         comments,
-        // For containers, comments already inside the container must stay with
-        // the wrapped value so the first child key/item can claim them. This is
-        // intentionally the same for a nested alias whose target is a container.
-        defer_value_comments: next_is_container,
         state: 0,
     })
 }
@@ -56,7 +52,6 @@ fn joined_comments(comments: Vec<Cow<'_, str>>) -> String {
 struct CommentedSeqAccess<'de, 'e> {
     de: Deserializer<'de, 'e>,
     comments: Vec<Cow<'de, str>>,
-    defer_value_comments: bool,
     state: u8,
 }
 
@@ -70,41 +65,7 @@ impl<'de> de::SeqAccess<'de> for CommentedSeqAccess<'de, '_> {
         match self.state {
             0 => {
                 self.state = 1;
-                let value = {
-                    #[cfg(any(feature = "garde", feature = "validator"))]
-                    {
-                        if let Some(garde_ref) = self.de.garde.as_mut() {
-                            let recorder: &mut super::path_map::PathRecorder = garde_ref;
-                            let mut de = Deserializer::new_with_path_recorder(
-                                &mut *self.de.ev,
-                                self.de.cfg,
-                                recorder,
-                            );
-                            if self.defer_value_comments {
-                                de.pending_value_comments =
-                                    std::mem::take(&mut self.de.pending_value_comments);
-                            }
-                            seed.deserialize(de)?
-                        } else {
-                            let mut de = Deserializer::new(&mut *self.de.ev, self.de.cfg);
-                            if self.defer_value_comments {
-                                de.pending_value_comments =
-                                    std::mem::take(&mut self.de.pending_value_comments);
-                            }
-                            seed.deserialize(de)?
-                        }
-                    }
-
-                    #[cfg(not(any(feature = "garde", feature = "validator")))]
-                    {
-                        let mut de = Deserializer::new(&mut *self.de.ev, self.de.cfg);
-                        if self.defer_value_comments {
-                            de.pending_value_comments =
-                                std::mem::take(&mut self.de.pending_value_comments);
-                        }
-                        seed.deserialize(de)?
-                    }
-                };
+                let value = seed.deserialize(self.de.wrapped_value())?;
                 self.comments
                     .extend(self.de.ev.take_trailing_comments_after_node()?);
                 Ok(Some(value))
