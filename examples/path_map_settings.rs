@@ -29,6 +29,12 @@ fn defaults() -> Values {
     ])
 }
 
+/// Apply five independent YAML snippets to the same built-in defaults.
+///
+/// Compare the first two results. Omitting `nickname` keeps `"reader"`,
+/// while an explicit `null` clears it. The remaining snippets show how the
+/// original path map locates a type error (`large`), an out-of-range value
+/// (`30`), and an unknown key (`obsolete`) at different stages of loading.
 fn main() {
     for yaml in [
         "{}",

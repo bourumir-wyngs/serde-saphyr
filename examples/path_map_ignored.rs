@@ -25,6 +25,11 @@ struct Server {
     port: u16,
 }
 
+/// Load both servers and warn about settings that Serde skipped.
+///
+/// `serde_ignored` reports `old.tls` as one key in the second server.
+/// The path map points the warning at that key on line 4, even though its
+/// value starts on line 5. Both ports still appear in the output.
 fn main() -> Result<(), Error> {
     for (i, line) in YAML.lines().enumerate() {
         println!("{:2} | {line}", i + 1);

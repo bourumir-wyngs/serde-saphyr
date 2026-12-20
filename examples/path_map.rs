@@ -31,6 +31,12 @@ struct Pool {
     max_replicas: Option<u16>,
 }
 
+/// Print the numbered YAML, then check every worker pool after one parse.
+///
+/// The second pool needs at least 6 replicas. Its diagnostic points to
+/// `*limit` and to the value 4 defined at `&limit`. The last two pools both
+/// have `None` in Rust. The path map locates the explicit `null` exactly
+/// and points to the enclosing pool when `maxReplicas` is missing.
 fn main() -> Result<(), Error> {
     // Number the sample lines so you can compare them with the diagnostics.
     for (i, line) in YAML.lines().enumerate() {
