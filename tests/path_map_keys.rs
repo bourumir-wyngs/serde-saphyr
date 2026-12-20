@@ -26,8 +26,10 @@ fn from_treats_borrowed_and_owned_strings_as_one_literal_key() {
     assert!(paths.key_locations_exact(&root).is_none());
     assert!(paths.key_locations_exact(&empty_key).is_some());
 
-    let literal = PathKey::from("items[0].name");
-    assert_eq!(literal, PathKey::from(String::from("items[0].name")));
+    let key = String::from("items[0].name");
+    let literal = PathKey::from(key.as_str());
+    assert_eq!(literal, PathKey::from(&key));
+    assert_eq!(literal, PathKey::from(key));
     assert_eq!(literal, root.join_key("items[0].name"));
     let nested = PathKey::from("items").join_index(0).join_key("name");
     assert_eq!(

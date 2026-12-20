@@ -86,7 +86,8 @@ impl From<usize> for PathSegment {
 /// A structured path to a deserialized value.
 ///
 /// Use `PathKey::from("servers")` for a top-level mapping key or [`Self::new`]
-/// for the document root. Extend the path with [`Self::join_key`] and
+/// for the document root. `PathKey::from` accepts `&str`, `&String` and `String`.
+/// Extend the path with [`Self::join_key`] and
 /// [`Self::join_index`], then pass it to a [`PathMap`].
 ///
 /// Each string is one literal YAML key, including any dots or brackets.
@@ -146,6 +147,13 @@ impl From<&str> for PathKey {
     /// ```
     fn from(key: &str) -> Self {
         Self::new().join_key(key)
+    }
+}
+
+impl From<&String> for PathKey {
+    /// Copy one mapping key while leaving the original string available.
+    fn from(key: &String) -> Self {
+        Self::from(key.as_str())
     }
 }
 
@@ -865,7 +873,7 @@ mod tests {
             crate::with_deserializer_from_str(&yaml, |de| de.deserialize_with_path_map::<Config>())
                 .unwrap();
         assert!(config.known);
-        let last = PathKey::from(key.as_str()).join_index(255);
+        let last = PathKey::from(&key).join_index(255);
         assert_eq!(
             map.locations_exact(&last).unwrap().defined_location.line(),
             3
