@@ -73,11 +73,9 @@ fn load(yaml: &str, mut values: Values) -> Result<Settings, String> {
     for (key, value) in overrides {
         let Some(slot) = values.get_mut(&key) else {
             // Highlight the unknown key, not its potentially multiline value.
-            let site = paths.key_locations_exact(&PathKey::new().join_key(key.as_str()));
-            return Err(at(
-                site.map(|s| s.reference_location),
-                &format!("unknown setting {key:?}"),
-            ));
+            let message = format!("unknown setting {key:?}");
+            let site = paths.key_locations_exact(&PathKey::from(key));
+            return Err(at(site.map(|s| s.reference_location), &message));
         };
         // Explicit null replaces a default, whereas an omitted key does not.
         *slot = value;
@@ -107,7 +105,7 @@ fn load(yaml: &str, mut values: Values) -> Result<Settings, String> {
 
     // A successful typed decode can still fail application-level validation.
     if !(11..=20).contains(&settings.font_size) {
-        let site = paths.locations_exact(&PathKey::new().join_key("font_size"));
+        let site = paths.locations_exact(&PathKey::from("font_size"));
         return Err(at(
             site.map(|s| s.reference_location),
             "font_size must be between 11 and 20",

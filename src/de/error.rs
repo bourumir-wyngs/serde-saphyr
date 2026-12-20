@@ -2640,7 +2640,7 @@ fn fmt_error_with_snippets_offset(
 #[cfg(feature = "validator")]
 pub(crate) fn collect_validator_issues(errors: &ValidationErrors) -> Vec<ValidationIssue> {
     let mut out = Vec::new();
-    let root = PathKey::empty();
+    let root = PathKey::new();
     collect_validator_issues_inner(errors, &root, &mut out);
     out
 }
@@ -2652,7 +2652,7 @@ fn collect_validator_issues_inner(
     out: &mut Vec<ValidationIssue>,
 ) {
     for (field, kind) in errors.errors() {
-        let field_path = path.clone().join(field.as_ref());
+        let field_path = path.clone().join_key(field.as_ref());
         match kind {
             ValidationErrorsKind::Field(entries) => {
                 for entry in entries {
@@ -2675,7 +2675,7 @@ fn collect_validator_issues_inner(
             }
             ValidationErrorsKind::List(list) => {
                 for (idx, inner) in list {
-                    let index_path = field_path.clone().join(*idx);
+                    let index_path = field_path.clone().join_index(*idx);
                     collect_validator_issues_inner(inner, &index_path, out);
                 }
             }
@@ -2927,7 +2927,7 @@ mod tests {
             }
         }
 
-        let path = PathKey::new().join_key("value");
+        let path = PathKey::from("value");
         let mut locations = PathMap::new();
         locations.insert(
             path.clone(),
@@ -2982,9 +2982,9 @@ mod tests {
         let error = Error::ValidationError {
             source: ValidationSource::Validator,
             issues: vec![
-                ValidationIssue::new(PathKey::new().join_key("first\nkey"), "bad")
+                ValidationIssue::new(PathKey::from("first\nkey"), "bad")
                     .with_message("invalid\nvalue\r\t\u{1b}\u{9b}\u{2028}\u{2029}"),
-                ValidationIssue::new(PathKey::new().join_key("second"), "bad")
+                ValidationIssue::new(PathKey::from("second"), "bad")
                     .with_message("literal \\n stays literal"),
             ],
             locations: PathMap::new(),
@@ -3036,7 +3036,7 @@ mod tests {
             source: ValidationSource::Validator,
             issues: ["first", "second"]
                 .into_iter()
-                .map(|key| ValidationIssue::new(PathKey::new().join_key(key), "bad"))
+                .map(|key| ValidationIssue::new(PathKey::from(key), "bad"))
                 .collect(),
             locations: PathMap::new(),
         };
@@ -3068,7 +3068,7 @@ mod tests {
             source: ValidationSource::Validator,
             issues: ["first", "second"]
                 .into_iter()
-                .map(|key| ValidationIssue::new(PathKey::new().join_key(key), "bad"))
+                .map(|key| ValidationIssue::new(PathKey::from(key), "bad"))
                 .collect(),
             locations: PathMap::new(),
         };
@@ -3083,7 +3083,7 @@ mod tests {
     #[cfg(any(feature = "garde", feature = "validator"))]
     #[test]
     fn validation_messages_cross_the_same_sanitization_boundary() {
-        let path = PathKey::empty().join("field\n\u{1b}");
+        let path = PathKey::from("field\n\u{1b}");
         let mut locations = PathMap::new();
         locations.insert(
             path.clone(),
@@ -3482,7 +3482,7 @@ mod tests {
 
         let mut locations = PathMap::new();
         locations.insert(
-            PathKey::empty().join("secondString"),
+            PathKey::from("secondString"),
             Locations {
                 reference_location: referenced_loc,
                 defined_location: defined_loc,
@@ -3512,7 +3512,7 @@ mod tests {
 
         let mut locations = PathMap::new();
         locations.insert(
-            PathKey::empty().join("parent"),
+            PathKey::from("parent"),
             Locations {
                 reference_location: referenced_loc,
                 defined_location: defined_loc,
@@ -3522,7 +3522,7 @@ mod tests {
         let err = Error::ValidationError {
             source: ValidationSource::Validator,
             issues: vec![ValidationIssue {
-                path: PathKey::empty().join("parent").join("child").join("value"),
+                path: PathKey::from("parent").join_key("child").join_key("value"),
                 code: "custom".to_owned(),
                 message: Some("custom validation failed".to_owned()),
                 params: Vec::new(),

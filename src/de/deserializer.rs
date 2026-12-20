@@ -699,7 +699,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
     /// })?;
     /// assert_eq!(config.port, 80);
     /// assert_eq!(ignored, ["old"]);
-    /// let key = paths.key_locations_exact(&PathKey::new().join_key("old")).unwrap();
+    /// let key = paths.key_locations_exact(&PathKey::from("old")).unwrap();
     /// assert_eq!(key.reference_location.column(), 1);
     /// # Ok::<(), serde_saphyr::Error>(())
     /// ```
@@ -715,7 +715,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         }
         if let Some(defined_location) = root {
             recorder.map.insert(
-                crate::path_map::PathKey::empty(),
+                crate::path_map::PathKey::new(),
                 Locations {
                     reference_location: self.ev.reference_location(),
                     defined_location,
@@ -778,7 +778,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
     /// })?;
     ///
     /// let index = config.ports.iter().position(|&port| port == 0).unwrap();
-    /// let path = PathKey::new().join_key("listenPorts").join_index(index);
+    /// let path = PathKey::from("listenPorts").join_index(index);
     /// let loc = paths.locations_exact(&path).unwrap().reference_location;
     /// assert_eq!((loc.line(), loc.column()), (3, 5));
     /// # Ok::<(), serde_saphyr::Error>(())

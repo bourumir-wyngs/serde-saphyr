@@ -1343,7 +1343,7 @@ mod tests {
     #[cfg(any(feature = "garde", feature = "validator"))]
     #[test]
     fn validation_message_fields_are_sanitized() {
-        let path = PathKey::empty().join("field\n\u{1b}");
+        let path = PathKey::from("field\n\u{1b}");
         let error = Error::ValidationError {
             source: crate::de_error::ValidationSource::Validator,
             issues: vec![
@@ -1654,7 +1654,7 @@ mod tests {
         let mut issues = Vec::new();
         let mut locations = PathMap::new();
         for (field, value, line, column) in [("first", "bad", 1, 8), ("second", "wrong", 9, 9)] {
-            let path = PathKey::empty().join(field);
+            let path = PathKey::from(field);
             let location = Location {
                 line,
                 column,
@@ -2082,7 +2082,7 @@ mod tests {
 
         // Validation path uses snake_case (`second_string`), but the YAML key is camelCase.
         // We insert the recorded YAML spelling so `PathMap::search()` resolves the leaf.
-        let yaml_path = PathKey::empty().join("secondString");
+        let yaml_path = PathKey::from("secondString");
         locations.insert(
             yaml_path,
             Locations {
@@ -2163,7 +2163,7 @@ mod tests {
 
         // Validation path uses snake_case (`second_string`), but the YAML key is camelCase.
         // We insert the recorded YAML spelling so `PathMap::search()` resolves the leaf.
-        let yaml_path = PathKey::empty().join("secondString");
+        let yaml_path = PathKey::from("secondString");
         locations.insert(
             yaml_path,
             Locations {

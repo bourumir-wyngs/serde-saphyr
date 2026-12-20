@@ -85,9 +85,12 @@ impl From<usize> for PathSegment {
 
 /// A structured path to a deserialized value.
 ///
-/// Start at the document root with [`Self::new`]. For each step, use
-/// [`Self::join_key`] with the YAML key or [`Self::join_index`] with a
-/// zero-based sequence index. Pass the resulting path to a [`PathMap`].
+/// Use `PathKey::from("servers")` for a top-level mapping key or [`Self::new`]
+/// for the document root. Extend the path with [`Self::join_key`] and
+/// [`Self::join_index`], then pass it to a [`PathMap`].
+///
+/// Each string is one literal YAML key, including any dots or brackets.
+/// `PathKey::from("")` refers to a key with an empty name.
 ///
 /// # Example
 ///
@@ -109,6 +112,7 @@ impl From<usize> for PathSegment {
 ///     de.deserialize_with_path_map::<Vec<Server>>()
 /// })?;
 ///
+/// // Use PathKey::new() for the root. PathKey::from("") selects an empty key.
 /// let second = PathKey::new().join_index(1);
 /// let port = second.join_key("http.port");
 /// let loc = paths.locations_exact(&port).unwrap().reference_location;
@@ -116,7 +120,7 @@ impl From<usize> for PathSegment {
 /// assert_eq!((loc.line(), loc.column()), (2, 14));
 ///
 /// // A mapping key named "1" is distinct from sequence index 1.
-/// assert!(!paths.contains_exact(&PathKey::new().join_key("1")));
+/// assert!(!paths.contains_exact(&PathKey::from("1")));
 /// # Ok::<(), serde_saphyr::Error>(())
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -124,8 +128,38 @@ pub struct PathKey {
     segments: Vec<PathSegment>,
 }
 
+impl From<&str> for PathKey {
+    /// Start a path with one literal YAML mapping key.
+    ///
+    /// Use [`PathKey::new()`] for the document root. An empty string selects
+    /// the empty key in a YAML mapping such as `"": value`.
+    ///
+    /// ```rust
+    /// use serde_saphyr::path_map::{PathKey, PathKind};
+    ///
+    /// let root = PathKey::new();         // The document root has no segments.
+    /// let empty_key = PathKey::from(""); // One key whose name is empty.
+    /// let port = PathKey::from("port");  // One key named "port".
+    /// assert_eq!(root.segments().count(), 0);
+    /// assert_eq!(empty_key.segments().next(), Some((PathKind::Key, "")));
+    /// assert_eq!(port.segments().next(), Some((PathKind::Key, "port")));
+    /// ```
+    fn from(key: &str) -> Self {
+        Self::new().join_key(key)
+    }
+}
+
+impl From<String> for PathKey {
+    /// Start a path with one mapping key, taking ownership of its string.
+    /// An empty string is still a key. Use [`PathKey::new()`] for the root.
+    fn from(key: String) -> Self {
+        Self::new().join_key(key)
+    }
+}
+
 impl PathKey {
     /// Construct a path referring to the root value.
+    /// To select an empty mapping key, use `PathKey::from("")`.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -143,8 +177,9 @@ impl PathKey {
 
     /// Return this path extended with a sequence index.
     #[must_use]
-    pub fn join_index(self, index: usize) -> Self {
-        self.join(index)
+    pub fn join_index(mut self, index: usize) -> Self {
+        self.segments.push(index.into());
+        self
     }
 
     /// Iterate over this path's segments from the root toward the value.
@@ -156,7 +191,7 @@ impl PathKey {
     /// ```rust
     /// use serde_saphyr::path_map::{PathKey, PathKind};
     ///
-    /// let path = PathKey::new().join_key("items").join_index(2).join_key("name");
+    /// let path = PathKey::from("items").join_index(2).join_key("name");
     /// assert_eq!(path.segments().collect::<Vec<_>>(), vec![
     ///     (PathKind::Key, "items"),
     ///     (PathKind::Index, "2"),
@@ -167,15 +202,6 @@ impl PathKey {
         self.segments
             .iter()
             .map(|seg| (seg.kind, seg.name.as_str()))
-    }
-
-    pub(crate) fn empty() -> Self {
-        Self::new()
-    }
-
-    pub(crate) fn join<T: Into<PathSegment>>(mut self, seg: T) -> Self {
-        self.segments.push(seg.into());
-        self
     }
 
     fn len(&self) -> usize {
@@ -272,7 +298,7 @@ pub(crate) fn path_key_from_garde(path: &garde::error::Path) -> PathKey {
 /// })?;
 ///
 /// assert!(limits.max < limits.min);
-/// let path = PathKey::new().join_key("max");
+/// let path = PathKey::from("max");
 /// let loc = paths.locations_exact(&path).unwrap().reference_location;
 /// assert_eq!((loc.line(), loc.column()), (2, 6));
 /// # Ok::<(), serde_saphyr::Error>(())
@@ -299,7 +325,7 @@ pub(crate) fn path_key_from_garde(path: &garde::error::Path) -> PathKey {
 ///         serde_ignored::deserialize::<_, _, Config>(de, |path| {
 ///             if let Path::Map { parent: Path::Root, key } = path {
 ///                 // Keep the dot in the key as part of a single segment.
-///                 ignored.push(PathKey::new().join_key(key));
+///                 ignored.push(PathKey::from(key));
 ///             }
 ///         })
 ///     })
@@ -388,7 +414,7 @@ impl PathMap {
     /// let (_, paths) = with_deserializer_from_str("ports:\n  - 80\n", |de| {
     ///     de.deserialize_with_path_map::<BTreeMap<String, Vec<u16>>>()
     /// })?;
-    /// let ports = PathKey::new().join_key("ports");
+    /// let ports = PathKey::from("ports");
     /// assert_eq!(paths.key_locations_exact(&ports).unwrap().reference_location.line(), 1);
     /// assert_eq!(paths.locations_exact(&ports).unwrap().reference_location.line(), 2);
     /// # Ok::<(), serde_saphyr::Error>(())
@@ -440,7 +466,7 @@ impl PathMap {
     /// let (_, map) = with_deserializer_from_str("items: [a, b]", |de| {
     ///     de.deserialize_with_path_map::<BTreeMap<String, Vec<String>>>()
     /// })?;
-    /// let items = PathKey::new().join_key("items");
+    /// let items = PathKey::from("items");
     /// let parent = map.locations_exact(&items).unwrap();
     /// let missing = items.join_index(2);
     /// assert!(!map.contains_exact(&missing));
@@ -822,7 +848,7 @@ mod tests {
     }
 
     fn p2(a: &str, b: &str) -> PathKey {
-        PathKey::empty().join(a).join(b)
+        PathKey::from(a).join_key(b)
     }
 
     #[test]
@@ -839,7 +865,7 @@ mod tests {
             crate::with_deserializer_from_str(&yaml, |de| de.deserialize_with_path_map::<Config>())
                 .unwrap();
         assert!(config.known);
-        let last = PathKey::new().join_key(&key).join_index(255);
+        let last = PathKey::from(key.as_str()).join_index(255);
         assert_eq!(
             map.locations_exact(&last).unwrap().defined_location.line(),
             3
@@ -867,7 +893,7 @@ mod tests {
         assert_eq!(map.resolve(&target), (Some(locs(2, 3)), Some("httpPort")));
 
         // A branch without a recorded value is never a fallback candidate.
-        let prefix = PathKey::new().join_key("serverList");
+        let prefix = PathKey::from("serverList");
         assert!(!map.contains_exact(&prefix));
         assert_eq!(map.locations_exact_or_ancestor(&prefix), Some(locs(1, 1)));
         map.insert(p2("server-list", "http-port"), locs(4, 5));
@@ -884,7 +910,7 @@ mod tests {
         recorder.push("parent".into(), Some(locs(3, 8)), None);
 
         let map = recorder.map;
-        let path = PathKey::new().join_key("parent");
+        let path = PathKey::from("parent");
         assert_eq!(map.nodes.len(), 3);
         assert_eq!(map.locations_exact(&path), Some(locs(3, 8)));
         assert_eq!(map.key_locations_exact(&path), None);
@@ -898,14 +924,14 @@ mod tests {
     #[case::root(PathKey::new(), "ROOT", "ROOT")]
     #[case::empty_root_label(PathKey::new(), "", "")]
     #[case::default_root_label(PathKey::new(), "<root>", "<root>")]
-    #[case::key(PathKey::new().join_key("field"), "renamedField", "renamedField")]
+    #[case::key(PathKey::from("field"), "renamedField", "renamedField")]
     #[case::nested(
-        PathKey::new().join_key("items").join_index(2).join_key("name"),
+        PathKey::from("items").join_index(2).join_key("name"),
         "displayName",
         "items[2].displayName"
     )]
     #[case::index(PathKey::new().join_index(2), "unused", "[2]")]
-    #[case::empty_key(PathKey::new().join_key(""), "", "<root>")]
+    #[case::empty_key(PathKey::from(""), "", "<root>")]
     fn format_path_preserves_root_labels_and_existing_segments(
         #[case] path: PathKey,
         #[case] resolved_leaf: &str,
@@ -960,7 +986,7 @@ mod tests {
     #[test]
     fn public_lookup_prefers_exact_matches_and_only_uses_unique_fuzzy_candidates() {
         let mut map = PathMap::new();
-        let parent = PathKey::new().join_key("config");
+        let parent = PathKey::from("config");
         let camel_case = parent.clone().join_key("userId");
         let snake_case = parent.clone().join_key("user_id");
         map.insert(camel_case.clone(), locs(2, 9));
@@ -1091,10 +1117,10 @@ mod tests {
     fn search_returns_resolved_leaf_segment_when_leaf_is_renamed() {
         let mut m = PathMap::new();
         // YAML key spelling is camelCase, path might be snake_case.
-        m.insert(PathKey::empty().join("myField"), locs(1, 10));
+        m.insert(PathKey::from("myField"), locs(1, 10));
 
         assert_eq!(
-            m.resolve(&PathKey::empty().join("my_field")),
+            m.resolve(&PathKey::from("my_field")),
             (Some(locs(1, 10)), Some("myField"))
         );
     }
@@ -1103,10 +1129,10 @@ mod tests {
     fn search_strips_raw_identifier_prefix() {
         let mut m = PathMap::new();
         // Rust reserved keywords use raw identifiers in paths (`r#type`), but YAML keys are plain.
-        m.insert(PathKey::empty().join("type"), locs(9, 3));
+        m.insert(PathKey::from("type"), locs(9, 3));
 
         assert_eq!(
-            m.resolve(&PathKey::empty().join("r#type")),
+            m.resolve(&PathKey::from("r#type")),
             (Some(locs(9, 3)), Some("type"))
         );
     }
@@ -1114,11 +1140,11 @@ mod tests {
     #[test]
     fn search_handles_index_segments() {
         let mut m = PathMap::new();
-        let path = PathKey::empty().join("items").join(2usize).join("name");
+        let path = PathKey::from("items").join_index(2).join_key("name");
         m.insert(path, locs(5, 8));
 
         assert_eq!(
-            m.resolve(&PathKey::empty().join("items").join(2usize).join("name")),
+            m.resolve(&PathKey::from("items").join_index(2).join_key("name")),
             (Some(locs(5, 8)), Some("name"))
         );
     }

@@ -1730,11 +1730,11 @@ struct Config {
 let (config, paths) = with_deserializer_from_str("writeback: null\n", |de| {
     de.deserialize_with_path_map::<Config>()
 }).unwrap();
-let key = PathKey::new().join_key("writeback");
+let key = PathKey::from("writeback");
 assert_eq!(config.writeback, None);
 assert!(paths.contains_exact(&key));
 assert_eq!(paths.locations_exact(&key).unwrap().reference_location.line(), 1);
-assert!(!paths.contains_exact(&PathKey::new().join_key("missing")));
+assert!(!paths.contains_exact(&PathKey::from("missing")));
 # }
 ```
 
@@ -1747,8 +1747,11 @@ assert!(!paths.contains_exact(&PathKey::new().join_key("missing")));
   the root. Use it for missing fields when you know the YAML spelling.
 - `locations_for` also tries alternate spellings. It can match a similarly
   named sibling, which helps when a validator reports Rust field names.
-- `PathKey::new()` identifies the root, including a scalar or sequence. For a typed
-  externally tagged enum, `Tcp: {port: 80}` adds a `Tcp` key. A tag in
+- Use `PathKey::new()` for the document root. `PathKey::from("")` selects an
+  empty mapping key. `PathKey::from("http.port")` selects a single key named
+  `http.port`. For nested values, chain steps such as
+  `PathKey::from("servers").join_index(1).join_key("port")`.
+- For a typed externally tagged enum, `Tcp: {port: 80}` adds a `Tcp` key. A tag in
   `!Tcp {port: 80}` leaves `port` directly under the current path.
 
 Use the key as it appears in YAML, including a Serde rename or alias.

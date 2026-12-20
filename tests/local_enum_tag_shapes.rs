@@ -261,12 +261,9 @@ fn untagged_enum_reads_a_local_extension_as_a_map() {
             })
             .unwrap();
             // The path includes the tag name, but there is no YAML key to highlight.
-            assert_eq!(
-                paths.key_locations_exact(&PathKey::new().join_key("time")),
-                None
-            );
+            assert_eq!(paths.key_locations_exact(&PathKey::from("time")), None);
             for (index, column) in [(0, 8), (1, 11)] {
-                let path = PathKey::new().join_key("time").join_index(index);
+                let path = PathKey::from("time").join_index(index);
                 let locations = paths.locations_exact(&path).unwrap();
                 let loc = locations.defined_location;
                 assert_eq!(locations.reference_location, loc);

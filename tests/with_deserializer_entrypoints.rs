@@ -28,10 +28,7 @@ mod path_map_tests {
         })
         .unwrap();
 
-        let path = PathKey::new()
-            .join_key("nodes")
-            .join_key("on")
-            .join_index(1);
+        let path = PathKey::from("nodes").join_key("on").join_index(1);
         let missing_child = path.clone().join_key("missing");
         for (graph, map) in [from_str, from_slice] {
             assert_eq!(graph.nodes["on"], ["first", "second"]);
@@ -68,12 +65,10 @@ mod path_map_tests {
         assert_eq!(config.user_id, "alice");
         assert_eq!(ignored, ["extra", "items"]);
         for key in ["extra", "items", "userId"] {
-            assert!(map.contains_exact(&PathKey::new().join_key(key)));
+            assert!(map.contains_exact(&PathKey::from(key)));
         }
-        let exact = map
-            .locations_exact(&PathKey::new().join_key("userId"))
-            .unwrap();
-        let rust_name = PathKey::new().join_key("user_id");
+        let exact = map.locations_exact(&PathKey::from("userId")).unwrap();
+        let rust_name = PathKey::from("user_id");
         assert_eq!(map.locations_for(&rust_name), Some(exact));
         assert_eq!(map.locations_exact(&rust_name), None);
         assert!(!map.contains_exact(&rust_name));
@@ -88,7 +83,7 @@ mod path_map_tests {
         })
         .unwrap();
         assert_eq!(settings["copy"].value["port"], 8080);
-        let copy = PathKey::new().join_key("copy");
+        let copy = PathKey::from("copy");
         let path = copy.clone().join_key("port");
         let port = map.locations_exact(&path).unwrap();
         assert_eq!(port.reference_location.line(), 4);
@@ -110,7 +105,7 @@ mod path_map_tests {
         })
         .unwrap();
         assert_eq!(config["retries"], "3");
-        let path = PathKey::new().join_key("retries");
+        let path = PathKey::from("retries");
         let key = map.key_locations_exact(&path).unwrap();
         let usage = key.reference_location;
         let definition = key.defined_location;
@@ -138,7 +133,7 @@ mod path_map_tests {
         })
         .unwrap();
         assert_eq!(config.port, 443);
-        let path = PathKey::new().join_key("port");
+        let path = PathKey::from("port");
         let key = map.key_locations_exact(&path).unwrap().reference_location;
         let value = map.locations_exact(&path).unwrap().reference_location;
         assert_eq!((key.line(), key.column()), (2, 1));
@@ -155,7 +150,7 @@ mod path_map_tests {
         })
         .unwrap();
         assert_eq!(config["ports"].1.as_deref(), Some("!tcp"));
-        let ports = PathKey::new().join_key("ports");
+        let ports = PathKey::from("ports");
         let second = map.locations_exact(&ports.clone().join_index(1)).unwrap();
         assert_eq!(second.defined_location.column(), 18);
         assert!(!map.contains_exact(&ports.join_key("tcp")));
@@ -172,7 +167,7 @@ mod path_map_tests {
         })
         .unwrap();
         assert_eq!(config["ports"].1, "public");
-        let first = PathKey::new().join_key("ports").join_index(0);
+        let first = PathKey::from("ports").join_index(0);
         let loc = map.locations_exact(&first).unwrap().defined_location;
         assert_eq!((loc.line(), loc.column()), (2, 5));
     }
@@ -187,7 +182,7 @@ mod path_map_tests {
         assert_eq!(config["server"]["retries"], 3);
         assert_eq!(config["server"]["port"], 443);
 
-        let server = PathKey::new().join_key("server");
+        let server = PathKey::from("server");
         let retries = server.clone().join_key("retries");
         let inherited = map.locations_exact(&retries).unwrap();
         let usage = inherited.reference_location;
@@ -222,7 +217,7 @@ mod path_map_tests {
         let root = map.locations_exact(&PathKey::new()).unwrap();
         assert_eq!(root.reference_location, root.defined_location);
         assert_eq!(root.defined_location.line(), 2);
-        let missing = PathKey::new().join_key("missing");
+        let missing = PathKey::from("missing");
         assert_eq!(map.locations_exact(&missing), None);
         assert_eq!(map.locations_for(&missing), Some(root));
     }
@@ -302,7 +297,7 @@ mod path_map_tests {
         .unwrap();
 
         assert_eq!(settings["copy"], "active");
-        let alias = map.locations_for(&PathKey::new().join_key("copy")).unwrap();
+        let alias = map.locations_for(&PathKey::from("copy")).unwrap();
         assert_eq!(alias.reference_location.line(), 2);
         assert_eq!(alias.defined_location.line(), 1);
     }

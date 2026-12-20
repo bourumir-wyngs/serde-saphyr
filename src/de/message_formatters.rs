@@ -1363,7 +1363,7 @@ mod tests {
         use crate::de_error::{ValidationIssue, ValidationSource};
         use crate::path_map::{PathKey, PathMap};
 
-        let path = PathKey::new().join_key("name");
+        let path = PathKey::from("name");
         let mut locations = PathMap::new();
         locations.insert(
             path.clone(),

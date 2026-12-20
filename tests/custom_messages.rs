@@ -14,10 +14,7 @@ use std::borrow::Cow;
 #[cfg(any(feature = "garde", feature = "validator"))]
 #[test]
 fn validation_issue_can_be_built_with_a_nested_path() {
-    let path = PathKey::new()
-        .join_key("items")
-        .join_index(2)
-        .join_key("name");
+    let path = PathKey::from("items").join_index(2).join_key("name");
     let params = vec![("min".to_owned(), "3".to_owned())];
 
     let issue = ValidationIssue::new(path.clone(), "length")

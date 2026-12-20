@@ -9,7 +9,7 @@ use validator::Validate as _;
 #[test]
 fn segments_preserve_order_and_distinguish_keys_from_indices() {
     assert!(PathKey::new().segments().next().is_none());
-    let path = PathKey::new().join_key("items").join_index(0).join_key("0");
+    let path = PathKey::from("items").join_index(0).join_key("0");
     let segments: Vec<(PathKind, &str)> = path.segments().collect();
     assert_eq!(
         segments,
@@ -19,7 +19,7 @@ fn segments_preserve_order_and_distinguish_keys_from_indices() {
             (PathKind::Key, "0")
         ]
     );
-    assert_ne!(PathKey::new().join_key("0"), PathKey::new().join_index(0));
+    assert_ne!(PathKey::from("0"), PathKey::new().join_index(0));
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,8 +75,7 @@ fn assert_accessors(error: &Error) {
         .expect("validation field location");
     assert_eq!(coordinates(alias.reference_location), (3, 18));
     assert_eq!(coordinates(alias.defined_location), (1, 18));
-    let yaml_path = PathKey::new()
-        .join_key("myItems")
+    let yaml_path = PathKey::from("myItems")
         .join_index(0)
         .join_key("displayName");
     assert_eq!(locations.locations_for(&yaml_path), Some(alias));
@@ -86,7 +85,7 @@ fn assert_accessors(error: &Error) {
         locations.locations_for(&path.clone().join_key("missing")),
         Some(alias)
     );
-    let parent = PathKey::new().join_key("my_items").join_index(0);
+    let parent = PathKey::from("my_items").join_index(0);
     let parent_location = locations.locations_for(&parent).expect("mapping location");
     assert_eq!(coordinates(parent_location.reference_location), (3, 5));
     assert_eq!(
@@ -100,7 +99,7 @@ fn assert_accessors(error: &Error) {
     assert_eq!(coordinates(root.reference_location), (1, 1));
     assert_eq!(root.defined_location, root.reference_location);
     assert_eq!(
-        locations.locations_for(&PathKey::new().join_key("absent").join_index(42)),
+        locations.locations_for(&PathKey::from("absent").join_index(42)),
         Some(root)
     );
 }
@@ -130,7 +129,7 @@ fn omitted_and_tilde_keys_have_distinct_validation_locations_after_merge() {
         panic!("expected validation error, got {error:?}");
     };
     for (key, line) in [("", 3), ("~", 4)] {
-        let path = PathKey::new().join_key(key).join_key("displayName");
+        let path = PathKey::from(key).join_key("displayName");
         assert_eq!(
             locations
                 .locations_for(&path)

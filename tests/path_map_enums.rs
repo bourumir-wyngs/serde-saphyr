@@ -28,7 +28,7 @@ fn coordinates(location: Location) -> (u64, u64) {
 
 #[test]
 fn variant_names_are_path_segments_only_when_written_as_keys() {
-    let connection = PathKey::new().join_key("connection");
+    let connection = PathKey::from("connection");
     let tcp = connection.clone().join_key("Tcp");
     for (yaml, payload, other, port) in [
         (
@@ -61,14 +61,14 @@ fn variant_names_are_path_segments_only_when_written_as_keys() {
             .unwrap();
         assert_eq!(coordinates(loc.defined_location), port);
         assert!(!paths.contains_exact(&other.clone().join_key("port")));
-        assert!(paths.contains_exact(&PathKey::new().join_key("timeout")));
+        assert!(paths.contains_exact(&PathKey::from("timeout")));
         assert!(!paths.contains_exact(&tcp.clone().join_key("timeout")));
     }
 }
 
 #[test]
 fn tuple_payload_preserves_alias_locations_in_live_and_replayed_sequences() {
-    let connection = PathKey::new().join_key("connection");
+    let connection = PathKey::from("connection");
     for (yaml, payload, alias) in [
         (
             "timeout: &n 30\nconnection:\n  Range: [*n, 80]\n",

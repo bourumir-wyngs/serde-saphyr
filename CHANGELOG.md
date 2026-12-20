@@ -8,6 +8,8 @@
   `locations_exact` to query recorded paths. `key_locations_exact` locates
   mapping keys separately from their values. `locations_exact_or_ancestor`
   finds the nearest recorded path without trying alternate spellings.
+- Start a path with a mapping key using `PathKey::from("servers")` or
+  `PathKey::from(key)` for an owned `String`. `PathKey::new()` still selects the root.
 - Path maps now record explicitly tagged scalar keys, including `!!timestamp`,
   `!!int` and `!!binary`.
 - Path recording now follows `Spanned<T>`, externally tagged enum payloads

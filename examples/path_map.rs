@@ -65,12 +65,9 @@ fn check(yaml: &str) -> Result<Vec<String>, Error> {
             continue;
         }
 
-        // Start at the document root. Use zero-based indices and the YAML
-        // spelling of each key, including the rename from max_replicas.
-        let path = PathKey::new()
-            .join_key("pools")
-            .join_index(i)
-            .join_key("maxReplicas");
+        // Start with the top-level YAML key, then add the zero-based pool
+        // index and the YAML spelling of the renamed max_replicas field.
+        let path = PathKey::from("pools").join_index(i).join_key("maxReplicas");
 
         // In this schema only an explicit null has a location when the field
         // is None. A fallback lookup here could mistake the pool for its field.

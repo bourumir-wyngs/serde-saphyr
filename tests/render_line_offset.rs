@@ -333,7 +333,7 @@ mod validation {
             let Error::ValidationError { locations, .. } = error else {
                 panic!("expected a validation error");
             };
-            let path = PathKey::new().join_key("b");
+            let path = PathKey::from("b");
             let key = locations
                 .key_locations_exact(&path)
                 .unwrap()
