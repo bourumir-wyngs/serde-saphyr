@@ -31,7 +31,6 @@ use crate::location::Locations;
 
 use std::borrow::{Borrow, Cow};
 use std::collections::HashMap;
-use std::mem;
 
 /// Kind of a segment returned by [`PathKey::segments`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -152,12 +151,8 @@ impl PathKey {
 
     /// Return this path extended with a sequence index.
     #[must_use]
-    pub fn join_index(mut self, index: usize) -> Self {
-        self.segments.push(PathSegment {
-            kind: PathKind::Index,
-            name: index.to_string(),
-        });
-        self
+    pub fn join_index(self, index: usize) -> Self {
+        self.join(index)
     }
 
     /// Iterate over this path's segments from the root toward the value.
@@ -177,17 +172,13 @@ impl PathKey {
     /// ]);
     /// ```
     pub fn segments(&self) -> impl Iterator<Item = (PathKind, &str)> {
-        self.iter_segments().map(|(kind, name)| (*kind, name))
+        self.segments
+            .iter()
+            .map(|seg| (seg.kind, seg.name.as_str()))
     }
 
     pub(crate) fn empty() -> Self {
         Self::new()
-    }
-
-    pub(crate) fn take(&mut self) -> Self {
-        Self {
-            segments: mem::take(&mut self.segments),
-        }
     }
 
     pub(crate) fn join<T: Into<PathSegment>>(mut self, seg: T) -> Self {
@@ -199,41 +190,16 @@ impl PathKey {
         self.segments.len()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.segments.is_empty()
-    }
-
-    pub(crate) fn leaf_string(&self) -> Option<String> {
-        self.segments.last().map(|seg| seg.name.clone())
-    }
-
-    pub(crate) fn truncate(&self, len: usize) -> Self {
-        Self {
-            segments: self.segments.iter().take(len).cloned().collect(),
-        }
-    }
-
-    pub(crate) fn parent(&self) -> Option<Self> {
-        let len = self.segments.len();
-        if len == 0 {
-            None
-        } else {
-            Some(self.truncate(len - 1))
-        }
-    }
-
-    fn iter_segments(&self) -> impl Iterator<Item = (&PathKind, &str)> {
-        self.segments
-            .iter()
-            .map(|seg| (&seg.kind, seg.name.as_str()))
+    fn leaf(&self) -> Option<&str> {
+        self.segments.last().map(|seg| seg.name.as_str())
     }
 }
 
 #[cfg(any(test, feature = "garde", feature = "validator"))]
-pub(crate) fn format_path_with_resolved_leaf(path: &PathKey, resolved_leaf: &str) -> String {
+fn format_path_with_resolved_leaf(path: &PathKey, resolved_leaf: Cow<'_, str>) -> String {
     // For a root path, the caller supplies its localized label as the resolved leaf.
-    if path.is_empty() {
-        return resolved_leaf.to_owned();
+    if path.segments.is_empty() {
+        return resolved_leaf.into_owned();
     }
     let mut out = String::new();
     let last_index = path.segments.len().saturating_sub(1);
@@ -250,7 +216,7 @@ pub(crate) fn format_path_with_resolved_leaf(path: &PathKey, resolved_leaf: &str
                     out.push('.');
                 }
                 if idx == last_index {
-                    out.push_str(resolved_leaf);
+                    out.push_str(&resolved_leaf);
                 } else {
                     out.push_str(&seg.name);
                 }
@@ -464,9 +430,9 @@ impl PathMap {
     ///     de.deserialize_with_path_map::<BTreeMap<String, Vec<String>>>()
     /// })?;
     /// let items = PathKey::new().join_key("items");
-    /// let missing = items.clone().join_index(2);
-    /// assert!(!map.contains_exact(&missing));
     /// let parent = map.locations_exact(&items).unwrap();
+    /// let missing = items.join_index(2);
+    /// assert!(!map.contains_exact(&missing));
     /// assert_eq!(map.locations_for(&missing), Some(parent));
     /// # Ok::<(), serde_saphyr::Error>(())
     /// ```
@@ -502,10 +468,12 @@ impl PathMap {
         l10n: &dyn crate::localizer::Localizer,
     ) -> (Locations, String) {
         let (locations, leaf) = self.resolve(path);
-        let label = leaf.unwrap_or_else(|| l10n.root_path_label().into_owned());
+        let label = leaf
+            .map(Cow::Borrowed)
+            .unwrap_or_else(|| l10n.root_path_label());
         (
             locations.unwrap_or(Locations::UNKNOWN),
-            format_path_with_resolved_leaf(path, &label),
+            format_path_with_resolved_leaf(path, label),
         )
     }
 
@@ -546,11 +514,13 @@ impl PathMap {
         self.map.insert(path, PathEntry { value, key });
     }
 
-    pub(crate) fn search(&self, path: &PathKey) -> Option<(Locations, String)> {
-        // 1) Direct lookup.
-        if let Some(loc) = self.locations_exact(path) {
-            let leaf = path.leaf_string()?;
-            return Some((loc, leaf));
+    fn search(&self, path: &[PathSegment]) -> Option<(&PathKey, &PathEntry)> {
+        // 1) Direct lookup. Only the empty path can match the root.
+        if let Some(found) = self.map.get_key_value(path) {
+            return Some(found);
+        }
+        if path.is_empty() {
+            return None;
         }
 
         // Multi-pass matching (more exact -> more fuzzy). Each pass succeeds only if it yields
@@ -578,63 +548,42 @@ impl PathMap {
 
     /// Location and leaf are independent. The root has no leaf, and an
     /// unrecorded field still has a name to display.
-    fn resolve(&self, path: &PathKey) -> (Option<Locations>, Option<String>) {
-        if let Some((locs, leaf)) = self.search(path) {
-            return (Some(locs), Some(leaf));
-        }
-
-        // Custom deserialization may reshape a subtree. Use the closest
-        // recorded ancestor but keep the reported field name.
-        let mut parent = path.parent();
-        while let Some(cur) = parent {
-            if let Some((locs, _)) = self.search(&cur) {
-                return (Some(locs), path.leaf_string());
+    fn resolve<'a>(&'a self, path: &'a PathKey) -> (Option<Locations>, Option<&'a str>) {
+        for len in (0..=path.len()).rev() {
+            if let Some((matched, entry)) = self.search(&path.segments[..len]) {
+                // Use the YAML spelling for a full match. An ancestor supplies
+                // only the location, so keep the missing field's own name.
+                let label = if len == path.len() { matched } else { path };
+                return (Some(entry.value), label.leaf());
             }
-            parent = cur.parent();
         }
-        (self.locations_exact(&PathKey::new()), path.leaf_string())
+        (None, path.leaf())
     }
 
     fn find_unique_by(
         &self,
-        target: &PathKey,
-        mut matches: impl FnMut(&PathKey, &PathKey) -> bool,
-    ) -> Option<(Locations, String)> {
-        if target.is_empty() {
-            return None;
-        }
-
-        let mut found: Option<(Locations, String)> = None;
-        for (candidate, entry) in &self.map {
-            if matches(target, candidate) {
-                if found.is_some() {
-                    return None; // ambiguous
-                }
-                found = Some((entry.value, candidate.leaf_string()?));
-            }
-        }
-        found
+        target: &[PathSegment],
+        matches: impl Fn(&PathSegment, &PathSegment) -> bool,
+    ) -> Option<(&PathKey, &PathEntry)> {
+        let mut candidates = self.map.iter().filter(|(candidate, _)| {
+            target.len() == candidate.len()
+                && target
+                    .iter()
+                    .zip(&candidate.segments)
+                    .all(|(a, b)| matches(a, b))
+        });
+        let found = candidates.next()?;
+        candidates.next().is_none().then_some(found)
     }
 }
 
-fn segments_equal_key_to_index_fallback(target: &PathKey, candidate: &PathKey) -> bool {
-    if target.len() != candidate.len() {
-        return false;
+fn segments_equal_key_to_index_fallback(target: &PathSegment, candidate: &PathSegment) -> bool {
+    // A derived map key can stand for a sequence index only if the whole
+    // path identifies one candidate. Never match an index to a mapping key.
+    if target.kind == PathKind::Key && candidate.kind == PathKind::Index {
+        return !target.name.is_empty() && !candidate.name.is_empty();
     }
-
-    target
-        .iter_segments()
-        .zip(candidate.iter_segments())
-        .all(|((tk, ts), (ck, cs))| match (tk, ck) {
-            (PathKind::Index, PathKind::Index) => ts == cs,
-            (PathKind::Key, PathKind::Key) => strip_raw_identifier_prefix(ts)
-                .eq_ignore_ascii_case(strip_raw_identifier_prefix(cs)),
-            // Fallback: treat a key segment in the target as matching an index segment in the
-            // candidate. This is intentionally loose; we rely on `find_unique_by` to reject
-            // ambiguous matches.
-            (PathKind::Key, PathKind::Index) => !ts.is_empty() && !cs.is_empty(),
-            (PathKind::Index, PathKind::Key) => false,
-        })
+    segments_equal_case_insensitive(target, candidate)
 }
 
 fn strip_raw_identifier_prefix(s: &str) -> &str {
@@ -642,22 +591,13 @@ fn strip_raw_identifier_prefix(s: &str) -> &str {
     s.strip_prefix("r#").unwrap_or(s)
 }
 
-fn segments_equal_case_insensitive(target: &PathKey, candidate: &PathKey) -> bool {
-    if target.len() != candidate.len() {
-        return false;
+fn segments_equal_case_insensitive(target: &PathSegment, candidate: &PathSegment) -> bool {
+    match (target.kind, candidate.kind) {
+        (PathKind::Index, PathKind::Index) => target.name == candidate.name,
+        (PathKind::Key, PathKind::Key) => strip_raw_identifier_prefix(&target.name)
+            .eq_ignore_ascii_case(strip_raw_identifier_prefix(&candidate.name)),
+        _ => false,
     }
-
-    target
-        .iter_segments()
-        .zip(candidate.iter_segments())
-        .all(|((tk, ts), (ck, cs))| {
-            tk == ck
-                && match tk {
-                    PathKind::Index => ts == cs,
-                    PathKind::Key => strip_raw_identifier_prefix(ts)
-                        .eq_ignore_ascii_case(strip_raw_identifier_prefix(cs)),
-                }
-        })
 }
 
 fn collapse_non_alnum_ascii_lower(s: &str) -> String {
@@ -670,24 +610,18 @@ fn collapse_non_alnum_ascii_lower(s: &str) -> String {
     out
 }
 
-fn segments_equal_collapsed_case_insensitive(target: &PathKey, candidate: &PathKey) -> bool {
-    if target.len() != candidate.len() {
-        return false;
+fn segments_equal_collapsed_case_insensitive(
+    target: &PathSegment,
+    candidate: &PathSegment,
+) -> bool {
+    match (target.kind, candidate.kind) {
+        (PathKind::Index, PathKind::Index) => target.name == candidate.name,
+        (PathKind::Key, PathKind::Key) => {
+            collapse_non_alnum_ascii_lower(strip_raw_identifier_prefix(&target.name))
+                == collapse_non_alnum_ascii_lower(strip_raw_identifier_prefix(&candidate.name))
+        }
+        _ => false,
     }
-
-    target
-        .iter_segments()
-        .zip(candidate.iter_segments())
-        .all(|((tk, ts), (ck, cs))| {
-            tk == ck
-                && match tk {
-                    PathKind::Index => ts == cs,
-                    PathKind::Key => {
-                        collapse_non_alnum_ascii_lower(strip_raw_identifier_prefix(ts))
-                            == collapse_non_alnum_ascii_lower(strip_raw_identifier_prefix(cs))
-                    }
-                }
-        })
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -774,24 +708,18 @@ fn tokenize_segment(s: &str) -> Vec<String> {
     tokens
 }
 
-fn segments_equal_tokenized_case_insensitive(target: &PathKey, candidate: &PathKey) -> bool {
-    if target.len() != candidate.len() {
-        return false;
+fn segments_equal_tokenized_case_insensitive(
+    target: &PathSegment,
+    candidate: &PathSegment,
+) -> bool {
+    match (target.kind, candidate.kind) {
+        (PathKind::Index, PathKind::Index) => target.name == candidate.name,
+        (PathKind::Key, PathKind::Key) => {
+            tokenize_segment(strip_raw_identifier_prefix(&target.name))
+                == tokenize_segment(strip_raw_identifier_prefix(&candidate.name))
+        }
+        _ => false,
     }
-
-    target
-        .iter_segments()
-        .zip(candidate.iter_segments())
-        .all(|((tk, ts), (ck, cs))| {
-            tk == ck
-                && match tk {
-                    PathKind::Index => ts == cs,
-                    PathKind::Key => {
-                        tokenize_segment(strip_raw_identifier_prefix(ts))
-                            == tokenize_segment(strip_raw_identifier_prefix(cs))
-                    }
-                }
-        })
 }
 
 pub(crate) struct PathRecorder {
@@ -846,7 +774,7 @@ mod tests {
         #[case] expected: &str,
     ) {
         assert_eq!(
-            format_path_with_resolved_leaf(&path, resolved_leaf),
+            format_path_with_resolved_leaf(&path, Cow::Borrowed(resolved_leaf)),
             expected
         );
     }
@@ -857,7 +785,22 @@ mod tests {
         let k = p2("gp", "a1");
         m.insert(k.clone(), locs(3, 7));
 
-        assert_eq!(m.search(&k), Some((locs(3, 7), "a1".to_string())));
+        assert_eq!(m.resolve(&k), (Some(locs(3, 7)), Some("a1")));
+    }
+
+    #[test]
+    fn fuzzy_ancestor_supplies_the_location_but_keeps_the_missing_leaf() {
+        let mut map = PathMap::new();
+        map.insert(PathKey::new(), locs(1, 1));
+        map.insert(p2("config", "serverList"), locs(2, 3));
+
+        let servers = p2("config", "server_list");
+        assert_eq!(
+            map.resolve(&servers),
+            (Some(locs(2, 3)), Some("serverList"))
+        );
+        let missing = servers.join_index(1).join_key("http_port");
+        assert_eq!(map.resolve(&missing), (Some(locs(2, 3)), Some("http_port")));
     }
 
     #[test]
@@ -904,8 +847,8 @@ mod tests {
         m.insert(p2("opwKinematics", "a1"), locs(10, 2));
 
         assert_eq!(
-            m.search(&p2("OPWKINEMATICS", "A1")),
-            Some((locs(10, 2), "a1".to_string()))
+            m.resolve(&p2("OPWKINEMATICS", "A1")),
+            (Some(locs(10, 2)), Some("a1"))
         );
     }
 
@@ -915,7 +858,7 @@ mod tests {
         m.insert(p2("FOO", "bar"), locs(1, 1));
         m.insert(p2("foo", "bar"), locs(2, 2));
 
-        assert_eq!(m.search(&p2("Foo", "BAR")), None);
+        assert_eq!(m.resolve(&p2("Foo", "BAR")), (None, Some("BAR")));
     }
 
     #[test]
@@ -924,8 +867,8 @@ mod tests {
         m.insert(p2("userId", "a1"), locs(5, 9));
 
         assert_eq!(
-            m.search(&p2("user_id", "a1")),
-            Some((locs(5, 9), "a1".to_string()))
+            m.resolve(&p2("user_id", "a1")),
+            (Some(locs(5, 9)), Some("a1"))
         );
     }
 
@@ -936,16 +879,16 @@ mod tests {
         m.insert(p2("user-id", "a1"), locs(7, 3));
 
         assert_eq!(
-            m.search(&p2("user.id", "a1")),
-            Some((locs(7, 3), "a1".to_string()))
+            m.resolve(&p2("user.id", "a1")),
+            (Some(locs(7, 3)), Some("a1"))
         );
         assert_eq!(
-            m.search(&p2("user id", "a1")),
-            Some((locs(7, 3), "a1".to_string()))
+            m.resolve(&p2("user id", "a1")),
+            (Some(locs(7, 3)), Some("a1"))
         );
         assert_eq!(
-            m.search(&p2("UserID", "a1")),
-            Some((locs(7, 3), "a1".to_string()))
+            m.resolve(&p2("UserID", "a1")),
+            (Some(locs(7, 3)), Some("a1"))
         );
     }
 
@@ -955,8 +898,8 @@ mod tests {
         m.insert(p2("sha_256_sum", "a1"), locs(9, 4));
 
         assert_eq!(
-            m.search(&p2("sha256Sum", "a1")),
-            Some((locs(9, 4), "a1".to_string()))
+            m.resolve(&p2("sha256Sum", "a1")),
+            (Some(locs(9, 4)), Some("a1"))
         );
     }
 
@@ -966,8 +909,8 @@ mod tests {
         m.insert(p2("http_server", "a1"), locs(11, 2));
 
         assert_eq!(
-            m.search(&p2("HTTPServer", "a1")),
-            Some((locs(11, 2), "a1".to_string()))
+            m.resolve(&p2("HTTPServer", "a1")),
+            (Some(locs(11, 2)), Some("a1"))
         );
     }
 
@@ -979,10 +922,7 @@ mod tests {
         m.insert(p2("a_bc", "x"), locs(2, 2));
 
         // Target tokenizes to ["ab","c"], so we should pick only the first.
-        assert_eq!(
-            m.search(&p2("abC", "x")),
-            Some((locs(1, 1), "x".to_string()))
-        );
+        assert_eq!(m.resolve(&p2("abC", "x")), (Some(locs(1, 1)), Some("x")));
     }
 
     #[test]
@@ -993,8 +933,8 @@ mod tests {
         // Tokenization for "userId" yields ["user","id"], while "userid" yields ["userid"].
         // So token pass does not match; collapsed pass should still bridge it.
         assert_eq!(
-            m.search(&p2("userId", "a1")),
-            Some((locs(12, 6), "a1".to_string()))
+            m.resolve(&p2("userId", "a1")),
+            (Some(locs(12, 6)), Some("a1"))
         );
     }
 
@@ -1006,7 +946,7 @@ mod tests {
 
         // Target tokenizes to ["abc"], so the token pass does not match either candidate.
         // Collapsed("abc") == "abc" matches both candidates, so the result must be ambiguous.
-        assert_eq!(m.search(&p2("abc", "x")), None);
+        assert_eq!(m.resolve(&p2("abc", "x")), (None, Some("x")));
     }
 
     #[test]
@@ -1016,8 +956,8 @@ mod tests {
         m.insert(PathKey::empty().join("myField"), locs(1, 10));
 
         assert_eq!(
-            m.search(&PathKey::empty().join("my_field")),
-            Some((locs(1, 10), "myField".to_string()))
+            m.resolve(&PathKey::empty().join("my_field")),
+            (Some(locs(1, 10)), Some("myField"))
         );
     }
 
@@ -1028,8 +968,8 @@ mod tests {
         m.insert(PathKey::empty().join("type"), locs(9, 3));
 
         assert_eq!(
-            m.search(&PathKey::empty().join("r#type")),
-            Some((locs(9, 3), "type".to_string()))
+            m.resolve(&PathKey::empty().join("r#type")),
+            (Some(locs(9, 3)), Some("type"))
         );
     }
 
@@ -1037,11 +977,11 @@ mod tests {
     fn search_handles_index_segments() {
         let mut m = PathMap::new();
         let path = PathKey::empty().join("items").join(2usize).join("name");
-        m.insert(path.clone(), locs(5, 8));
+        m.insert(path, locs(5, 8));
 
         assert_eq!(
-            m.search(&PathKey::empty().join("items").join(2usize).join("name")),
-            Some((locs(5, 8), "name".to_string()))
+            m.resolve(&PathKey::empty().join("items").join(2usize).join("name")),
+            (Some(locs(5, 8)), Some("name"))
         );
     }
 }

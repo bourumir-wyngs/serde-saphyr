@@ -946,6 +946,24 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         Ok(None)
     }
 
+    /// Deserialize a child using `seed`, attaching its alias use and definition
+    /// locations to visitor errors. Return lookahead errors to the caller too,
+    /// so it can pop the child's path even if property expansion fails.
+    fn deserialize_subtree_seed<T>(
+        mut self,
+        seed: T,
+        alias_reference_location: Option<Location>,
+        defined_location: Location,
+    ) -> Result<T::Value, Error>
+    where
+        T: de::DeserializeSeed<'de>,
+    {
+        let redaction_ctx = self.peek_scalar_redaction_ctx()?;
+        with_subtree_redaction(redaction_ctx, || seed.deserialize(self)).map_err(|e| {
+            attach_alias_locations_if_missing(e, alias_reference_location, defined_location)
+        })
+    }
+
     #[cfg(feature = "path_map")]
     pub(crate) fn new_with_path_recorder(
         ev: &'e mut dyn Events<'de>,
@@ -1960,52 +1978,32 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 let mut item_comments = std::mem::take(&mut self.pending_first_element_comments);
                 self.ev.append_sequence_item_comments(&mut item_comments)?;
 
-                #[cfg(feature = "path_map")]
-                {
-                    if let Some(recorder) = self.path_recorder.as_deref_mut() {
-                        let prev = recorder.current.take();
-                        let now = prev.clone().join(self.idx);
-                        recorder.current = now.clone();
-                        recorder.map.insert(
-                            now,
-                            Locations {
-                                reference_location,
-                                defined_location,
-                            },
-                        );
-
-                        let mut de =
-                            YamlDeserializer::new_with_path_recorder(self.ev, self.cfg, recorder);
-                        de.pending_comments = item_comments;
-                        let redaction_ctx = de.peek_scalar_redaction_ctx()?;
-                        let res = with_subtree_redaction(redaction_ctx, || seed.deserialize(de))
-                            .map(Some)
-                            .map_err(|e| {
-                                attach_alias_locations_if_missing(
-                                    e,
-                                    alias_reference_location,
-                                    defined_location,
-                                )
-                            });
-
-                        recorder.current = prev;
-                        self.idx += 1;
-                        return res;
-                    }
-                }
-
                 let mut de = YamlDeserializer::new(self.ev, self.cfg);
                 de.pending_comments = item_comments;
-                let redaction_ctx = de.peek_scalar_redaction_ctx()?;
-                with_subtree_redaction(redaction_ctx, || seed.deserialize(de))
-                    .map(Some)
-                    .map_err(|e| {
-                        attach_alias_locations_if_missing(
-                            e,
-                            alias_reference_location,
+
+                #[cfg(feature = "path_map")]
+                if let Some(recorder) = self.path_recorder.as_deref_mut() {
+                    recorder.current.segments.push(self.idx.into());
+                    recorder.map.insert(
+                        recorder.current.clone(),
+                        Locations {
+                            reference_location,
                             defined_location,
-                        )
-                    })
+                        },
+                    );
+                    de.path_recorder = Some(recorder);
+                }
+
+                let result =
+                    de.deserialize_subtree_seed(seed, alias_reference_location, defined_location);
+
+                #[cfg(feature = "path_map")]
+                if let Some(recorder) = self.path_recorder.as_deref_mut() {
+                    recorder.current.segments.pop();
+                    self.idx += 1;
+                }
+
+                result.map(Some)
             }
         }
 
@@ -2726,16 +2724,11 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             de.pending_comments = field_comments;
                             de.pending_value_separator_comments = value_separator_comments;
                             de.pending_value_comments = value_comments;
-                            let redaction_ctx = de.peek_scalar_redaction_ctx()?;
-                            let res =
-                                with_subtree_redaction(redaction_ctx, || seed.deserialize(de))
-                                    .map_err(|e| {
-                                        attach_alias_locations_if_missing(
-                                            e,
-                                            alias_reference_location,
-                                            defined_location,
-                                        )
-                                    });
+                            let res = de.deserialize_subtree_seed(
+                                seed,
+                                alias_reference_location,
+                                defined_location,
+                            );
                             recorder.current.segments.pop();
                             return res;
                         }
@@ -2745,14 +2738,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     de.pending_comments = field_comments;
                     de.pending_value_separator_comments = value_separator_comments;
                     de.pending_value_comments = value_comments;
-                    let redaction_ctx = de.peek_scalar_redaction_ctx()?;
-                    with_subtree_redaction(redaction_ctx, || seed.deserialize(de)).map_err(|e| {
-                        attach_alias_locations_if_missing(
-                            e,
-                            alias_reference_location,
-                            defined_location,
-                        )
-                    })
+                    de.deserialize_subtree_seed(seed, alias_reference_location, defined_location)
                 } else {
                     let in_key = if let Some(entry) = &self.tag_entry {
                         // The synthetic tag key consumed no YAML event. The payload still
@@ -2797,16 +2783,11 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             de.pending_comments = field_comments;
                             de.pending_value_separator_comments = value_separator_comments;
                             de.pending_value_comments = value_comments;
-                            let redaction_ctx = de.peek_scalar_redaction_ctx()?;
-                            let res =
-                                with_subtree_redaction(redaction_ctx, || seed.deserialize(de))
-                                    .map_err(|e| {
-                                        attach_alias_locations_if_missing(
-                                            e,
-                                            alias_reference_location,
-                                            defined_location,
-                                        )
-                                    });
+                            let res = de.deserialize_subtree_seed(
+                                seed,
+                                alias_reference_location,
+                                defined_location,
+                            );
                             recorder.current.segments.pop();
                             return res;
                         }

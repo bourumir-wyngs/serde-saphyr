@@ -460,6 +460,47 @@ fn rejected_map_start_does_not_record_a_mapping_location() {
 
 #[cfg(feature = "path_map")]
 #[test]
+fn failed_sequence_element_restores_the_parent_path() {
+    use super::live_events::LiveEvents;
+    use super::path_map::{PathKey, PathRecorder};
+    use serde::Deserialize;
+
+    let opts = Options::default();
+    let cfg = Cfg::from_options(&opts);
+    let mut events = LiveEvents::from_str("[[1], [2, invalid]]", opts);
+    let mut paths = PathRecorder::new();
+    paths.current = PathKey::new().join_key("rows");
+    let de = super::YamlDeserializer::new_with_path_recorder(&mut events, cfg, &mut paths);
+    assert!(Vec::<Vec<u8>>::deserialize(de).is_err());
+
+    let rows = PathKey::new().join_key("rows");
+    assert_eq!(paths.current, rows);
+    assert!(paths.map.contains_exact(&rows.join_index(1).join_index(1)));
+}
+
+#[cfg(all(feature = "path_map", feature = "properties"))]
+#[test]
+fn missing_property_in_sequence_mapping_restores_the_parent_path() {
+    use super::live_events::LiveEvents;
+    use super::path_map::{PathKey, PathRecorder};
+    use serde::Deserialize;
+    use std::collections::HashMap;
+
+    let opts = Options::default().with_properties(HashMap::new());
+    let cfg = Cfg::from_options(&opts);
+    let mut events = LiveEvents::from_str("- name: ${MISSING}\n", opts);
+    let mut paths = PathRecorder::new();
+    let de = super::YamlDeserializer::new_with_path_recorder(&mut events, cfg, &mut paths);
+    let err = Vec::<HashMap<String, String>>::deserialize(de).unwrap_err();
+    assert!(matches!(
+        err.without_snippet(),
+        Error::UnresolvedProperty { .. }
+    ));
+    assert_eq!(paths.current, PathKey::new());
+}
+
+#[cfg(feature = "path_map")]
+#[test]
 fn local_tags_as_maps_records_payload_locations() {
     use super::live_events::LiveEvents;
     use super::path_map::{PathKey, PathRecorder};
