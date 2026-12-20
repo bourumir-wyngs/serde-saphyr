@@ -2869,6 +2869,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn callback_error_line_offset_accounts_for_both_locations() {
+        let early = Location::new(10, 1);
+        let late = Location::new(20, 1);
+        let limit = u64::from(u32::MAX);
+
+        for (reference_location, defined_location) in [(early, late), (late, early)] {
+            let error = Error::from_source(std::io::Error::other("callback failed"))
+                .with_locations(Some(Locations {
+                    reference_location,
+                    defined_location,
+                }));
+
+            assert_eq!(render_line_offset(&error, limit), limit - 22);
+            assert_eq!(render_line_offset(&error, 5), 5);
+        }
+    }
+
+    #[test]
     fn message_sanitizer_is_selective_and_idempotent() {
         let clean = Cow::Borrowed("quotes: '\"', slash: \\, Unicode: ☃");
         let sanitized = sanitize_message_text(clean.clone());

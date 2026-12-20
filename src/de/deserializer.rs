@@ -3405,3 +3405,125 @@ mod tests {
         assert_eq!(value, Cow::Borrowed("${MISSING}"));
     }
 }
+
+#[cfg(all(test, feature = "path_map"))]
+mod path_map_coverage_tests {
+    use super::*;
+    use crate::path_map::PathKey;
+    use serde::Deserialize;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn complex_keys_do_not_record_paths_for_their_values() {
+        #[derive(Deserialize)]
+        struct Config {
+            complex: BTreeMap<Vec<u8>, BTreeMap<String, u8>>,
+            regular: u8,
+        }
+
+        let yaml = "complex:\n  ? [1, 2]\n  : {leaf: 7}\nregular: 9\n";
+        let (config, paths) = crate::with_deserializer_from_str(yaml, |de| {
+            de.deserialize_with_path_map::<Config>()
+        })
+        .unwrap();
+
+        assert_eq!(config.complex[&vec![1, 2]]["leaf"], 7);
+        assert_eq!(config.regular, 9);
+        let complex = PathKey::from("complex");
+        assert!(paths.contains_exact(&complex));
+        assert!(!paths.contains_exact(&complex.join_key("leaf")));
+        let regular = PathKey::from("regular");
+        let value = paths.locations_exact(&regular).unwrap().defined_location;
+        assert_eq!((value.line(), value.column()), (4, 10));
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    enum Choice {
+        Unit,
+        Number(u8),
+    }
+
+    #[test]
+    fn sequence_without_matching_variant_is_not_an_enum() {
+        for yaml in ["[7]", "!Unknown [7]"] {
+            let error = crate::with_deserializer_from_str(yaml, |de| {
+                de.deserialize_with_path_map::<Choice>()
+            })
+            .unwrap_err();
+            assert!(matches!(
+                error.without_snippet(),
+                Error::ExternallyTaggedEnumExpectedScalarOrMapping { .. }
+            ));
+        }
+
+        let (value, paths) = crate::with_deserializer_from_str("Number: 7", |de| {
+            de.deserialize_with_path_map::<Choice>()
+        })
+        .unwrap();
+        assert_eq!(value, Choice::Number(7));
+        assert!(paths.contains_exact(&PathKey::from("Number")));
+    }
+
+    fn replay(events: Vec<Ev<'static>>) -> ReplayEvents<'static> {
+        ReplayEvents::new(
+            events,
+            #[cfg(feature = "properties")]
+            PropertyInterpolation::new(None, PropertySyntax::Braced, None),
+        )
+    }
+
+    fn scalar(value: &'static str, location: Location) -> Ev<'static> {
+        Ev::Scalar {
+            value: Cow::Borrowed(value),
+            tag: SfTag::None,
+            raw_tag: None,
+            original_tag: None,
+            style: ScalarStyle::plain(),
+            anchor: 0,
+            location,
+        }
+    }
+
+    #[test]
+    fn replayed_null_is_a_real_node_with_a_root_path() {
+        let location = Location::new(3, 5);
+        let mut events = replay(vec![scalar("null", location)]);
+        let cfg = Cfg::from_options(&crate::Options::default());
+        let (value, paths) = YamlDeserializer::new(&mut events, cfg)
+            .deserialize_with_path_map::<Option<u8>>()
+            .unwrap();
+
+        assert_eq!(value, None);
+        let root = paths.locations_exact(&PathKey::new()).unwrap();
+        assert_eq!(root.reference_location, location);
+        assert_eq!(root.defined_location, location);
+        assert!(events.peek().unwrap().is_none());
+    }
+
+    #[test]
+    fn truncated_enum_replay_reports_eof_at_the_variant_key() {
+        let location = Location::new(2, 3);
+        // The parser normally supplies a value and a mapping end. A deliberately
+        // truncated replay exercises the defensive EOF handling of both payload kinds.
+        for variant in ["Unit", "Number"] {
+            let mut events = replay(vec![
+                Ev::MapStart {
+                    anchor: 0,
+                    tag: SfTag::None,
+                    raw_tag: None,
+                    location: Location::new(1, 1),
+                },
+                scalar(variant, location),
+            ]);
+            let cfg = Cfg::from_options(&crate::Options::default());
+            let error = YamlDeserializer::new(&mut events, cfg)
+                .deserialize_with_path_map::<Choice>()
+                .unwrap_err();
+
+            assert!(matches!(
+                error.without_snippet(),
+                Error::Eof { location: actual } if *actual == location
+            ));
+        }
+    }
+}
