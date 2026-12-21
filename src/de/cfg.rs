@@ -87,6 +87,8 @@ impl Cfg {
 mod tests {
     use super::*;
 
+    // This guards the layout of Cfg alone. To compare recursive deserialization
+    // costs at the same depth, run `cargo bench --bench yaml -- deep_nesting`.
     #[test]
     fn cfg_stays_compact() {
         let bytes = size_of::<Cfg>();
