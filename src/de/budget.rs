@@ -561,8 +561,8 @@ pub enum EnforcingPolicy {
 }
 
 impl EnforcingPolicy {
-    pub(crate) fn is_all_content(&self) -> bool {
-        *self == Self::AllContent
+    fn resets_per_document(self) -> bool {
+        matches!(self, Self::PerDocument | Self::PerDocumentCounting)
     }
 
     /// Preserve unbounded document counts for existing reader iterators.
@@ -742,7 +742,7 @@ impl BudgetEnforcer {
                 self.observe_alias_event(true)?;
             }
             Event::DocumentStart { .. } => {
-                if !self.scope.is_all_content() {
+                if self.scope.resets_per_document() {
                     self.finalize_document()?;
                     self.report.reset();
                     self.defined_anchors.clear();
@@ -1025,7 +1025,7 @@ impl BudgetEnforcer {
         if let Some(breach) = self.report.breached.as_ref() {
             return Err(breach.clone());
         }
-        if !self.scope.is_all_content() {
+        if self.scope.resets_per_document() {
             self.check_post_scan_heuristics()?;
         }
         Ok(())

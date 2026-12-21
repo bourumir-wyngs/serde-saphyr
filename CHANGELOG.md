@@ -7,6 +7,7 @@
   and ignores `max_documents`. `PerDocumentCounting` resets the same limits
   and enforces `max_documents` across the stream, including skipped documents.
   Reader iterators also accept `PerDocumentCounting`. Defaults are unchanged.
+  The serialized layout of `Options` is unchanged. Set the scope in Rust after loading it.
 
 - Added `Deserializer::with_path_map` and `deserialize_with_path_map` for
   one-pass deserialization with YAML locations. Enable `path_map` directly or

@@ -771,10 +771,10 @@ stays at zero."
     /// Reader iterators use [`EnforcingPolicy::PerDocument`] unless you explicitly
     /// select [`EnforcingPolicy::PerDocumentCounting`]. Single-document APIs ignore
     /// this option.
-    #[cfg_attr(
-        feature = "serde_derived_types",
-        serde(default, skip_serializing_if = "EnforcingPolicy::is_all_content")
-    )]
+    ///
+    /// This runtime setting is skipped when serializing or deserializing `Options`
+    /// to preserve the existing field layout. Set it after loading options.
+    #[cfg_attr(feature = "serde_derived_types", serde(skip))]
     pub budget_scope: EnforcingPolicy,
 }
 
@@ -1301,22 +1301,19 @@ mod tests {
 
     #[cfg(feature = "serde_derived_types")]
     #[test]
-    fn budget_scope_round_trips_and_defaults_for_older_options() {
-        let json = serde_json::to_value(Options::default()).unwrap();
+    fn budget_scope_preserves_serialized_options_layout() {
+        let scope = EnforcingPolicy::PerDocumentCounting;
+        let options = crate::options! { budget_scope: scope };
+        let json = serde_json::to_value(options).unwrap();
         assert!(json.get("budget_scope").is_none());
-        let legacy: Options = serde_json::from_value(json).unwrap();
-        assert_eq!(legacy.budget_scope, EnforcingPolicy::AllContent);
+        assert_eq!(json, serde_json::to_value(Options::default()).unwrap());
+        let restored: Options = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.budget_scope, EnforcingPolicy::AllContent);
 
-        for (scope, name) in [
-            (EnforcingPolicy::PerDocument, "per_document"),
-            (EnforcingPolicy::PerDocumentCounting, "per_document_counting"),
-        ] {
-            let options = crate::options! { budget_scope: scope };
-            let json = serde_json::to_value(options).unwrap();
-            assert_eq!(json["budget_scope"], name);
-            let restored: Options = serde_json::from_value(json).unwrap();
-            assert_eq!(restored.budget_scope, scope);
-        }
+        let value = serde_json::to_value(scope).unwrap();
+        assert_eq!(value, "per_document_counting");
+        let restored: EnforcingPolicy = serde_json::from_value(value).unwrap();
+        assert_eq!(restored, scope);
     }
 
     #[cfg(feature = "serde_derived_types")]
