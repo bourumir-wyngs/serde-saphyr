@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-- Set `Options::budget_scope` to `budget::EnforcingPolicy::PerDocument` to
-  apply structural limits separately to each YAML document in a string or
-  byte slice. This ignores `max_documents` and preserves borrowing. The
-  default remains `AllContent`. Reader iterators keep their existing behavior.
+- Added `Options::budget_scope` for multi-document strings and byte slices.
+  `EnforcingPolicy::PerDocument` resets structural limits for each document
+  and ignores `max_documents`. `PerDocumentCounting` resets the same limits
+  and enforces `max_documents` across the stream, including skipped documents.
+  Reader iterators also accept `PerDocumentCounting`. Defaults are unchanged.
 
 - Added `Deserializer::with_path_map` and `deserialize_with_path_map` for
   one-pass deserialization with YAML locations. Enable `path_map` directly or

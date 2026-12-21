@@ -673,28 +673,36 @@ fn main() {
 
 Fuzzing shows that certain adversarial inputs can make YAML parsers consume excessive time or memory, enabling denial-of-service scenarios. To counter this, `serde-saphyr` offers a configurable [`Budget`](https://docs.rs/serde-saphyr/latest/serde_saphyr/budget/struct.Budget.html), available through [`Options`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Options.html). It accounts for parser events, retained copies used to replay anchors, and property-interpolation depth and work. Defaults are intentionally quite permissive; tighten them when you know your input shape, or disable the budget if you only parse YAML you generate yourself.
 
-By default, multi-document strings and byte slices share one budget
-(`EnforcingPolicy::AllContent`). To load many small documents while limiting
-each one individually, set `Options::budget_scope` to `PerDocument`.
+Multi-document strings and byte slices share one budget by default.
+Use `Options::budget_scope` to choose how limits apply to a stream of documents.
+
+| `EnforcingPolicy` | Nodes, events and scalar bytes | `max_documents` |
+| --- | --- | --- |
+| `AllContent` (default for strings and byte slices) | Whole input | Enforced |
+| `PerDocument` (default for reader iterators) | Each document | Ignored |
+| `PerDocumentCounting` | Each document | Enforced across the stream |
+
+For example, allow up to two documents with one node each while borrowing
+both strings from the input.
 
 ```rust
 use serde_saphyr::{budget::EnforcingPolicy, from_multiple_with_options, options};
 
 let options = options! {
-    budget_scope: EnforcingPolicy::PerDocument,
-    budget: serde_saphyr::budget! { max_nodes: 1 },
+    budget_scope: EnforcingPolicy::PerDocumentCounting,
+    budget: serde_saphyr::budget! { max_nodes: 1, max_documents: 2 },
 };
 let values = from_multiple_with_options::<&str>("red\n---\nblue", options).unwrap();
 assert_eq!(values, ["red", "blue"]);
 ```
 
-`PerDocument` resets node, event and scalar byte counters at each document
-and ignores `max_documents`. The output collection still grows with the
-number of values. Property interpolation work remains cumulative.
+The document count includes empty and null documents even when the deserializer
+skips them. With `PerDocument`, the output collection can grow without a count
+limit. Property interpolation work remains cumulative in all modes.
 
-Single-document APIs always use `AllContent`. Reader iterators always use
-`PerDocument` and parse incrementally. `read` allows an unlimited input size,
-while `read_with_options` honors `max_reader_input_bytes` across the stream.
+Single-document APIs always use `AllContent`. Reader iterators use `PerDocument`
+unless you explicitly select `PerDocumentCounting`. The `read` iterator has no
+input byte cap. `read_with_options` honors `max_reader_input_bytes` across the stream.
 
 To find the typical budget requirements for your file, use our [web demo](https://verdanta.tech/yva/) or run the `main()` executable of this library, providing a YAML file path as a program parameter. You can also fetch the budget programmatically by registering a closure with [`Options::with_budget_report`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Options.html#method.with_budget_report).
 

@@ -21,7 +21,7 @@
 //! injecting previously recorded buffers; normal parsing continues after the
 //! injection is exhausted.
 
-use crate::budget::{BudgetEnforcer, EnforcingPolicy};
+use crate::budget::{BudgetBreach, BudgetEnforcer, EnforcingPolicy};
 
 #[cfg(not(feature = "include"))]
 use crate::buffered_input::ReaderInput;
@@ -2050,8 +2050,14 @@ impl LiveEvents<'_> {
             self.last_location = location;
 
             if let Some(ref mut budget) = self.budget
-                && budget.observe(&raw).is_err()
+                && let Err(breach) = budget.observe(&raw)
             {
+                // A document limit belongs to the next document, whose error
+                // must still be returned after the previous deserialization failed.
+                if matches!(breach, BudgetBreach::Documents { .. }) {
+                    self.stream_state = StreamState::Finished;
+                    return Err(budget_error(breach).with_location(location));
+                }
                 // A breach while draining stops the iterator after the original error.
                 return Ok(false);
             }

@@ -229,9 +229,10 @@ pub struct Budget {
     ///
     /// Default: 24
     pub max_inclusion_depth: u32,
-    /// Maximum number of YAML documents in the stream.
+    /// Maximum number of YAML documents in the stream, including empty and null documents.
     ///
-    /// Default: 1,024. If the budget scope is "per document", this is ignored.
+    /// Default: 1,024. Enforced by [`EnforcingPolicy::AllContent`] and
+    /// [`EnforcingPolicy::PerDocumentCounting`]. Ignored by [`EnforcingPolicy::PerDocument`].
     pub max_documents: usize,
     /// Maximum number of *nodes* (SequenceStart/MappingStart/Scalar).
     ///
@@ -490,8 +491,8 @@ pub struct BudgetReport {
     #[cfg_attr(feature = "serde_derived_types", serde(default))]
     pub recorded_anchor_bytes: usize,
 
-    /// Number of YAML documents counted under [`EnforcingPolicy::AllContent`].
-    /// [`EnforcingPolicy::PerDocument`] leaves this at zero.
+    /// Document starts observed, including skipped documents and the first one
+    /// over the limit. [`EnforcingPolicy::PerDocument`] leaves this at zero.
     pub documents: usize,
 
     /// Total number of nodes encountered (scalars + sequence starts + mapping starts).
@@ -537,9 +538,8 @@ impl BudgetReport {
 
 /// Scope over which YAML budget counters are enforced.
 ///
-/// For multi-document strings and byte slices, select the scope with
-/// [`Options::budget_scope`](crate::Options::budget_scope). Single-document APIs always
-/// use [`Self::AllContent`] and streaming reader iterators always use [`Self::PerDocument`].
+/// [`Options::budget_scope`](crate::Options::budget_scope) selects the policy for
+/// multi-document input. Single-document APIs always use [`Self::AllContent`].
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[cfg_attr(
@@ -555,6 +555,23 @@ pub enum EnforcingPolicy {
     /// [`Budget::max_documents`] is ignored. Reader input bytes and property
     /// interpolation work remain cumulative across the stream.
     PerDocument,
+    /// Like [`Self::PerDocument`], but count document starts across the stream
+    /// and enforce [`Budget::max_documents`], including empty and null documents.
+    PerDocumentCounting,
+}
+
+impl EnforcingPolicy {
+    pub(crate) fn is_all_content(&self) -> bool {
+        *self == Self::AllContent
+    }
+
+    /// Preserve unbounded document counts for existing reader iterators.
+    pub(crate) fn for_reader_iterator(self) -> Self {
+        match self {
+            Self::AllContent | Self::PerDocument => Self::PerDocument,
+            Self::PerDocumentCounting => Self::PerDocumentCounting,
+        }
+    }
 }
 
 /// Stateful helper that enforces a [`Budget`] while consuming a stream of [`Event`]s.
@@ -725,15 +742,16 @@ impl BudgetEnforcer {
                 self.observe_alias_event(true)?;
             }
             Event::DocumentStart { .. } => {
-                if self.scope == EnforcingPolicy::PerDocument {
+                if !self.scope.is_all_content() {
                     self.finalize_document()?;
                     self.report.reset();
                     self.defined_anchors.clear();
                     // Syntax recovery can abandon collections without emitting their end events.
                     self.depth = 0;
                     self.containers.clear();
-                } else {
-                    self.report.documents += 1;
+                }
+                if self.scope != EnforcingPolicy::PerDocument {
+                    self.report.documents = self.report.documents.saturating_add(1);
                     if self.report.documents > self.budget.max_documents {
                         return Err(BudgetBreach::Documents {
                             documents: self.report.documents,
@@ -1007,7 +1025,7 @@ impl BudgetEnforcer {
         if let Some(breach) = self.report.breached.as_ref() {
             return Err(breach.clone());
         }
-        if self.scope == EnforcingPolicy::PerDocument {
+        if !self.scope.is_all_content() {
             self.check_post_scan_heuristics()?;
         }
         Ok(())

@@ -759,16 +759,22 @@ stays at zero."
     #[cfg_attr(feature = "serde_derived_types", serde(default))]
     pub block_scalar_indent_at_least_one: bool,
 
-    /// Budget scope for multi-document strings and UTF-8 byte slices, including
-    /// the validation variants. Defaults to [`EnforcingPolicy::AllContent`].
+    /// Budget scope for multi-document input, including validation variants.
+    /// Strings and byte slices default to [`EnforcingPolicy::AllContent`].
     ///
-    /// [`EnforcingPolicy::PerDocument`] resets structural limits for each document
-    /// and ignores [`Budget::max_documents`]. The output collection can still grow
-    /// with the number of documents. The final budget report describes the last
-    /// or failing document.
+    /// Both per-document policies reset structural limits for each document.
+    /// [`EnforcingPolicy::PerDocumentCounting`] also enforces [`Budget::max_documents`]
+    /// across the stream. [`EnforcingPolicy::PerDocument`] ignores the document count,
+    /// so the output collection can grow without a count limit. In both modes the
+    /// final report's structural counters describe the last or failing document.
     ///
-    /// Single-document APIs and streaming reader iterators ignore this option.
-    #[cfg_attr(feature = "serde_derived_types", serde(default))]
+    /// Reader iterators use [`EnforcingPolicy::PerDocument`] unless you explicitly
+    /// select [`EnforcingPolicy::PerDocumentCounting`]. Single-document APIs ignore
+    /// this option.
+    #[cfg_attr(
+        feature = "serde_derived_types",
+        serde(default, skip_serializing_if = "EnforcingPolicy::is_all_content")
+    )]
     pub budget_scope: EnforcingPolicy,
 }
 
@@ -1205,7 +1211,6 @@ mod tests {
         let fields = fields.as_object_mut().unwrap();
         assert_eq!(fields.shift_remove("local_tags_as_maps"), Some(true.into()));
         fields.shift_remove("block_scalar_indent_at_least_one");
-        fields.shift_remove("budget_scope");
 
         let sequence = serde_json::Value::Array(fields.values().cloned().collect());
         let restored: Options = serde_json::from_value(sequence).unwrap();
@@ -1286,7 +1291,6 @@ mod tests {
             fields.shift_remove("block_scalar_indent_at_least_one"),
             Some(true.into()),
         );
-        fields.shift_remove("budget_scope");
 
         let sequence = serde_json::Value::Array(fields.values().cloned().collect());
         let restored: Options = serde_json::from_value(sequence).unwrap();
@@ -1298,15 +1302,21 @@ mod tests {
     #[cfg(feature = "serde_derived_types")]
     #[test]
     fn budget_scope_round_trips_and_defaults_for_older_options() {
-        let options = crate::options! { budget_scope: EnforcingPolicy::PerDocument };
-        let mut json = serde_json::to_value(options).unwrap();
-        assert_eq!(json["budget_scope"], "per_document");
-        let restored: Options = serde_json::from_value(json.clone()).unwrap();
-        assert_eq!(restored.budget_scope, EnforcingPolicy::PerDocument);
-
-        json.as_object_mut().unwrap().remove("budget_scope");
+        let json = serde_json::to_value(Options::default()).unwrap();
+        assert!(json.get("budget_scope").is_none());
         let legacy: Options = serde_json::from_value(json).unwrap();
         assert_eq!(legacy.budget_scope, EnforcingPolicy::AllContent);
+
+        for (scope, name) in [
+            (EnforcingPolicy::PerDocument, "per_document"),
+            (EnforcingPolicy::PerDocumentCounting, "per_document_counting"),
+        ] {
+            let options = crate::options! { budget_scope: scope };
+            let json = serde_json::to_value(options).unwrap();
+            assert_eq!(json["budget_scope"], name);
+            let restored: Options = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.budget_scope, scope);
+        }
     }
 
     #[cfg(feature = "serde_derived_types")]

@@ -362,8 +362,10 @@ where
 /// untagged null-like, and `!!null` documents with a null spelling. With `DockerComposeWithNulls`,
 /// interpolated nulls are also skipped. Application-tagged roots are deserialized.
 /// Use [`from_str_multiple_with_options`] to collect into other collection types.
-/// [`Options::budget_scope`] defaults to the whole input. Select [`EnforcingPolicy::PerDocument`]
-/// to apply structural limits separately to each document and ignore the document count limit.
+/// [`Options::budget_scope`] defaults to the whole input. Select
+/// [`EnforcingPolicy::PerDocumentCounting`] to retain the document count limit
+/// while applying structural limits separately to each document,
+/// or [`EnforcingPolicy::PerDocument`] for an unlimited document count.
 ///
 /// Since 2.0, function pointers or callbacks accepting any input lifetime may need a
 /// forwarding closure such as `|input, options| from_multiple_with_options::<String>(input, options)`.
@@ -980,9 +982,10 @@ where
 ///   In practice, this means the iterator cannot outlive the reader it was created from.
 ///
 /// Limits and budget
-/// - All parsing limits configured via [`Options::budget`] (such as maximum events, nodes,
-///   nesting depth, total scalar bytes, total comment bytes) are enforced while streaming. The
-///   reader input-byte cap is also enforced via `Budget::max_reader_input_bytes` (256 MiB by
+/// - Structural limits apply to each document. To also enforce `Budget::max_documents`,
+///   set [`Options::budget_scope`] to [`EnforcingPolicy::PerDocumentCounting`]. Otherwise
+///   the iterator ignores the document count limit.
+/// - The reader input-byte cap is enforced via `Budget::max_reader_input_bytes` (256 MiB by
 ///   default). Set this to `None` if the stream may legitimately run without a fixed byte cap.
 /// - Alias replay limits from [`Options::alias_limits`] are also enforced to mitigate alias bombs.
 ///
@@ -1110,7 +1113,8 @@ where
     }
 
     let cfg = crate::de::Cfg::from_options(&options);
-    let src = LiveEvents::from_reader(reader, options, EnforcingPolicy::PerDocument);
+    let scope = options.budget_scope.for_reader_iterator();
+    let src = LiveEvents::from_reader(reader, options, scope);
 
     ReadIter::<T> {
         src,
