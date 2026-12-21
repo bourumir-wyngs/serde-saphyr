@@ -13,6 +13,7 @@ keywords = ["yaml", "serde", "config", "ros", "wasm"]
 exclude = ["Cargo.lock", ".github/**", ".idea/**"]
 
 [dependencies]
+bitflags = { version = "2", optional = true, default-features = false }
 granit-parser = { version = "3.1.1", optional = true, default-features = false, features = ["std", "error_messages"] }
 
 # Normal builds use core only, to allow building serde-saphyr in parallel with serde.
@@ -43,7 +44,10 @@ comments = ["granit-parser?/comments"]
 serialize = ["dep:base64", "dep:num-traits", "dep:zmij", "dep:nohash-hasher"]
 
 # Enables YAML deserialization APIs.
-deserialize = ["dep:num-traits", "dep:annotate-snippets", "dep:granit-parser", "dep:smallvec", "dep:encoding_rs_io"]
+deserialize = [
+    "dep:bitflags", "dep:num-traits", "dep:annotate-snippets",
+    "dep:granit-parser", "dep:smallvec", "dep:encoding_rs_io",
+]
 
 # Enables Serde Serialize/Deserialize impls for serde-saphyr's own configuration,
 # budget, and report types. Disabled by default to avoid compiling serde_derive.

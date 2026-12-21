@@ -17,6 +17,7 @@ use super::events::{
     Ev, Events, RecordedEvents, ReplayEvents, attach_alias_locations_if_missing, eof_with_loc,
     with_deferred_recursive_aliases,
 };
+use super::flags::Flags;
 use super::key_nodes::{
     KeyFingerprint, KeyNode, PendingEntry, apply_duplicate_key_policy_to_entries, capture_key_node,
     capture_simple_tagged_node_as_map_events, capture_value_events,
@@ -498,11 +499,11 @@ fn scalar_path_key(events: &[Ev<'_>], cfg: &Cfg) -> Option<(String, Location)> {
     else {
         return None;
     };
-    let name = if *tag == SfTag::Binary && !cfg.ignore_binary_tag_for_string {
+    let name = if *tag == SfTag::Binary && cfg.flags.decodes_binary_strings() {
         // String visitors receive decoded text. A byte visitor may accept a
         // non-UTF-8 key, in which case its base64 spelling remains usable.
         decode_binary_string(value, *location).unwrap_or_else(|_| value.to_string())
-    } else if cfg.null_as_string && style.is_omitted() {
+    } else if cfg.flags.contains(Flags::NULL_AS_STRING) && style.is_omitted() {
         String::new()
     } else {
         value.to_string()
@@ -801,17 +802,17 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         let location = view.location;
         if !view.tag.forces_string() {
             if view.tag == SfTag::Null
-                || (!self.cfg.null_as_string
+                || (!self.cfg.flags.contains(Flags::NULL_AS_STRING)
                     && view.original.is_none()
                     && scalar_is_nullish(&view.effective, &view.style))
             {
                 return Err(Error::NullIntoString { location });
             }
-            if self.cfg.no_schema
+            if self.cfg.flags.contains(Flags::NO_SCHEMA)
                 && maybe_not_string(
                     &view.effective,
                     &view.style,
-                    self.cfg.strict_booleans,
+                    self.cfg.flags.contains(Flags::STRICT_BOOLEANS),
                     self.cfg.numeric_syntax(),
                 )
             {
@@ -819,7 +820,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             }
         }
 
-        let binary = view.tag == SfTag::Binary && !self.cfg.ignore_binary_tag_for_string;
+        let binary = view.tag == SfTag::Binary && self.cfg.flags.decodes_binary_strings();
         let interpolated = view.original.is_some();
         let result = if binary {
             visitor.visit_string(decode_binary_string(&view.effective, location)?)
@@ -831,7 +832,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
                 return Err(Error::TaggedScalarCannotDeserializeIntoString { location });
             }
             let ctx = view.redaction_ctx();
-            match view.into_string_value(self.cfg.null_as_string) {
+            match view.into_string_value(self.cfg.flags.contains(Flags::NULL_AS_STRING)) {
                 Cow::Borrowed(value) => return visitor.visit_borrowed_str(value),
                 Cow::Owned(value) => with_scalar_redaction(ctx, || visitor.visit_string(value)),
             }
@@ -913,7 +914,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         Error::quoting_required(
             view.original.as_deref().unwrap_or(&view.effective),
             view.original.is_some(),
-            self.cfg.strict_booleans,
+            self.cfg.flags.contains(Flags::STRICT_BOOLEANS),
             self.cfg.numeric_syntax(),
         )
         .with_location(view.location)
@@ -1070,7 +1071,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
                 location,
                 ..
             }) => {
-                if tag.is_robotics() && !self.cfg.angle_conversions {
+                if tag.is_robotics() && !self.cfg.flags.contains(Flags::ANGLE_CONVERSIONS) {
                     return Err(Error::RoboticsTagDisabled {
                         tag: original_tag
                             .map(String::from)
@@ -1094,7 +1095,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
     }
 
     fn parse_typed_bool(&self, text: &str, location: Location) -> Result<bool, Error> {
-        if self.cfg.strict_booleans {
+        if self.cfg.flags.contains(Flags::STRICT_BOOLEANS) {
             parse_yaml12_bool(text).ok_or(Error::InvalidBooleanStrict { location })
         } else {
             parse_yaml11_bool(text).ok_or(Error::InvalidScalar {
@@ -1175,7 +1176,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
                 defined_location: location,
             }));
         }
-        if self.cfg.null_as_string
+        if self.cfg.flags.contains(Flags::NULL_AS_STRING)
             && let Some(Ev::Scalar {
                 tag: SfTag::None,
                 style,
@@ -1316,12 +1317,11 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             // For string-ish scalars, rely on the parser's own zero-copy capability:
             // if the scalar is returned as `Cow::Borrowed`, we can pass it through.
             // Otherwise we fall back to owning.
-            if tag == SfTag::Binary && !self.cfg.ignore_binary_tag_for_string {
-                return visitor.visit_string(decode_binary_string(effective, location)?);
-            }
-            if !(tag.can_parse_into_string()
-                || self.cfg.ignore_binary_tag_for_string && tag == SfTag::Binary)
-            {
+            if tag == SfTag::Binary {
+                if self.cfg.flags.decodes_binary_strings() {
+                    return visitor.visit_string(decode_binary_string(effective, location)?);
+                }
+            } else if !tag.can_parse_into_string() {
                 return Err(Error::TaggedScalarCannotDeserializeIntoString { location });
             }
 
@@ -1331,9 +1331,9 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             };
         }
 
-        let boolean = if self.cfg.strict_booleans {
+        let boolean = if self.cfg.flags.contains(Flags::STRICT_BOOLEANS) {
             parse_yaml12_bool(effective)
-        } else if self.in_key && !self.cfg.no_schema {
+        } else if self.in_key && !self.cfg.flags.contains(Flags::NO_SCHEMA) {
             // Internally tagged and untagged enums buffer field names through deserialize_any.
             // Keep names like `y` and `on` available when Serde selects the variant.
             parse_true_false_ignore_case(yaml_trim(effective))
@@ -1433,7 +1433,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// delegate to `deserialize_seq`/`deserialize_map`.
     fn deserialize_any<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
         // An internally tagged enum needs the original mapping to read its tag field.
-        if self.cfg.local_tags_as_maps
+        if self.cfg.flags.contains(Flags::LOCAL_TAGS_AS_MAPS)
             && let Some(event) = self.ev.peek()?
             && let Some(name) = event.raw_tag().and_then(|tag| tag.strip_prefix('!'))
             && !name.is_empty()
@@ -1586,11 +1586,11 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             if view.tag == SfTag::Null || scalar_is_nullish(&view.effective, &view.style) {
                 return Err(Error::InvalidCharNull { location });
             }
-            if self.cfg.no_schema
+            if self.cfg.flags.contains(Flags::NO_SCHEMA)
                 && maybe_not_string(
                     &view.effective,
                     &view.style,
-                    self.cfg.strict_booleans,
+                    self.cfg.flags.contains(Flags::STRICT_BOOLEANS),
                     self.cfg.numeric_syntax(),
                 )
             {
@@ -2177,7 +2177,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         }
                     }
 
-                    if cfg.reject_tagged_field_names {
+                    if cfg.flags.contains(Flags::REJECT_TAGGED_FIELD_NAMES) {
                         key.validate_field_name_tag()?;
                     }
                     let value_separator_comments =
@@ -2436,6 +2436,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     return self.deserialize_recorded_key(seed, events, false).map(Some);
                 }
 
+                let null_as_string = self.cfg.flags.contains(Flags::NULL_AS_STRING);
                 let mut seed = Some(seed);
 
                 loop {
@@ -2462,7 +2463,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                                 DuplicateKeyPolicy::Error => {
                                     if is_duplicate {
                                         let key = key
-                                            .stringy_scalar_value(self.cfg.null_as_string)
+                                            .stringy_scalar_value(null_as_string)
                                             .map(|s| s.to_owned());
                                         return Err(Error::DuplicateMappingKey { key, location });
                                     }
@@ -2553,11 +2554,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                                         let entries = pending_entries_from_live_events(
                                             self.ev,
                                             merge_ref_loc,
-                                            Cfg {
-                                                reject_tagged_field_names: self.struct_mode
-                                                    && self.cfg.reject_tagged_field_names,
-                                                ..self.cfg
-                                            },
+                                            self.cfg.for_mapping_keys(self.struct_mode),
                                         )?;
                                         if !entries.is_empty() {
                                             self.merge_stack.push_back(entries);
@@ -2573,7 +2570,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                                 }
                             }
 
-                            if self.struct_mode && self.cfg.reject_tagged_field_names {
+                            if self.struct_mode
+                                && self.cfg.flags.contains(Flags::REJECT_TAGGED_FIELD_NAMES)
+                            {
                                 key_node.validate_field_name_tag()?;
                             }
 
@@ -2586,11 +2585,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                                 self.pending = collect_last_wins_entries(
                                     self.ev,
                                     key_comments,
-                                    Cfg {
-                                        reject_tagged_field_names: self.struct_mode
-                                            && self.cfg.reject_tagged_field_names,
-                                        ..self.cfg
-                                    },
+                                    self.cfg.for_mapping_keys(self.struct_mode),
                                     Some(key_node),
                                     &self.seen,
                                     std::mem::take(&mut self.merge_stack),
@@ -2605,7 +2600,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                                     if is_duplicate {
                                         let location = key_node.location();
                                         let key = key_node
-                                            .stringy_scalar_value(self.cfg.null_as_string)
+                                            .stringy_scalar_value(null_as_string)
                                             .map(|s| s.to_owned());
                                         return Err(Error::DuplicateMappingKey { key, location });
                                     }
@@ -2940,12 +2935,12 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             "enum variant",
                             view.location,
                         )?;
-                        if self.cfg.no_schema
+                        if self.cfg.flags.contains(Flags::NO_SCHEMA)
                             && !view.tag.forces_string()
                             && maybe_not_string(
                                 &view.effective,
                                 &view.style,
-                                self.cfg.strict_booleans,
+                                self.cfg.flags.contains(Flags::STRICT_BOOLEANS),
                                 self.cfg.numeric_syntax(),
                             )
                         {
@@ -3001,12 +2996,12 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         "enum variant",
                         view.location,
                     )?;
-                    if self.cfg.no_schema
+                    if self.cfg.flags.contains(Flags::NO_SCHEMA)
                         && !view.tag.forces_string()
                         && maybe_not_string(
                             &view.effective,
                             &view.style,
-                            self.cfg.strict_booleans,
+                            self.cfg.flags.contains(Flags::STRICT_BOOLEANS),
                             self.cfg.numeric_syntax(),
                         )
                     {

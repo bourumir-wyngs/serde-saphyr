@@ -33,6 +33,10 @@
 - Fixed a bug where a non-finite float in an ignored field could prevent a
   struct from deserializing under the default `Reject` policy. `RejectAlways`
   and `Strict` still reject non-finite floats in ignored fields.
+- Packed the deserializer's boolean options and reduced its recursion counters
+  to 16 bits. With a budget enabled, recursive Serde deserialization now caps
+  `max_depth` at 65,535. The default remains 64. The parser still uses the
+  full configured limit, and `budget: None` still disables depth checks.
 
 ## 3.1.0
 

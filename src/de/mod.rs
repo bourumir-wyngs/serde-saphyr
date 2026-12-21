@@ -70,6 +70,7 @@ mod cfg;
 mod commented_deser;
 mod deserializer;
 mod events;
+mod flags;
 mod key_nodes;
 mod spanned_deser;
 mod tagged_deser;

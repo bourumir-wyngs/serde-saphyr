@@ -8,6 +8,7 @@ use super::cfg::Cfg;
 #[cfg(feature = "properties")]
 use super::events::PropertyInterpolation;
 use super::events::{Ev, Events, ReplayEvents, attach_alias_locations_if_missing};
+use super::flags::Flags;
 use super::key_nodes::*;
 use super::tags::SfTag;
 use super::{DuplicateKeyPolicy, Error, Location, MergeKeyPolicy, NonFiniteFloatPolicy, Options};
@@ -189,6 +190,8 @@ fn cfg_and_replay_events_follow_options_and_reference_overrides() {
         angle_conversions: true,
         ignore_binary_tag_for_string: true,
         no_schema: true,
+        local_tags_as_maps: true,
+        reject_tagged_field_names: false,
         non_finite_float_policy: NonFiniteFloatPolicy::Reject,
         ..Options::default()
     };
@@ -196,15 +199,17 @@ fn cfg_and_replay_events_follow_options_and_reference_overrides() {
     let cfg = Cfg::from_options(&options);
     assert!(matches!(cfg.dup_policy, DuplicateKeyPolicy::LastWins));
     assert!(matches!(cfg.merge_keys, MergeKeyPolicy::AsOrdinary));
-    assert!(cfg.legacy_octal_numbers);
-    assert!(cfg.leading_zero_numbers_as_strings);
-    assert!(!cfg.allow_numeric_underscores);
-    assert!(cfg.lowercase_radix_prefixes_only);
-    assert!(cfg.strict_booleans);
-    assert!(cfg.null_as_string);
-    assert!(cfg.angle_conversions);
-    assert!(cfg.ignore_binary_tag_for_string);
-    assert!(cfg.no_schema);
+    assert!(cfg.flags.contains(Flags::LEGACY_OCTAL_NUMBERS));
+    assert!(cfg.flags.contains(Flags::LEADING_ZERO_NUMBERS_AS_STRINGS));
+    assert!(!cfg.flags.contains(Flags::ALLOW_NUMERIC_UNDERSCORES));
+    assert!(cfg.flags.contains(Flags::LOWERCASE_RADIX_PREFIXES_ONLY));
+    assert!(cfg.flags.contains(Flags::STRICT_BOOLEANS));
+    assert!(cfg.flags.contains(Flags::NULL_AS_STRING));
+    assert!(cfg.flags.contains(Flags::ANGLE_CONVERSIONS));
+    assert!(cfg.flags.contains(Flags::IGNORE_BINARY_TAG_FOR_STRING));
+    assert!(cfg.flags.contains(Flags::NO_SCHEMA));
+    assert!(cfg.flags.contains(Flags::LOCAL_TAGS_AS_MAPS));
+    assert!(!cfg.flags.contains(Flags::REJECT_TAGGED_FIELD_NAMES));
     assert_eq!(cfg.non_finite_float_policy, NonFiniteFloatPolicy::Reject);
 
     assert_eq!(Ev::default().location(), Location::UNKNOWN);

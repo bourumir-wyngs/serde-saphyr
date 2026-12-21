@@ -1119,6 +1119,7 @@ dependencies = [
  "annotate-snippets",
  "anyhow",
  "base64",
+ "bitflags",
  "codspeed-divan-compat",
  "encoding_rs_io",
  "erased-serde",

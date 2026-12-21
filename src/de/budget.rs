@@ -215,6 +215,8 @@ pub struct Budget {
     /// sequences and mappings it enters, including those reached through aliases, and
     /// charges each newtype struct one level, since a newtype reads no YAML event.
     /// Either count above this limit fails with [`BudgetBreach::Depth`].
+    /// With a budget enabled, recursive Serde deserialization caps this limit
+    /// at 65,535. The parser uses the full configured value.
     ///
     /// This also raises the parser's block-collection nesting limit as needed.
     /// The separate [`Self::flow_nesting_limit`] remains an independent cap on

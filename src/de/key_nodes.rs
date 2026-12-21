@@ -13,6 +13,7 @@ use super::events::{
     Ev, Events, NodeOrigin, RecordedEvents, ReplayEvents, attach_alias_locations_if_missing,
     eof_with_loc, with_deferred_recursive_aliases,
 };
+use super::flags::Flags;
 use super::options::{DuplicateKeyPolicy, MergeKeyPolicy};
 use super::tags::SfTag;
 use crate::location::Location;
@@ -412,7 +413,7 @@ fn capture_node_inner<'a>(ev: &mut dyn Events<'a>, cfg: &Cfg) -> Result<KeyNode<
             location,
         } => {
             // Keep the recorded event intact so typed keys still see the original node.
-            let fingerprint = if cfg.null_as_string
+            let fingerprint = if cfg.flags.contains(Flags::NULL_AS_STRING)
                 && is_null_spelling(&value)
                 && canonical_scalar_key_tag(tag, &raw_tag)
                     == CanonicalKeyTag::Semantic(SfTag::String)
@@ -784,7 +785,7 @@ pub(super) fn apply_duplicate_key_policy_to_entries<'a>(
         if matches!(cfg.dup_policy, DuplicateKeyPolicy::Error) {
             let key = entry
                 .key
-                .stringy_scalar_value(cfg.null_as_string)
+                .stringy_scalar_value(cfg.flags.contains(Flags::NULL_AS_STRING))
                 .map(ToOwned::to_owned);
             return Err(Error::DuplicateMappingKey {
                 key,
@@ -1028,7 +1029,7 @@ pub(super) fn collect_entries_from_map<'a>(
                         }
                     }
                 }
-                if cfg.reject_tagged_field_names {
+                if cfg.flags.contains(Flags::REJECT_TAGGED_FIELD_NAMES) {
                     key.validate_field_name_tag()?;
                 }
                 let field_comments = key_comments;
