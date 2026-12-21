@@ -111,17 +111,38 @@ fn budget_scopes_match_the_borrowed_collection_apis() {
 }
 
 #[test]
-fn whole_input_budget_can_fail_after_the_last_value() {
-    let opts = options! {
-        budget: budget! { alias_anchor_min_aliases: 1, alias_anchor_ratio_multiplier: 1 },
-    };
-    let mut docs = iter_from_str_with_options::<Vec<u8>>("[&a 1, *a, *a]", opts);
-    assert_eq!(docs.next().unwrap().unwrap(), [1, 1, 1]);
+fn default_string_iterator_counts_skipped_documents_toward_the_limit() {
+    let input = "--- null\n".repeat(1_023) + "--- last\n--- extra\n";
+    let mut docs = iter_from_str::<&str>(&input);
+    assert_eq!(docs.next().unwrap().unwrap(), "last");
     assert!(matches!(
         docs.next().unwrap().unwrap_err().budget_breach(),
-        Some(BudgetBreach::AliasAnchorRatio { .. })
+        Some(BudgetBreach::Documents { documents: 1_025 })
     ));
     assert!(docs.next().is_none());
+}
+
+#[test]
+fn budget_scope_controls_when_the_alias_ratio_is_checked() {
+    let mut opts = options! {
+        budget: budget! { alias_anchor_min_aliases: 1, alias_anchor_ratio_multiplier: 1 },
+    };
+    for scope in [
+        EnforcingPolicy::AllContent,
+        EnforcingPolicy::PerDocument,
+        EnforcingPolicy::PerDocumentCounting,
+    ] {
+        opts.budget_scope = scope;
+        let mut docs = iter_from_str_with_options::<Vec<u8>>("[&a 1, *a, *a]", opts.clone());
+        if scope == EnforcingPolicy::AllContent {
+            assert_eq!(docs.next().unwrap().unwrap(), [1, 1, 1]);
+        }
+        assert!(matches!(
+            docs.next().unwrap().unwrap_err().budget_breach(),
+            Some(BudgetBreach::AliasAnchorRatio { .. })
+        ));
+        assert!(docs.next().is_none());
+    }
 }
 
 #[test]

@@ -315,7 +315,12 @@ fn attach_source_snippets(
 ///
 /// Empty and null documents are skipped as in [`from_multiple`]. Strings that
 /// require unescaping or folding cannot be borrowed as `&str`. Use `String` for
-/// those fields. See [`iter_from_str_with_options`] for limits and recovery.
+/// those fields.
+///
+/// The default budget covers the whole string. It allows 1,024 documents,
+/// including skipped documents, and 1,000,000 nodes and 1,000,000 events in
+/// total. Use [`iter_from_str_with_options`] with [`EnforcingPolicy::PerDocument`]
+/// to reset these structural limits for each document and remove the count limit.
 ///
 /// ```rust
 /// let yaml = String::from("red\n---\nblue\n");
@@ -337,9 +342,14 @@ where
 /// Iterate over YAML documents borrowing from `input`, with custom [`Options`].
 ///
 /// Like [`from_str_multiple_with_options`], this uses [`Options::budget_scope`]
-/// and defaults to [`EnforcingPolicy::AllContent`]. Exhaust the iterator to
-/// validate the whole input. A final check such as the alias-to-anchor ratio
-/// can yield an error after the last successful value.
+/// and defaults to [`EnforcingPolicy::AllContent`] (1,024 documents across
+/// the string, including skipped documents). Exhaust the iterator to validate
+/// the whole input. The alias-to-anchor ratio can yield an error after the
+/// last successful value.
+///
+/// Both per-document policies check that ratio before yielding each value.
+/// [`EnforcingPolicy::PerDocument`] ignores the document limit, while
+/// [`EnforcingPolicy::PerDocumentCounting`] enforces it across the string.
 ///
 /// Invalid options produce a single error on the first call to `next()` and
 /// end iteration. Budget breaches also end iteration. After a type or syntax

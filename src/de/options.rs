@@ -760,7 +760,10 @@ stays at zero."
     pub block_scalar_indent_at_least_one: bool,
 
     /// Budget scope for multi-document input, including validation variants.
-    /// Strings and byte slices default to [`EnforcingPolicy::AllContent`].
+    /// Strings and byte slices, including [`crate::iter_from_str`] and
+    /// [`crate::iter_from_str_with_options`], default to [`EnforcingPolicy::AllContent`].
+    /// The default budget allows 1,024 documents across the input, counting
+    /// skipped empty and null documents.
     ///
     /// Both per-document policies reset structural limits for each document.
     /// [`EnforcingPolicy::PerDocumentCounting`] also enforces [`Budget::max_documents`]

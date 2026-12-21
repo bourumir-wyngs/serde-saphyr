@@ -857,9 +857,18 @@ The same collection support is available for `from_bytes_multiple` and both `_wi
 
 To process documents from a string one at a time, use `iter_from_str` or
 `iter_from_str_with_options`. Values can borrow from the original string even
-after the iterator advances or is dropped. The same budget scopes apply as for
-`from_multiple`. Exhaust the iterator to validate the entire input. Whole-input
-budget checks can return an error after the last successful value.
+after the iterator advances or is dropped.
+
+Like `from_multiple`, both string iterators default to `AllContent`. The whole
+string shares a budget of 1,024 documents (including skipped empty and null
+documents), 1,000,000 nodes and 1,000,000 events. Exhaust the iterator to
+validate the whole input. The alias-to-anchor ratio check can return an error
+after the last successful value.
+
+For an unlimited document count, set `Options::budget_scope` to `PerDocument`
+with `iter_from_str_with_options`. To keep `max_documents`, use
+`PerDocumentCounting`. Both reset structural limits for each document and
+check the alias-to-anchor ratio before yielding the value.
 
 ```rust
 let input = String::from("pear\n---\napple\n---\npear\n");
