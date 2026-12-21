@@ -785,6 +785,33 @@ impl BudgetEnforcer {
         self.observe_event(|enforcer| enforcer.observe_alias_event(false))
     }
 
+    /// Return the nesting depth to restore if a replay is abandoned.
+    pub(crate) fn container_depth(&self) -> usize {
+        self.containers.len()
+    }
+
+    /// Discard open replay containers without refunding work or charging synthetic ends.
+    pub(crate) fn abandon_replay(&mut self, depth: usize) {
+        let Some(&root) = self.containers.get(depth) else {
+            // A scalar or an exhausted replay has already advanced its parent.
+            return;
+        };
+        self.containers.truncate(depth);
+        self.depth = depth;
+
+        // Only the outermost replay container can complete a raw mapping value.
+        // For a replayed key, entering the container already advanced the parent.
+        let from_mapping_value = match root {
+            ContainerState::Sequence { from_mapping_value }
+            | ContainerState::Mapping {
+                from_mapping_value, ..
+            } => from_mapping_value,
+        };
+        if from_mapping_value {
+            self.finish_value();
+        }
+    }
+
     /// Charge one event clone that is about to be retained in an anchor buffer.
     pub(crate) fn observe_recorded_anchor_event(
         &mut self,

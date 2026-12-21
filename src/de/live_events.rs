@@ -325,7 +325,7 @@ impl<'input> GranitParser<'input> {
     }
 }
 
-/// How the streaming reader should resume on its next call.
+/// How the document iterator should resume on its next call.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StreamState {
     Reading,
@@ -430,6 +430,9 @@ pub(crate) struct LiveEvents<'a> {
 /// A single alias-replay stack frame (one active `*alias` expansion).
 #[derive(Clone, Copy, Debug)]
 struct InjectFrame {
+    /// Open containers before the first replayed event was charged.
+    budget_depth: usize,
+
     /// Anchor id being replayed.
     ///
     /// This is the numeric anchor id produced by `granit_parser` (dense, increasing).
@@ -1411,6 +1414,10 @@ impl<'a> LiveEvents<'a> {
                         return Err(Error::unknown_anchor().with_location(location));
                     }
                     self.inject.push(InjectFrame {
+                        budget_depth: self
+                            .budget
+                            .as_ref()
+                            .map_or(0, BudgetEnforcer::container_depth),
                         anchor_id,
                         idx: 0,
                         reference_location: location,
@@ -2009,6 +2016,13 @@ impl LiveEvents<'_> {
     }
 
     fn clear_abandoned_document(&mut self) {
+        // The raw parser only saw an alias. Its next end event closes a raw
+        // container, even if deserialization stopped partway through replay.
+        if let Some(frame) = self.inject.first()
+            && let Some(budget) = &mut self.budget
+        {
+            budget.abandon_replay(frame.budget_depth);
+        }
         self.look = None;
         self.reset_document_state();
         self.produced_any_in_doc = false;

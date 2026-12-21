@@ -1,5 +1,5 @@
 #![cfg(feature = "deserialize")]
-//! Tests for streaming reader error recovery.
+//! Tests for document iterator error recovery.
 
 use serde::Deserialize;
 use std::io::Cursor;
@@ -29,6 +29,55 @@ fn streaming_reader_recovers_after_deserialization_error() {
     assert!(results[0].is_err(), "First document should fail");
     assert!(results[1].is_ok(), "Second document should succeed");
     assert_eq!(results[1].as_ref().unwrap(), &Point { x: 10, y: 20 });
+}
+
+#[test]
+fn type_error_during_mapping_replay_does_not_lose_the_next_document() {
+    use std::collections::BTreeMap;
+
+    type Row = (BTreeMap<String, i32>, String);
+    fn check(mut docs: impl Iterator<Item = Result<Row, serde_saphyr::Error>>) {
+        let error = docs.next().unwrap().unwrap_err();
+        assert!(error.budget_breach().is_none());
+        let (map, text) = docs.next().expect("lost the second document").unwrap();
+        assert_eq!(map, BTreeMap::from([("a".to_owned(), 2)]));
+        assert_eq!(text, "ok");
+        assert!(docs.next().is_none());
+    }
+
+    let input = "- &m {a: 1}\n- *m\n---\n- {a: 2}\n- ok\n";
+    check(serde_saphyr::iter_from_str::<Row>(input));
+    check(serde_saphyr::read::<_, Row>(&mut input.as_bytes()));
+}
+
+#[test]
+fn abandoning_replay_preserves_the_parent_mapping_and_charged_work() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    #[derive(Debug, Deserialize)]
+    struct Row {
+        value: Vec<Vec<i32>>,
+    }
+
+    // The failed value leaves two replayed sequences open, or none for a
+    // scalar. In either case the next raw token is a key of the outer mapping.
+    for (anchor, peak) in [("[[oops]]", 3), ("oops", 2)] {
+        let input = format!("source: &n {anchor}\nvalue: *n\n<<: {{}}\n---\nvalue: []\n");
+        let counts = Rc::new(Cell::new(None));
+        let recorded = Rc::clone(&counts);
+        let opts = serde_saphyr::options! {
+            budget: serde_saphyr::budget! { max_depth: 3 },
+        }
+        .with_budget_report(move |report| {
+            recorded.set(Some((report.aliases, report.merge_keys, report.max_depth)));
+        });
+        let mut docs = serde_saphyr::iter_from_str_with_options::<Row>(&input, opts);
+        assert!(docs.next().unwrap().unwrap_err().budget_breach().is_none());
+        assert!(docs.next().unwrap().unwrap().value.is_empty());
+        assert!(docs.next().is_none());
+        assert_eq!(counts.get(), Some((1, 1, peak)));
+    }
 }
 
 /// Test recovery with multiple errors followed by valid documents.
