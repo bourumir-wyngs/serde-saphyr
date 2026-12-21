@@ -88,6 +88,45 @@ fn default_rejects_non_finite_typeless_floats_even_for_float_capable_visitors() 
 }
 
 #[test]
+fn unknown_struct_fields_accept_non_finite_floats() {
+    #[derive(Deserialize)]
+    struct Package {
+        version: String,
+    }
+
+    let yaml = "custom_measurement: .nan\n\
+                extra: [!!float .inf, {min: -.inf}, 1e999]\n\
+                version: 1.2.3\n";
+    let package: Package = serde_saphyr::from_str(yaml).unwrap();
+    assert_eq!(package.version, "1.2.3");
+}
+
+#[test]
+fn ignored_values_respect_stronger_float_policies() {
+    let parse = |yaml: &str, policy| {
+        serde_saphyr::from_str_with_options::<de::IgnoredAny>(yaml, opts_with_policy(policy))
+    };
+
+    for policy in [
+        NonFiniteFloatPolicy::RejectAlways,
+        NonFiniteFloatPolicy::Strict,
+    ] {
+        let err = parse("[{value: .inf}]", policy).unwrap_err();
+        assert_non_finite_err(&err, ".inf");
+    }
+    let err = parse("[1e-400]", NonFiniteFloatPolicy::Strict).unwrap_err();
+    assert_underflow_err(&err, "1e-400");
+}
+
+#[test]
+fn ignored_anchor_does_not_relax_the_policy_for_a_retained_alias() {
+    let opts = opts_with_policy(NonFiniteFloatPolicy::Reject);
+    let result: Result<(de::IgnoredAny, Value), _> =
+        serde_saphyr::from_str_with_options("[&x .nan, *x]", opts);
+    assert_non_finite_err(alias_replay_error(&result.unwrap_err()), ".nan");
+}
+
+#[test]
 fn pass_through_delivers_non_finite_typeless_floats_to_the_visitor() {
     let opts = serde_saphyr::options! {
         non_finite_float_policy: NonFiniteFloatPolicy::PassThrough,

@@ -30,6 +30,9 @@
 - `Budget::max_buffered_comment_events` now defaults to the limit from
   `granit-parser`. Due optimizations in granit-parser, the limit has
    been raised from 32 to 1024.
+- Fixed a bug where a non-finite float in an ignored field could prevent a
+  struct from deserializing under the default `Reject` policy. `RejectAlways`
+  and `Strict` still reject non-finite floats in ignored fields.
 
 ## 3.1.0
 
