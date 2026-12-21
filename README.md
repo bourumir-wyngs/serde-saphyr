@@ -855,13 +855,29 @@ assert_eq!(names, BTreeSet::from(["apple", "pear"]));
 
 The same collection support is available for `from_bytes_multiple` and both `_with_options` variants.
 
-To process documents one at a time, use `serde_saphyr::read` or
-`read_with_options`. After a syntax error, calling `next()` again attempts to
-resume at the next recognizable YAML document boundary. The validating readers
-(`read_valid`, `read_validate` and their options variants) do the same.
+To process documents from a string one at a time, use `iter_from_str` or
+`iter_from_str_with_options`. Values can borrow from the original string even
+after the iterator advances or is dropped. The same budget scopes apply as for
+`from_multiple`. Exhaust the iterator to validate the entire input. Whole-input
+budget checks can return an error after the last successful value.
+
+```rust
+let input = String::from("pear\n---\napple\n---\npear\n");
+let mut docs = serde_saphyr::iter_from_str::<&str>(&input);
+let first = docs.next().unwrap().unwrap();
+assert_eq!(docs.next().unwrap().unwrap(), "apple");
+assert_eq!(docs.next().unwrap().unwrap(), first);
+assert!(docs.next().is_none());
+```
+
+For a `std::io::Read` source, use `read` or `read_with_options` with owned
+values. After a syntax error, both string and reader iterators attempt to
+resume at the next recognizable YAML document boundary on the next call to
+`next()`. The validating readers (`read_valid`, `read_validate` and their
+options variants) do the same.
 
 **Recovery is best effort.** A `---` line in a malformed quoted scalar can
-cause the reader to return a fragment of that scalar as a later `Ok` value.
+cause the iterator to return a fragment of that scalar as a later `Ok` value.
 If you cannot accept fragments, collect into `Result<Vec<_>, _>` to stop at
 the first error. Invalid options, input I/O or decoding failures, and any
 budget breach, including a per-document limit, end iteration.

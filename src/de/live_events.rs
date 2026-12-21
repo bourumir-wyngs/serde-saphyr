@@ -247,9 +247,10 @@ impl<'input> GranitParser<'input> {
 
     fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
         let result = match self {
+            GranitParser::StringParser(parser) => parser.proceed_next_document(),
             GranitParser::StreamParser(parser) => parser.proceed_next_document(),
-            // Only the streaming reader ever requests recovery.
-            _ => return Ok(false),
+            #[cfg(not(feature = "include"))]
+            GranitParser::Finished => return Ok(false),
         };
         #[cfg(not(feature = "include"))]
         if result.is_err() {
@@ -1934,10 +1935,13 @@ impl LiveEvents<'_> {
     /// the outer `DocumentEnd` so the next root and its errors stay unread.
     pub(crate) fn finish_root_include(&mut self) -> Result<(), Error> {
         #[cfg(feature = "include")]
-        if let GranitParser::StreamParser(stack) = &self.parser
-            && stack.has_active_include()
         {
-            self.fill_lookahead(true)?;
+            let stack = match &self.parser {
+                GranitParser::StringParser(stack) | GranitParser::StreamParser(stack) => stack,
+            };
+            if stack.has_active_include() {
+                self.fill_lookahead(true)?;
+            }
         }
         Ok(())
     }

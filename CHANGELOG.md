@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `iter_from_str` and `iter_from_str_with_options` to deserialize YAML
+  documents one at a time while borrowing from the original string.
 - Added `Options::budget_scope` for multi-document strings and byte slices.
   `EnforcingPolicy::PerDocument` resets structural limits for each document
   and ignores `max_documents`. `PerDocumentCounting` resets the same limits

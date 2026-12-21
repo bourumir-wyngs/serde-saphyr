@@ -746,10 +746,11 @@ impl BudgetEnforcer {
                     self.finalize_document()?;
                     self.report.reset();
                     self.defined_anchors.clear();
-                    // Syntax recovery can abandon collections without emitting their end events.
-                    self.depth = 0;
-                    self.containers.clear();
                 }
+                // Recovery may abandon open collections. Even a whole-input budget
+                // starts each root at depth zero and retains its previous peak.
+                self.depth = 0;
+                self.containers.clear();
                 if self.scope != EnforcingPolicy::PerDocument {
                     self.report.documents = self.report.documents.saturating_add(1);
                     if self.report.documents > self.budget.max_documents {

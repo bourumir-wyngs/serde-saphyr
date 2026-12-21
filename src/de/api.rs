@@ -310,6 +310,61 @@ fn attach_source_snippets(
     err.with_snippet_regions(crop_radius, region_for, include_sites)
 }
 
+/// Iterate over YAML documents without collecting them. Values can borrow from
+/// `input` and remain usable after advancing or dropping the iterator.
+///
+/// Empty and null documents are skipped as in [`from_multiple`]. Strings that
+/// require unescaping or folding cannot be borrowed as `&str`. Use `String` for
+/// those fields. See [`iter_from_str_with_options`] for limits and recovery.
+///
+/// ```rust
+/// let yaml = String::from("red\n---\nblue\n");
+/// let mut docs = serde_saphyr::iter_from_str::<&str>(&yaml);
+/// let first = docs.next().unwrap()?;
+/// let second = docs.next().unwrap()?;
+/// drop(docs);
+/// assert_eq!((first, second), ("red", "blue"));
+/// # Ok::<(), serde_saphyr::Error>(())
+/// ```
+#[cfg(feature = "deserialize")]
+pub fn iter_from_str<'de, T>(input: &'de str) -> impl Iterator<Item = Result<T, Error>> + 'de
+where
+    T: serde_core::Deserialize<'de>,
+{
+    iter_from_str_with_options(input, Options::default())
+}
+
+/// Iterate over YAML documents borrowing from `input`, with custom [`Options`].
+///
+/// Like [`from_str_multiple_with_options`], this uses [`Options::budget_scope`]
+/// and defaults to [`EnforcingPolicy::AllContent`]. Exhaust the iterator to
+/// validate the whole input. A final check such as the alias-to-anchor ratio
+/// can yield an error after the last successful value.
+///
+/// Invalid options produce a single error on the first call to `next()` and
+/// end iteration. Budget breaches also end iteration. After a type or syntax
+/// error, calling `next()` attempts recovery as in [`read_with_options`]. A
+/// malformed quoted scalar can make a fragment look like a new document.
+/// Stop at the first error if such fragments are unacceptable.
+#[cfg(feature = "deserialize")]
+pub fn iter_from_str_with_options<'de, T>(
+    input: &'de str,
+    options: Options,
+) -> impl Iterator<Item = Result<T, Error>> + 'de
+where
+    T: serde_core::Deserialize<'de>,
+{
+    let snippets = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
+    let cfg = crate::de::Cfg::from_options(&options);
+    let mut src = LiveEvents::from_str_with_scope(input, options.budget_scope, options);
+
+    std::iter::from_fn(move || {
+        next_document(&mut src, cfg)
+            .map_err(|err| snippets.attach_snippet(err, &src))
+            .transpose()
+    })
+}
+
 /// Deserialize multiple YAML documents from a single string into a vector of `T`.
 /// Completely empty documents, untagged plain null-like documents, and `!!null` documents
 /// with a null spelling are skipped. Application-tagged roots are deserialized, even with
@@ -1076,49 +1131,29 @@ where
     R: Read + 'a,
     T: DeserializeOwned + 'a,
 {
-    struct ReadIter<'a, T> {
-        src: LiveEvents<'a>, // borrows from `reader`
-        cfg: crate::de::Cfg,
-        _marker: std::marker::PhantomData<T>,
-    }
+    let cfg = crate::de::Cfg::from_options(&options);
+    let scope = options.budget_scope.for_reader_iterator();
+    let mut src = LiveEvents::from_reader(reader, options, scope);
 
-    impl<'a, T> Iterator for ReadIter<'a, T>
-    where
-        T: DeserializeOwned + 'a,
-    {
-        type Item = Result<T, Error>;
+    std::iter::from_fn(move || next_document(&mut src, cfg).transpose())
+}
 
-        fn next(&mut self) -> Option<Self::Item> {
-            loop {
-                match self.src.next_stream_document() {
-                    Ok(true) => {}
-                    Ok(false) => return None,
-                    Err(error) => return Some(Err(error)),
-                }
-                match deserialize_document_unless_null(
-                    &mut self.src,
-                    self.cfg,
-                    |de| T::deserialize(de),
-                    |e, _| e,
-                ) {
-                    Ok(None) => continue,
-                    Ok(Some(value)) => return Some(Ok(value)),
-                    Err(error) => {
-                        self.src.abandon_stream_document(&error);
-                        return Some(Err(error));
-                    }
-                }
+/// Return the next non-null value, or `None` at the end of the stream.
+/// Defer recovery until the caller requests another document.
+#[cfg(feature = "deserialize")]
+fn next_document<'de, T>(src: &mut LiveEvents<'de>, cfg: crate::de::Cfg) -> Result<Option<T>, Error>
+where
+    T: serde_core::Deserialize<'de>,
+{
+    while src.next_stream_document()? {
+        match deserialize_document_unless_null(src, cfg, |de| T::deserialize(de), |e, _| e) {
+            Ok(None) => continue,
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                src.abandon_stream_document(&error);
+                return Err(error);
             }
         }
     }
-
-    let cfg = crate::de::Cfg::from_options(&options);
-    let scope = options.budget_scope.for_reader_iterator();
-    let src = LiveEvents::from_reader(reader, options, scope);
-
-    ReadIter::<T> {
-        src,
-        cfg,
-        _marker: std::marker::PhantomData,
-    }
+    Ok(None)
 }
