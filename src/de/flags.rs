@@ -68,14 +68,42 @@ mod tests {
 
     #[test]
     fn each_option_has_its_own_bit() {
+        let defaults = Cfg::from_options(&Options::default()).flags;
         let mut used = Flags::empty();
-        for flag in <Flags as bitflags::Flags>::FLAGS {
-            let name = flag.name();
-            let bit = *flag.value();
-            assert!(bit.bits().is_power_of_two(), "{name} must occupy one bit");
-            assert!(!used.intersects(bit), "{name} overlaps another flag");
+        let mut check = |bit: Flags, change: fn(&mut Options)| {
+            let mut options = Options::default();
+            change(&mut options);
+            assert_eq!(Cfg::from_options(&options).flags ^ defaults, bit);
+            assert!(bit.bits().is_power_of_two());
+            assert!(!used.intersects(bit));
             used.insert(bit);
-        }
+        };
+
+        check(Flags::LEGACY_OCTAL_NUMBERS, |o| {
+            o.legacy_octal_numbers = true;
+        });
+        check(Flags::LEADING_ZERO_NUMBERS_AS_STRINGS, |o| {
+            o.leading_zero_numbers_as_strings = true;
+        });
+        check(Flags::ALLOW_NUMERIC_UNDERSCORES, |o| {
+            o.allow_numeric_underscores = false;
+        });
+        check(Flags::LOWERCASE_RADIX_PREFIXES_ONLY, |o| {
+            o.lowercase_radix_prefixes_only = true;
+        });
+        check(Flags::STRICT_BOOLEANS, |o| o.strict_booleans = true);
+        check(Flags::NULL_AS_STRING, |o| o.null_as_string = true);
+        check(Flags::ANGLE_CONVERSIONS, |o| o.angle_conversions = true);
+        check(Flags::IGNORE_BINARY_TAG_FOR_STRING, |o| {
+            o.ignore_binary_tag_for_string = true;
+        });
+        check(Flags::NO_SCHEMA, |o| o.no_schema = true);
+        check(Flags::LOCAL_TAGS_AS_MAPS, |o| o.local_tags_as_maps = true);
+        check(Flags::REJECT_TAGGED_FIELD_NAMES, |o| {
+            o.reject_tagged_field_names = false;
+        });
+        check(Flags::UNLIMITED_DEPTH, |o| o.budget = None);
+        assert_eq!(used, Flags::all());
     }
 
     #[test]
