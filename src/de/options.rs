@@ -88,13 +88,15 @@ pub enum NonFiniteFloatPolicy {
     /// `serde_json::Value` converts them to `Null` without returning an error.
     PassThrough,
     /// Return [`crate::Error::NonFiniteFloat`] before calling the visitor in
-    /// `deserialize_any`. Direct `f32`/`f64` targets are unaffected.
+    /// `deserialize_any`. Direct `f32`/`f64` targets and values discarded through
+    /// `deserialize_ignored_any` accept non-finite floats. Use [`Self::RejectAlways`]
+    /// to reject them in these cases too.
     Reject,
     /// Pass canonical strings (`.nan`, `.inf`, `-.inf`) to the visitor in
     /// `deserialize_any`. Direct `f32`/`f64` targets are unaffected.
     AsString,
-    /// Return [`crate::Error::NonFiniteFloat`] both in `deserialize_any` and when
-    /// deserializing directly into `f32`/`f64` targets.
+    /// Return [`crate::Error::NonFiniteFloat`] for non-finite floats in `deserialize_any`,
+    /// direct `f32`/`f64` targets and ignored values.
     RejectAlways,
     /// Everything [`Self::RejectAlways`] does, plus return [`crate::Error::FloatUnderflow`]
     /// when a non-zero literal underflows to `0.0` or `-0.0` for the target float type.

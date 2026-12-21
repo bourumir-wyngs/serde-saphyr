@@ -3375,10 +3375,16 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         self.deserialize_str(visitor)
     }
 
-    /// Deserialize a value that the caller intends to ignore.
-    ///
-    /// Use the same tag validation and conversions as other untyped reads.
-    fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+    /// Consume the ignored value with the usual tag, mapping and budget checks.
+    fn deserialize_ignored_any<V: Visitor<'de>>(
+        mut self,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        // Reject protects against losing non-finite floats during conversion.
+        // The visitor discards this value, and only this subtree inherits the change.
+        if self.cfg.non_finite_float_policy == NonFiniteFloatPolicy::Reject {
+            self.cfg.non_finite_float_policy = NonFiniteFloatPolicy::PassThrough;
+        }
         self.deserialize_any(visitor)
     }
 }

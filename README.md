@@ -1050,6 +1050,11 @@ Set `Options::non_finite_float_policy` to choose how these values are delivered:
 | `RejectAlways` | Rejects non-finite floats both in `deserialize_any` and when deserializing directly into `f32`/`f64` targets. |
 | `Strict` | Everything `RejectAlways` does, plus rejects non-zero literals that underflow to `0.0`/`-0.0` for the target float type (such as `1e-400` for `f64` or `1e-50` for `f32`). Subnormal results (such as `1e-320` for `f64` or `1e-40` for `f32`) and literal zeros (`0`, `0.0`, `-0.0`, `0e10`, `0.000e-5`) remain accepted. |
 
+Under the default `Reject` policy, Serde can discard non-finite floats in unknown
+struct fields through `IgnoredAny`, including inside nested collections.
+`RejectAlways` and `Strict` still check ignored values. Fields buffered by
+`#[serde(flatten)]` or `#[serde(untagged)]` still go through `deserialize_any`.
+
 For example, to preserve non-finite values as strings in JSON:
 
 ```rust
