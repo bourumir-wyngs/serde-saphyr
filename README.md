@@ -704,9 +704,10 @@ Single-document APIs always use `AllContent`. Reader iterators use `PerDocument`
 unless you explicitly select `PerDocumentCounting`. The `read` iterator has no
 input byte cap. `read_with_options` honors `max_reader_input_bytes` across the stream.
 
-With `serde_derived_types`, set `budget_scope` in Rust after loading `Options`.
-The field is skipped to preserve the serialized layout. You can store
-`EnforcingPolicy` separately in your own configuration.
+With `serde_derived_types`, `Options` serializes `budget_scope` as `all_content`,
+`per_document` or `per_document_counting`. Older YAML and JSON settings without
+the field default to `all_content`. Positional binary formats such as bincode
+may require migration of previously stored `Options`.
 
 To find the typical budget requirements for your file, use our [web demo](https://verdanta.tech/yva/) or run the `main()` executable of this library, providing a YAML file path as a program parameter. You can also fetch the budget programmatically by registering a closure with [`Options::with_budget_report`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Options.html#method.with_budget_report).
 

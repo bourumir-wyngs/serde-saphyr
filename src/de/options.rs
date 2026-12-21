@@ -772,9 +772,9 @@ stays at zero."
     /// select [`EnforcingPolicy::PerDocumentCounting`]. Single-document APIs ignore
     /// this option.
     ///
-    /// This runtime setting is skipped when serializing or deserializing `Options`
-    /// to preserve the existing field layout. Set it after loading options.
-    #[cfg_attr(feature = "serde_derived_types", serde(skip))]
+    /// With `serde_derived_types`, the serialized values are `all_content`,
+    /// `per_document` and `per_document_counting`. Missing fields default to `all_content`.
+    #[cfg_attr(feature = "serde_derived_types", serde(default))]
     pub budget_scope: EnforcingPolicy,
 }
 
@@ -1211,6 +1211,7 @@ mod tests {
         let fields = fields.as_object_mut().unwrap();
         assert_eq!(fields.shift_remove("local_tags_as_maps"), Some(true.into()));
         fields.shift_remove("block_scalar_indent_at_least_one");
+        fields.shift_remove("budget_scope");
 
         let sequence = serde_json::Value::Array(fields.values().cloned().collect());
         let restored: Options = serde_json::from_value(sequence).unwrap();
@@ -1291,6 +1292,7 @@ mod tests {
             fields.shift_remove("block_scalar_indent_at_least_one"),
             Some(true.into()),
         );
+        fields.shift_remove("budget_scope");
 
         let sequence = serde_json::Value::Array(fields.values().cloned().collect());
         let restored: Options = serde_json::from_value(sequence).unwrap();
@@ -1301,19 +1303,36 @@ mod tests {
 
     #[cfg(feature = "serde_derived_types")]
     #[test]
-    fn budget_scope_preserves_serialized_options_layout() {
-        let scope = EnforcingPolicy::PerDocumentCounting;
-        let options = crate::options! { budget_scope: scope };
-        let json = serde_json::to_value(options).unwrap();
-        assert!(json.get("budget_scope").is_none());
-        assert_eq!(json, serde_json::to_value(Options::default()).unwrap());
-        let restored: Options = serde_json::from_value(json).unwrap();
-        assert_eq!(restored.budget_scope, EnforcingPolicy::AllContent);
+    fn budget_scope_round_trips_and_defaults_for_older_options() {
+        for (scope, name) in [
+            (EnforcingPolicy::AllContent, "all_content"),
+            (EnforcingPolicy::PerDocument, "per_document"),
+            (EnforcingPolicy::PerDocumentCounting, "per_document_counting"),
+        ] {
+            let options = crate::options! { budget_scope: scope };
+            let json = serde_json::to_value(&options).unwrap();
+            assert_eq!(json["budget_scope"], name);
+            let restored: Options = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.budget_scope, scope);
 
-        let value = serde_json::to_value(scope).unwrap();
-        assert_eq!(value, "per_document_counting");
-        let restored: EnforcingPolicy = serde_json::from_value(value).unwrap();
-        assert_eq!(restored, scope);
+            #[cfg(feature = "serialize")]
+            {
+                let yaml = crate::to_string(&options).unwrap();
+                let restored: Options = crate::from_str(&yaml).unwrap();
+                assert_eq!(restored.budget_scope, scope);
+            }
+        }
+
+        let mut legacy = serde_json::to_value(Options::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("budget_scope");
+        #[cfg(feature = "serialize")]
+        {
+            let yaml = crate::to_string(&legacy).unwrap();
+            let restored: Options = crate::from_str(&yaml).unwrap();
+            assert_eq!(restored.budget_scope, EnforcingPolicy::AllContent);
+        }
+        let restored: Options = serde_json::from_value(legacy).unwrap();
+        assert_eq!(restored.budget_scope, EnforcingPolicy::AllContent);
     }
 
     #[cfg(feature = "serde_derived_types")]
