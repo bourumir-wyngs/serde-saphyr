@@ -490,7 +490,8 @@ pub struct BudgetReport {
     #[cfg_attr(feature = "serde_derived_types", serde(default))]
     pub recorded_anchor_bytes: usize,
 
-    /// Total number of YAML documents in the stream.
+    /// Number of YAML documents counted under [`EnforcingPolicy::AllContent`].
+    /// [`EnforcingPolicy::PerDocument`] leaves this at zero.
     pub documents: usize,
 
     /// Total number of nodes encountered (scalars + sequence starts + mapping starts).
@@ -536,15 +537,23 @@ impl BudgetReport {
 
 /// Scope over which YAML budget counters are enforced.
 ///
-/// Single-document and whole-input entry points use [`EnforcingPolicy::AllContent`].
-/// Streaming reader iterators use [`EnforcingPolicy::PerDocument`] so an arbitrarily long
-/// stream can be processed while each document remains bounded.
+/// For multi-document strings and byte slices, select the scope with
+/// [`Options::budget_scope`](crate::Options::budget_scope). Single-document APIs always
+/// use [`Self::AllContent`] and streaming reader iterators always use [`Self::PerDocument`].
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "serde_derived_types",
+    derive(serde::Serialize, serde::Deserialize)
+)]
+#[cfg_attr(feature = "serde_derived_types", serde(rename_all = "snake_case"))]
 pub enum EnforcingPolicy {
     /// Apply one set of counters to the complete input stream.
+    #[default]
     AllContent,
-    /// Reset applicable counters for every YAML document.
+    /// Reset counters such as nodes, events and scalar bytes for each document.
+    /// [`Budget::max_documents`] is ignored. Reader input bytes and property
+    /// interpolation work remain cumulative across the stream.
     PerDocument,
 }
 

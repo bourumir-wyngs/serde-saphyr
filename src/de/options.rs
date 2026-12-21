@@ -1,4 +1,4 @@
-use crate::budget::Budget;
+use crate::budget::{Budget, EnforcingPolicy};
 use crate::indentation::RequireIndent;
 #[cfg(feature = "properties")]
 use std::collections::HashMap;
@@ -758,6 +758,18 @@ stays at zero."
     /// are unaffected. Applies to included YAML as well.
     #[cfg_attr(feature = "serde_derived_types", serde(default))]
     pub block_scalar_indent_at_least_one: bool,
+
+    /// Budget scope for multi-document strings and UTF-8 byte slices, including
+    /// the validation variants. Defaults to [`EnforcingPolicy::AllContent`].
+    ///
+    /// [`EnforcingPolicy::PerDocument`] resets structural limits for each document
+    /// and ignores [`Budget::max_documents`]. The output collection can still grow
+    /// with the number of documents. The final budget report describes the last
+    /// or failing document.
+    ///
+    /// Single-document APIs and streaming reader iterators ignore this option.
+    #[cfg_attr(feature = "serde_derived_types", serde(default))]
+    pub budget_scope: EnforcingPolicy,
 }
 
 #[cfg(feature = "include")]
@@ -1011,6 +1023,7 @@ impl Default for Options {
             non_finite_float_policy: NonFiniteFloatPolicy::default(),
             local_tags_as_maps: false,
             block_scalar_indent_at_least_one: false,
+            budget_scope: EnforcingPolicy::default(),
         }
     }
 }
@@ -1021,6 +1034,7 @@ impl std::fmt::Debug for Options {
         let mut debug = f.debug_struct("Options");
         debug
             .field("budget", &self.budget)
+            .field("budget_scope", &self.budget_scope)
             .field("budget_report", &self.budget_report)
             .field(
                 "budget_report_cb",
@@ -1130,6 +1144,7 @@ mod tests {
     fn test_options_default() {
         let opts = Options::default();
         assert!(opts.budget.is_some());
+        assert_eq!(opts.budget_scope, EnforcingPolicy::AllContent);
         assert!(opts.budget_report.is_none());
         assert!(opts.budget_report_cb.is_none());
         assert_eq!(opts.emit_comments, cfg!(feature = "comments"));
@@ -1190,6 +1205,7 @@ mod tests {
         let fields = fields.as_object_mut().unwrap();
         assert_eq!(fields.shift_remove("local_tags_as_maps"), Some(true.into()));
         fields.shift_remove("block_scalar_indent_at_least_one");
+        fields.shift_remove("budget_scope");
 
         let sequence = serde_json::Value::Array(fields.values().cloned().collect());
         let restored: Options = serde_json::from_value(sequence).unwrap();
@@ -1270,11 +1286,27 @@ mod tests {
             fields.shift_remove("block_scalar_indent_at_least_one"),
             Some(true.into()),
         );
+        fields.shift_remove("budget_scope");
 
         let sequence = serde_json::Value::Array(fields.values().cloned().collect());
         let restored: Options = serde_json::from_value(sequence).unwrap();
         assert!(!restored.block_scalar_indent_at_least_one);
         assert!(restored.local_tags_as_maps);
+        assert_eq!(restored.budget_scope, EnforcingPolicy::AllContent);
+    }
+
+    #[cfg(feature = "serde_derived_types")]
+    #[test]
+    fn budget_scope_round_trips_and_defaults_for_older_options() {
+        let options = crate::options! { budget_scope: EnforcingPolicy::PerDocument };
+        let mut json = serde_json::to_value(options).unwrap();
+        assert_eq!(json["budget_scope"], "per_document");
+        let restored: Options = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(restored.budget_scope, EnforcingPolicy::PerDocument);
+
+        json.as_object_mut().unwrap().remove("budget_scope");
+        let legacy: Options = serde_json::from_value(json).unwrap();
+        assert_eq!(legacy.budget_scope, EnforcingPolicy::AllContent);
     }
 
     #[cfg(feature = "serde_derived_types")]

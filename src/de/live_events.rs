@@ -557,16 +557,18 @@ impl<'a> LiveEvents<'a> {
 }
 
 impl<'a> LiveEvents<'a> {
-    /// Create a new live event source.
-    ///
-    /// # Parameters
-    /// - `input`: YAML source string.
-    /// - `budget`: Optional budget info for raw events (external `BudgetEnforcer`).
-    /// - `alias_limits`: Alias replay limits to mitigate alias bombs.
-    ///
-    /// # Returns
-    /// A configured `LiveEvents` ready to stream events.
-    pub(crate) fn from_str(input: &'a str, mut options: Options) -> Self {
+    /// Create an event source for a single document, including the trailing input check.
+    pub(crate) fn from_str(input: &'a str, options: Options) -> Self {
+        Self::from_str_with_scope(input, EnforcingPolicy::AllContent, options)
+    }
+
+    /// Return an event source borrowing `input`, using `scope` to enforce the
+    /// budget and `options` to configure parsing and deserialization.
+    pub(crate) fn from_str_with_scope(
+        input: &'a str,
+        scope: EnforcingPolicy,
+        mut options: Options,
+    ) -> Self {
         let parser_options = options.parser_options();
         let budget = options.budget.take();
         let budget_report = options.budget_report.take();
@@ -623,8 +625,7 @@ impl<'a> LiveEvents<'a> {
             inject: Vec::new(),
             anchors: Vec::new(),
             rec_stack: Vec::new(),
-            budget: budget
-                .map(|budget| BudgetEnforcer::new(budget, EnforcingPolicy::AllContent, merge_keys)),
+            budget: budget.map(|budget| BudgetEnforcer::new(budget, scope, merge_keys)),
 
             budget_report,
             budget_report_cb,

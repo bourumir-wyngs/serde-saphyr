@@ -362,6 +362,8 @@ where
 /// untagged null-like, and `!!null` documents with a null spelling. With `DockerComposeWithNulls`,
 /// interpolated nulls are also skipped. Application-tagged roots are deserialized.
 /// Use [`from_str_multiple_with_options`] to collect into other collection types.
+/// [`Options::budget_scope`] defaults to the whole input. Select [`EnforcingPolicy::PerDocument`]
+/// to apply structural limits separately to each document and ignore the document count limit.
 ///
 /// Since 2.0, function pointers or callbacks accepting any input lifetime may need a
 /// forwarding closure such as `|input, options| from_multiple_with_options::<String>(input, options)`.
@@ -462,6 +464,7 @@ where
 /// Borrowed values cannot outlive the input, and strings requiring
 /// transformation cannot be borrowed as `&str`.
 /// Use [`from_multiple_with_options`] to return a `Vec<T>` with a single type argument.
+/// [`Options::budget_scope`] selects whole-input or per-document limits.
 ///
 /// ```rust
 /// use std::collections::BTreeSet;
@@ -484,7 +487,7 @@ where
     options.validate()?;
     let snippet_ctx = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
     let cfg = crate::de::Cfg::from_options(&options);
-    let mut src = LiveEvents::from_str(input, options);
+    let mut src = LiveEvents::from_str_with_scope(input, options.budget_scope, options);
     let mut values = C::default();
     let wrap_err = |e, src: &LiveEvents<'_>| snippet_ctx.attach_snippet(e, src);
 
@@ -645,6 +648,7 @@ where
 /// Like [`from_multiple_with_options`], this supports owned and borrowed values and skips
 /// null documents unless application-tagged. Invalid UTF-8 returns [`Error::InvalidUtf8Input`].
 /// Use [`from_bytes_multiple_with_options`] to collect into other collection types.
+/// [`Options::budget_scope`] selects whole-input or per-document limits.
 ///
 /// Since 2.0, function pointers or callbacks accepting any input lifetime may need a
 /// forwarding closure such as `|bytes, options| from_slice_multiple_with_options::<String>(bytes, options)`.
@@ -744,6 +748,7 @@ where
 /// Borrowed values cannot outlive the input, and strings requiring
 /// transformation cannot be borrowed as `&str`. Invalid UTF-8 returns [`Error::InvalidUtf8Input`].
 /// Use [`from_slice_multiple_with_options`] to return a `Vec<T>` with a single type argument.
+/// [`Options::budget_scope`] selects whole-input or per-document limits.
 ///
 /// ```rust
 /// use std::collections::VecDeque;

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Set `Options::budget_scope` to `budget::EnforcingPolicy::PerDocument` to
+  apply structural limits separately to each YAML document in a string or
+  byte slice. This ignores `max_documents` and preserves borrowing. The
+  default remains `AllContent`. Reader iterators keep their existing behavior.
+
 - Added `Deserializer::with_path_map` and `deserialize_with_path_map` for
   one-pass deserialization with YAML locations. Enable `path_map` directly or
   through `garde` or `validator`. Use `PathMap::contains_exact` and
