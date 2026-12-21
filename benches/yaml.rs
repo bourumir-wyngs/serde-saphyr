@@ -218,6 +218,59 @@ mod deserialize {
         });
     }
 
+    /// Measure recursive deserialization without allocating a tree for the result.
+    struct SequenceDepth(usize);
+
+    impl<'de> Deserialize<'de> for SequenceDepth {
+        fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+            struct DepthVisitor;
+
+            impl<'de> serde::de::Visitor<'de> for DepthVisitor {
+                type Value = SequenceDepth;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a sequence or a boolean leaf")
+                }
+
+                fn visit_bool<E>(self, _: bool) -> Result<SequenceDepth, E> {
+                    Ok(SequenceDepth(0))
+                }
+
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                    self,
+                    mut seq: A,
+                ) -> Result<SequenceDepth, A::Error> {
+                    let mut depth = 1;
+                    while let Some(SequenceDepth(child)) = seq.next_element()? {
+                        depth = depth.max(child + 1);
+                    }
+                    Ok(SequenceDepth(depth))
+                }
+            }
+
+            de.deserialize_any(DepthVisitor)
+        }
+    }
+
+    /// Keep 64 sequences, 63 booleans and the same byte count at every depth.
+    /// Each extra level moves one sibling into the final chain.
+    #[divan::bench(args = [2, 8, 16, 32, 48, 64])]
+    fn deep_nesting(bencher: Bencher, depth: usize) {
+        let mut chain = String::from("[true]");
+        for _ in 2..depth {
+            chain = format!("[true,{chain}]");
+        }
+        let siblings = "[true],".repeat(64 - depth);
+        let yaml = format!("[{siblings}{chain}]");
+
+        let parse = || {
+            let SequenceDepth(actual) = serde_saphyr::from_str(black_box(&yaml)).unwrap();
+            actual
+        };
+        assert_eq!(parse(), depth);
+        bencher.bench(parse);
+    }
+
     #[divan::bench(args = SIZES)]
     fn merge_keys(bencher: Bencher, entries: usize) {
         let yaml = build_merge_keys_yaml(entries);
