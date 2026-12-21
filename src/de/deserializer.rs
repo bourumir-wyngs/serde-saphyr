@@ -2297,13 +2297,6 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 Ok(())
             }
 
-            fn validate_skipped_node(&self, events: &[Ev<'_>]) -> Result<(), Error> {
-                if self.cfg.merge_keys == MergeKeyPolicy::Error {
-                    validate_no_merge_keys_in_node_events(events)?;
-                }
-                Ok(())
-            }
-
             /// Deserialize a recorded key using a temporary `ReplayEvents`.
             ///
             /// Arguments:
@@ -2436,7 +2429,6 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     return self.deserialize_recorded_key(seed, events, false).map(Some);
                 }
 
-                let null_as_string = self.cfg.flags.contains(Flags::NULL_AS_STRING);
                 let mut seed = Some(seed);
 
                 loop {
@@ -2452,30 +2444,14 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         let fingerprint = key.take_fingerprint();
                         let location = key.location();
 
-                        let is_duplicate = self.seen.contains(&fingerprint);
-                        if self.flushing_merges {
-                            if is_duplicate {
-                                self.validate_skipped_node(&value)?;
-                                continue;
-                            }
-                        } else {
-                            match self.cfg.dup_policy {
-                                DuplicateKeyPolicy::Error => {
-                                    if is_duplicate {
-                                        let key = key
-                                            .stringy_scalar_value(null_as_string)
-                                            .map(|s| s.to_owned());
-                                        return Err(Error::DuplicateMappingKey { key, location });
-                                    }
-                                }
-                                DuplicateKeyPolicy::FirstWins => {
-                                    if is_duplicate {
-                                        self.validate_skipped_node(&value)?;
-                                        continue;
-                                    }
-                                }
-                                DuplicateKeyPolicy::LastWins | DuplicateKeyPolicy::PassThrough => {}
-                            }
+                        // LastWins resolves duplicates and merges before queuing entries.
+                        // Only merge batches still need to skip keys already emitted.
+                        debug_assert!(
+                            self.flushing_merges
+                                || matches!(self.cfg.dup_policy, DuplicateKeyPolicy::LastWins)
+                        );
+                        if self.flushing_merges && self.seen.contains(&fingerprint) {
+                            continue;
                         }
 
                         let events = key.take_events();
@@ -2503,7 +2479,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         self.pending_value_comments = value_comments;
                         self.pending_value = Some(Box::new((value, reference_location)));
 
-                        if remembers_seen_keys(&self.cfg) {
+                        if self.flushing_merges {
                             self.seen.insert(fingerprint);
                         }
                         return Ok(Some(key_value));
@@ -2598,11 +2574,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             match self.cfg.dup_policy {
                                 DuplicateKeyPolicy::Error => {
                                     if is_duplicate {
-                                        let location = key_node.location();
-                                        let key = key_node
-                                            .stringy_scalar_value(null_as_string)
-                                            .map(|s| s.to_owned());
-                                        return Err(Error::DuplicateMappingKey { key, location });
+                                        return Err(key_node.duplicate_key_error(self.cfg.flags));
                                     }
                                 }
                                 DuplicateKeyPolicy::FirstWins => {

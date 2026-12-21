@@ -234,6 +234,16 @@ impl<'a> KeyNode<'a> {
         Ok(())
     }
 
+    /// Report the same key text for live mappings and buffered merge sources.
+    pub(super) fn duplicate_key_error(&self, flags: Flags) -> Error {
+        Error::DuplicateMappingKey {
+            key: self
+                .stringy_scalar_value(flags.contains(Flags::NULL_AS_STRING))
+                .map(ToOwned::to_owned),
+            location: self.location(),
+        }
+    }
+
     /// Scalar text for duplicate-key diagnostics, including omitted string keys.
     pub(super) fn stringy_scalar_value(&self, null_as_string: bool) -> Option<&str> {
         match self.events() {
@@ -783,14 +793,7 @@ pub(super) fn apply_duplicate_key_policy_to_entries<'a>(
         }
 
         if matches!(cfg.dup_policy, DuplicateKeyPolicy::Error) {
-            let key = entry
-                .key
-                .stringy_scalar_value(cfg.flags.contains(Flags::NULL_AS_STRING))
-                .map(ToOwned::to_owned);
-            return Err(Error::DuplicateMappingKey {
-                key,
-                location: entry.key.location(),
-            });
+            return Err(entry.key.duplicate_key_error(cfg.flags));
         }
 
         if matches!(cfg.merge_keys, MergeKeyPolicy::Error) {

@@ -309,6 +309,28 @@ fn repeated_null_keys_are_rejected() {
 }
 
 #[test]
+fn omitted_keys_distinguish_duplicates_from_merge_overrides() {
+    type Map = BTreeMap<String, u32>;
+
+    // An omitted key and '' name the same string within a single mapping.
+    for yaml in ["'': 1\n?\n: 2\n", "<<:\n  '': 1\n  ?\n  : 2\n"] {
+        let error = from_str_with_options::<Map>(yaml, enabled()).unwrap_err();
+        assert!(
+            matches!(
+                error.without_snippet(),
+                Error::DuplicateMappingKey { key: Some(key), .. } if key.is_empty()
+            ),
+            "{yaml:?}: {error}"
+        );
+    }
+
+    // Across mappings the explicit key wins. The shadowed value cannot parse as u32.
+    let yaml = "<<: {'': ignored}\n?\n: 2\n";
+    let map = from_str_with_options::<Map>(yaml, enabled()).unwrap();
+    assert_eq!(map, BTreeMap::from([(String::new(), 2)]));
+}
+
+#[test]
 fn omitted_and_tilde_keys_have_distinct_text_but_both_deserialize_to_none() {
     let yaml = "?\n: first\n~: second\n";
     type OptionalKeys<'a> = BTreeMap<Option<String>, &'a str>;
