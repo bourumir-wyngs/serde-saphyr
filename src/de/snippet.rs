@@ -346,14 +346,16 @@ mod tests {
         let input = "--- bad\n--- \"\\q\"\n".repeat(128);
         INDEXED_BYTES.set(0);
         let mut docs = crate::iter_from_str::<u8>(&input);
-        for line in 1..=256 {
+        for (index, expected) in input.lines().enumerate() {
+            let line = index + 1;
             let error = docs.next().unwrap().unwrap_err();
-            assert_eq!(error.location().unwrap().line(), line);
+            assert_eq!(error.location().unwrap().line(), line as u64);
             let crate::Error::WithSnippet { regions, .. } = error else {
                 panic!("missing snippet for line {line}");
             };
-            let marker = if line % 2 == 1 { "bad" } else { "\\q" };
-            assert!(regions[0].text.contains(marker));
+            let region = &regions[0];
+            let row = line - region.start_line;
+            assert_eq!(region.text.lines().nth(row), Some(expected));
         }
         assert!(docs.next().is_none());
         // One five-line window per error, even for scanner errors without byte offsets.

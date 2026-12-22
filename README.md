@@ -877,6 +877,7 @@ check the alias-to-anchor ratio before yielding the value.
 ```rust
 let input = String::from("pear\n---\napple\n---\npear\n");
 let mut docs = serde_saphyr::iter_from_str::<&str>(&input);
+// `docs.next()` returns `Option<Result<&str, Error>>`.
 let first = docs.next().unwrap().unwrap();
 assert_eq!(docs.next().unwrap().unwrap(), "apple");
 assert_eq!(docs.next().unwrap().unwrap(), first);
