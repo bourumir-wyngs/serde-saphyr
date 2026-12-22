@@ -2932,6 +2932,33 @@ mod tests {
     }
 
     #[cfg(any(feature = "garde", feature = "validator"))]
+    #[test]
+    fn aggregate_snippet_uses_the_first_child_with_a_location() {
+        let source = ValidationSource::Validator;
+        let path = PathKey::from("value");
+        let issue = ValidationIssue::new(path.clone(), "invalid");
+        let location = Location::new(3, 8);
+        let mut locations = PathMap::new();
+        locations.insert(path, Locations::same(&location).unwrap());
+
+        // A missing field in the first document has no source span.
+        let error = Error::validation_errors(
+            source,
+            vec![
+                Error::validation_error(source, vec![issue.clone()], PathMap::new()),
+                Error::validation_error(source, vec![issue], locations),
+            ],
+        );
+        let annotated = error.with_snippet("{}\n---\nvalue: bad\n", 64);
+        assert!(matches!(
+            annotated,
+            Error::WithSnippet { regions, .. }
+                if regions.len() == 1 && regions[0].location == location
+                    && regions[0].text.contains("value: bad")
+        ));
+    }
+
+    #[cfg(any(feature = "garde", feature = "validator"))]
     #[rstest::rstest]
     #[case::reference_only(Location::new(10, 8), Location::UNKNOWN)]
     #[case::definition_only(Location::UNKNOWN, Location::new(10, 8))]
