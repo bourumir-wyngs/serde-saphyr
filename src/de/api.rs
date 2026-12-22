@@ -148,8 +148,8 @@ where
 }
 
 #[cfg(feature = "deserialize")]
-enum RootSource<'a> {
-    Str(&'a SnippetCursor<'a>),
+enum RootSource<'a, 'input> {
+    Str(&'a mut SnippetCursor<'input>),
     Reader { text: &'a str, start_line: usize },
 }
 
@@ -170,11 +170,11 @@ impl<'a> StrSnippetContext<'a> {
         }
     }
 
-    pub(crate) fn attach_snippet(&self, err: Error, src: &LiveEvents<'_>) -> Error {
+    pub(crate) fn attach_snippet(&mut self, err: Error, src: &LiveEvents<'_>) -> Error {
         if !self.with_snippet {
             return err;
         }
-        attach_source_snippets(err, RootSource::Str(&self.cursor), src, self.crop_radius)
+        attach_source_snippets(err, RootSource::Str(&mut self.cursor), src, self.crop_radius)
     }
 }
 
@@ -252,7 +252,7 @@ impl<R: Read> ReaderSnippetContext<R> {
 #[cfg(feature = "deserialize")]
 fn attach_source_snippets(
     err: Error,
-    root: RootSource<'_>,
+    mut root: RootSource<'_, '_>,
     #[allow(unused_variables)] events: &LiveEvents<'_>,
     crop_radius: usize,
 ) -> Error {
@@ -281,12 +281,14 @@ fn attach_source_snippets(
                 None => None,
             };
         }
-        let (text, start_line, source) = match root {
+        let (text, start_line, source) = match &mut root {
             RootSource::Str(cursor) => {
                 let (text, start_line) = cursor.window(location.line as usize)?;
                 (text, start_line, AnonymousSource::Str)
             }
-            RootSource::Reader { text, start_line } => (text, start_line, AnonymousSource::Reader),
+            RootSource::Reader { text, start_line } => {
+                (*text, *start_line, AnonymousSource::Reader)
+            }
         };
         let name = source.default_name();
         let mut region = crop(text, name.as_ref(), start_line)?;
@@ -368,7 +370,7 @@ pub fn iter_from_str_with_options<'de, T>(
 where
     T: serde_core::Deserialize<'de>,
 {
-    let snippets = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
+    let mut snippets = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
     let cfg = crate::de::Cfg::from_options(&options);
     let mut src = LiveEvents::from_str_with_scope(input, options.budget_scope, options);
 
@@ -556,11 +558,11 @@ where
     C: Default + Extend<T>,
 {
     options.validate()?;
-    let snippet_ctx = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
+    let mut snippet_ctx = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
     let cfg = crate::de::Cfg::from_options(&options);
     let mut src = LiveEvents::from_str_with_scope(input, options.budget_scope, options);
     let mut values = C::default();
-    let wrap_err = |e, src: &LiveEvents<'_>| snippet_ctx.attach_snippet(e, src);
+    let mut wrap_err = |e, src: &LiveEvents<'_>| snippet_ctx.attach_snippet(e, src);
 
     loop {
         match src.peek() {
@@ -569,7 +571,7 @@ where
                     &mut src,
                     cfg,
                     |de| T::deserialize(de),
-                    wrap_err,
+                    &mut wrap_err,
                 )?;
                 values.extend(value);
             }

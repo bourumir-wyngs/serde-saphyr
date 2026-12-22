@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::cell::Cell;
 use std::fmt;
 use std::ops::Range;
 
@@ -43,24 +42,24 @@ const CONTEXT_LINES: usize = 2;
 /// offset or an alias points back to an earlier definition.
 pub(crate) struct SnippetCursor<'a> {
     input: &'a str,
-    position: Cell<(usize, usize)>,
+    position: (usize, usize),
 }
 
 impl<'a> SnippetCursor<'a> {
     pub(crate) fn new(input: &'a str) -> Self {
         Self {
             input,
-            position: Cell::new((1, 0)),
+            position: (1, 0),
         }
     }
 
     /// Borrow the context around a one-based line and return its first line number.
-    pub(crate) fn window(&self, line: usize) -> Option<(&'a str, usize)> {
+    pub(crate) fn window(&mut self, line: usize) -> Option<(&'a str, usize)> {
         if line == 0 {
             return None;
         }
         let start_line = line.saturating_sub(CONTEXT_LINES).max(1);
-        let (mut row, mut offset) = self.position.get();
+        let (mut row, mut offset) = self.position;
         while row < start_line {
             let (_, rest) = self.input.get(offset..)?.split_once('\n')?;
             offset = self.input.len() - rest.len();
@@ -71,7 +70,7 @@ impl<'a> SnippetCursor<'a> {
             offset = previous.rfind('\n').map_or(0, |i| i + 1);
             row -= 1;
         }
-        self.position.set((row, offset));
+        self.position = (row, offset);
 
         let tail = self.input.get(offset..)?;
         let end = tail
@@ -326,7 +325,7 @@ mod tests {
     #[test]
     fn snippet_cursor_tracks_context_in_both_directions() {
         let input = "\u{feff}α\r\nβ\r\n\u{feff}γ\nd\ne\nf\ng\nh";
-        let cursor = SnippetCursor::new(input);
+        let mut cursor = SnippetCursor::new(input);
         assert_eq!(cursor.window(0), None);
         assert_eq!(cursor.window(1), Some(("\u{feff}α\r\nβ\r\n\u{feff}γ\n", 1)));
         assert_eq!(cursor.window(8), Some(("f\ng\nh", 6)));
@@ -344,10 +343,26 @@ mod tests {
     }
 
     #[test]
-    fn recovering_string_iterator_indexes_only_local_context() {
+    fn snippet_cursor_limits_indexing_to_nearby_lines() {
+        let row = "--- bad\n";
+        let input = row.repeat(256);
+        let mut cursor = SnippetCursor::new(&input);
+        let mut bytes = 0;
+        for line in 1..=256 {
+            let (window, first) = cursor.window(line).unwrap();
+            let start = line.saturating_sub(2).max(1);
+            assert_eq!(first, start);
+            assert_eq!(cursor.position, (start, (start - 1) * row.len()));
+            bytes += window.len();
+        }
+        // Each line occurs in at most five windows, including its own.
+        assert!(bytes <= 5 * input.len());
+    }
+
+    #[test]
+    fn recovering_string_iterator_preserves_lines_with_and_without_snippets() {
         let input = "--- bad\n--- \"\\q\"\n".repeat(128);
         for enabled in [true, false] {
-            INDEXED_BYTES.set(0);
             let opts = crate::options! { with_snippet: enabled };
             let mut docs = crate::iter_from_str_with_options::<u8>(&input, opts);
             for (index, expected) in input.lines().enumerate() {
@@ -364,9 +379,6 @@ mod tests {
                 }
             }
             assert!(docs.next().is_none());
-            // At most five lines per error, including scanner errors without byte offsets.
-            let limit = if enabled { 5 * input.len() } else { 0 };
-            assert!(INDEXED_BYTES.get() <= limit);
         }
     }
 
@@ -1360,9 +1372,6 @@ fn col_to_byte_offset_in_line(line: &str, col_1: usize) -> Option<usize> {
 ///   to represent the trailing empty line.
 /// - For empty input, returns an empty vector.
 fn line_starts(source: &str) -> Vec<usize> {
-    #[cfg(test)]
-    INDEXED_BYTES.set(INDEXED_BYTES.get().saturating_add(source.len()));
-
     if source.is_empty() {
         return Vec::new();
     }
@@ -1375,11 +1384,6 @@ fn line_starts(source: &str) -> Vec<usize> {
         }
     }
     starts
-}
-
-#[cfg(test)]
-thread_local! {
-    static INDEXED_BYTES: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Convert a 1-based (row, col) to a byte offset within `source`, given precomputed line starts.

@@ -1416,23 +1416,29 @@ impl Error {
     pub(crate) fn with_snippet_regions(
         self,
         crop_radius: usize,
-        region_for: impl Fn(Location, bool) -> Option<CroppedRegion>,
+        mut region_for: impl FnMut(Location, bool) -> Option<CroppedRegion>,
         include_sites_for: impl Fn(u32) -> Vec<Location>,
     ) -> Self {
-        let mut inner = match self {
-            Error::WithSnippet { error, .. } => *error,
-            other => other,
-        };
-        let mut regions = Vec::new();
-        let excerpt_for = |loc| region_for(loc, false);
-        let push_pair = |regions: &mut Vec<_>, locs: Locations| {
-            regions.extend(excerpt_for(locs.reference_location));
+        /// Append the use site and any distinct definition in `locs` to
+        /// `regions`, borrowing `region_for` only for these lookups.
+        fn push_pair(
+            regions: &mut Vec<CroppedRegion>,
+            locs: Locations,
+            region_for: &mut impl FnMut(Location, bool) -> Option<CroppedRegion>,
+        ) {
+            regions.extend(region_for(locs.reference_location, false));
             if locs.defined_location != locs.reference_location {
                 let cross_file = locs.reference_location != Location::UNKNOWN
                     && locs.reference_location.source_id() != locs.defined_location.source_id();
                 regions.extend(region_for(locs.defined_location, cross_file));
             }
+        }
+
+        let mut inner = match self {
+            Error::WithSnippet { error, .. } => *error,
+            other => other,
         };
+        let mut regions = Vec::new();
         match &mut inner {
             #[cfg(any(feature = "garde", feature = "validator"))]
             Error::ValidationError {
@@ -1441,7 +1447,7 @@ impl Error {
                 let mut seen_sites = HashSet::new();
                 for issue in issues {
                     if let Some(locs) = locations.locations_for(&issue.path) {
-                        push_pair(&mut regions, locs);
+                        push_pair(&mut regions, locs, &mut region_for);
                         if let Some(primary) = locs.primary_location() {
                             issue.include_sites = include_sites_for(primary.source_id());
                             regions.extend(
@@ -1450,7 +1456,7 @@ impl Error {
                                     .iter()
                                     .copied()
                                     .filter(|site| seen_sites.insert(*site))
-                                    .filter_map(excerpt_for),
+                                    .filter_map(|loc| region_for(loc, false)),
                             );
                         }
                     }
@@ -1461,17 +1467,17 @@ impl Error {
                     return inner;
                 };
                 if let Some(locs) = inner.locations() {
-                    push_pair(&mut regions, locs);
+                    push_pair(&mut regions, locs, &mut region_for);
                 } else {
-                    regions.extend(excerpt_for(primary));
+                    regions.extend(region_for(primary, false));
                 }
                 if let Some(location) = distinct_alias_error_location(&inner) {
-                    regions.extend(excerpt_for(location));
+                    regions.extend(region_for(location, false));
                 }
                 regions.extend(
                     include_sites_for(primary.source_id())
                         .into_iter()
-                        .filter_map(excerpt_for),
+                        .filter_map(|loc| region_for(loc, false)),
                 );
             }
         }
