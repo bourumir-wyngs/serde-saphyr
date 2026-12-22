@@ -582,6 +582,8 @@ pub(crate) struct BudgetEnforcer {
     depth: usize,
     defined_anchors: HashSet<usize>,
     containers: SmallVec<[ContainerState; 64]>,
+    /// A raw alias has been charged but has not yet supplied its mapping key or value.
+    pending_alias: bool,
     scope: EnforcingPolicy,
     merge_keys: MergeKeyPolicy,
 }
@@ -619,6 +621,7 @@ impl BudgetEnforcer {
             depth: 0,
             defined_anchors: HashSet::new(),
             containers: SmallVec::new(),
+            pending_alias: false,
             scope,
             merge_keys,
         }
@@ -637,6 +640,8 @@ impl BudgetEnforcer {
     /// been charged at their definition, while an explicit merge tag participates
     /// in both merge-key recognition and scalar-byte accounting on every replay.
     pub(crate) fn observe_replay(&mut self, ev: &Ev<'_>) -> Result<(), Error> {
+        // The replayed node itself advances the parent, including merge-key checks.
+        self.pending_alias = false;
         let result = match ev {
             Ev::Scalar {
                 value, tag, style, ..
@@ -694,6 +699,16 @@ impl BudgetEnforcer {
     }
 
     fn observe_inner(&mut self, ev: &Event) -> Result<(), BudgetBreach> {
+        // Replay always precedes the next raw event. If replay never started,
+        // the alias itself occupies one slot, even in recovery or weak recursion.
+        if self.pending_alias {
+            self.pending_alias = false;
+            if let Some(ContainerState::Mapping { expecting_key, .. }) = self.containers.last_mut()
+            {
+                *expecting_key = !*expecting_key;
+            }
+        }
+
         match ev {
             Event::Scalar {
                 value,
@@ -739,17 +754,19 @@ impl BudgetEnforcer {
                 self.leave_container(ContainerKind::Sequence)?;
             }
             Event::Alias { .. } => {
-                self.observe_alias_event(true)?;
+                self.bump_aliases()?;
+                self.pending_alias = true;
             }
             Event::DocumentStart { .. } => {
                 if self.scope.resets_per_document() {
                     self.finalize_document()?;
                     self.report.reset();
                     self.defined_anchors.clear();
-                    // Syntax recovery can abandon collections without emitting their end events.
-                    self.depth = 0;
-                    self.containers.clear();
                 }
+                // Recovery may abandon open collections. Even a whole-input budget
+                // starts each root at depth zero and retains its previous peak.
+                self.depth = 0;
+                self.containers.clear();
                 if self.scope != EnforcingPolicy::PerDocument {
                     self.report.documents = self.report.documents.saturating_add(1);
                     if self.report.documents > self.budget.max_documents {
@@ -775,13 +792,39 @@ impl BudgetEnforcer {
         Ok(())
     }
 
-    /// Observe an alias token from the parser stream without advancing mapping
-    /// key/value state.
-    ///
-    /// This is used by `LiveEvents`, where alias references are immediately
-    /// expanded into replayed events that already advance mapping state.
+    /// Charge an alias expanded while collecting an include fragment. Its events
+    /// enter the parser stream later, so it occupies no slot in the current mapping.
+    #[cfg(any(feature = "include", test))]
     pub(crate) fn observe_alias_reference(&mut self) -> Result<(), BudgetBreach> {
-        self.observe_event(|enforcer| enforcer.observe_alias_event(false))
+        self.observe_event(Self::bump_aliases)
+    }
+
+    /// Return the nesting depth to restore if a replay is abandoned.
+    pub(crate) fn container_depth(&self) -> usize {
+        self.containers.len()
+    }
+
+    /// Discard open replay containers without refunding work or charging synthetic ends.
+    pub(crate) fn abandon_replay(&mut self, depth: usize) {
+        let Some(&root) = self.containers.get(depth) else {
+            // Scalars and completed replays have advanced their parent. If replay
+            // never started, the next raw event will settle the pending alias.
+            return;
+        };
+        self.containers.truncate(depth);
+        self.depth = depth;
+
+        // Only the outermost replay container can complete a raw mapping value.
+        // For a replayed key, entering the container already advanced the parent.
+        let from_mapping_value = match root {
+            ContainerState::Sequence { from_mapping_value }
+            | ContainerState::Mapping {
+                from_mapping_value, ..
+            } => from_mapping_value,
+        };
+        if from_mapping_value {
+            self.finish_value();
+        }
     }
 
     /// Charge one event clone that is about to be retained in an anchor buffer.
@@ -841,15 +884,12 @@ impl BudgetEnforcer {
         }
     }
 
-    fn observe_alias_event(&mut self, advance_mapping_state: bool) -> Result<(), BudgetBreach> {
+    fn bump_aliases(&mut self) -> Result<(), BudgetBreach> {
         self.report.aliases += 1;
         if self.report.aliases > self.budget.max_aliases {
             return Err(BudgetBreach::Aliases {
                 aliases: self.report.aliases,
             });
-        }
-        if advance_mapping_state {
-            self.handle_alias();
         }
         Ok(())
     }
@@ -950,16 +990,6 @@ impl BudgetEnforcer {
             }
         }
         Ok(())
-    }
-
-    fn handle_alias(&mut self) {
-        if let Some(ContainerState::Mapping { expecting_key, .. }) = self.containers.last_mut() {
-            if *expecting_key {
-                *expecting_key = false;
-            } else {
-                self.finish_value();
-            }
-        }
     }
 
     fn entering_container(&mut self) -> bool {
@@ -1346,7 +1376,10 @@ e: *A
             crate::options! { budget: None },
             crate::options! { budget: crate::budget! { max_nodes: 10 } },
         ] {
-            assert_eq!(options.parser_options().max_buffered_comment_events, default);
+            assert_eq!(
+                options.parser_options().max_buffered_comment_events,
+                default
+            );
         }
 
         for limit in [0, 32, usize::MAX] {

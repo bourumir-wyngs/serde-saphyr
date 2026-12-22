@@ -62,10 +62,10 @@ where
     F: FnOnce(&T, PathMap) -> Result<(), Error>,
 {
     options.validate()?;
-    let snippet_ctx = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
+    let mut snippet_ctx = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
     let cfg = crate::de::Cfg::from_options(&options);
     let mut src = LiveEvents::from_str(input, options);
-    let wrap_err = |e, src: &LiveEvents<'_>| snippet_ctx.attach_snippet(e, src);
+    let mut wrap_err = |e, src: &LiveEvents<'_>| snippet_ctx.attach_snippet(e, src);
 
     let value = run_with_document_scope(
         &mut src,
@@ -77,7 +77,7 @@ where
             validate(&value, locations)?;
             Ok(value)
         },
-        wrap_err,
+        &mut wrap_err,
         synthesized_null_error_should_be_eof,
     )?;
 
@@ -176,12 +176,12 @@ where
     F: Fn(&T, PathMap) -> Result<(), Error>,
 {
     options.validate()?;
-    let snippet_ctx = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
+    let mut snippet_ctx = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
     let cfg = crate::de::Cfg::from_options(&options);
     let mut src = LiveEvents::from_str_with_scope(input, options.budget_scope, options);
     let mut values = Vec::new();
     let mut validation_errors: Vec<Error> = Vec::new();
-    let wrap_err = |e, src: &LiveEvents<'_>| snippet_ctx.attach_snippet(e, src);
+    let mut wrap_err = |e, src: &LiveEvents<'_>| snippet_ctx.attach_snippet(e, src);
 
     loop {
         let peeked = match src.peek() {

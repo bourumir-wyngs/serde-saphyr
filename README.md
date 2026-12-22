@@ -855,13 +855,43 @@ assert_eq!(names, BTreeSet::from(["apple", "pear"]));
 
 The same collection support is available for `from_bytes_multiple` and both `_with_options` variants.
 
-To process documents one at a time, use `serde_saphyr::read` or
-`read_with_options`. After a syntax error, calling `next()` again attempts to
-resume at the next recognizable YAML document boundary. The validating readers
-(`read_valid`, `read_validate` and their options variants) do the same.
+To process documents from a string one at a time, use `iter_from_str` or
+`iter_from_str_with_options`. Values can borrow from the original string even
+after the iterator advances or is dropped.
+
+Call `options.validate()?` before constructing a string or reader iterator
+to handle configuration errors immediately. Both iterators check options
+automatically and report invalid settings once, on the first call to `next()`.
+
+Like `from_multiple`, both string iterators default to `AllContent`. The whole
+string shares a budget of 1,024 documents (including skipped empty and null
+documents), 1,000,000 nodes and 1,000,000 events. Exhaust the iterator to
+validate the whole input. The alias-to-anchor ratio check can return an error
+after the last successful value.
+
+For an unlimited document count, set `Options::budget_scope` to `PerDocument`
+with `iter_from_str_with_options`. To keep `max_documents`, use
+`PerDocumentCounting`. Both reset structural limits for each document and
+check the alias-to-anchor ratio before yielding the value.
+
+```rust
+let input = String::from("pear\n---\napple\n---\npear\n");
+let mut docs = serde_saphyr::iter_from_str::<&str>(&input);
+// `docs.next()` returns `Option<Result<&str, Error>>`.
+let first = docs.next().unwrap().unwrap();
+assert_eq!(docs.next().unwrap().unwrap(), "apple");
+assert_eq!(docs.next().unwrap().unwrap(), first);
+assert!(docs.next().is_none());
+```
+
+For a `std::io::Read` source, use `read` or `read_with_options` with owned
+values. After a syntax error, both string and reader iterators attempt to
+resume at the next recognizable YAML document boundary on the next call to
+`next()`. The validating readers (`read_valid`, `read_validate` and their
+options variants) do the same.
 
 **Recovery is best effort.** A `---` line in a malformed quoted scalar can
-cause the reader to return a fragment of that scalar as a later `Ok` value.
+cause the iterator to return a fragment of that scalar as a later `Ok` value.
 If you cannot accept fragments, collect into `Result<Vec<_>, _>` to stop at
 the first error. Invalid options, input I/O or decoding failures, and any
 budget breach, including a per-document limit, end iteration.

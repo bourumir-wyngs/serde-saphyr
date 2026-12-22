@@ -34,6 +34,72 @@ pub(crate) enum LineMapping {
     Offset { start_line: usize },
 }
 
+const CONTEXT_LINES: usize = 2;
+
+/// Byte offsets immediately after YAML line breaks. Use the LF of a CRLF
+/// pair as its boundary so forward and backward searches agree.
+pub(super) fn line_ends(bytes: &[u8]) -> impl DoubleEndedIterator<Item = usize> + '_ {
+    bytes.iter().enumerate().filter_map(move |(i, &byte)| {
+        let is_break = byte == b'\n' || (byte == b'\r' && bytes.get(i + 1) != Some(&b'\n'));
+        is_break.then_some(i + 1)
+    })
+}
+
+/// Rebuilding a full line index after every recovered error can take quadratic
+/// time. Keeping the last window's line and byte offset lets us find nearby
+/// snippets in constant extra space, even when a scanner error lacks a byte
+/// offset or an alias points back to an earlier definition.
+pub(crate) struct SnippetCursor<'a> {
+    input: &'a str,
+    /// One-based line at the cursor.
+    line: usize,
+    /// Absolute byte offset of the start of this line in `input`.
+    byte_offset: usize,
+    // A failed seek shouldn't scan the last line again on every later error.
+    last_line: Option<usize>,
+}
+
+impl<'a> SnippetCursor<'a> {
+    pub(crate) fn new(input: &'a str) -> Self {
+        Self {
+            input,
+            line: 1,
+            byte_offset: 0,
+            last_line: None,
+        }
+    }
+
+    /// Borrow the context around a one-based line and return its first line number.
+    pub(crate) fn window(&mut self, target_line: usize) -> Option<(&'a str, usize)> {
+        let start_line = target_line.saturating_sub(CONTEXT_LINES).max(1);
+        if target_line == 0 || self.last_line.is_some_and(|last| start_line > last) {
+            return None;
+        }
+        let bytes = self.input.as_bytes();
+        while self.line < start_line {
+            let Some(len) = line_ends(bytes.get(self.byte_offset..)?).next() else {
+                self.last_line = Some(self.line);
+                return None;
+            };
+            self.byte_offset += len;
+            self.line += 1;
+        }
+        while self.line > start_line {
+            // The first boundary in reverse is the start of the current row.
+            self.byte_offset = line_ends(bytes.get(..self.byte_offset)?)
+                .nth_back(1)
+                .unwrap_or(0);
+            self.line -= 1;
+        }
+
+        let tail = self.input.get(self.byte_offset..)?;
+        let end = line_ends(tail.as_bytes())
+            .nth(target_line - start_line + CONTEXT_LINES)
+            .unwrap_or(tail.len());
+        Some((tail.get(..end)?, start_line))
+    }
+}
+
 struct SnippetWindowRows<'a> {
     relative_row: usize,
     total_lines: usize,
@@ -109,8 +175,8 @@ fn resolve_window_rows<'a>(
     // - two lines after
     // clipped to input boundaries.
     let total_lines = line_starts.len();
-    let window_start_row = relative_row.saturating_sub(2).max(1);
-    let window_end_row = relative_row.saturating_add(2).min(total_lines);
+    let window_start_row = relative_row.saturating_sub(CONTEXT_LINES).max(1);
+    let window_end_row = relative_row.saturating_add(CONTEXT_LINES).min(total_lines);
     let window_start_row = window_start_row.min(window_end_row);
 
     let window_start = line_starts[window_start_row - 1];
@@ -197,8 +263,11 @@ pub(crate) fn crop_source_window(
         return (String::new(), 1);
     }
 
-    // Keep snippet coordinates aligned with parsers that ignore a leading UTF-8 BOM.
-    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    // A BOM at the beginning of a later window is part of the source text.
+    let text = match mapping {
+        LineMapping::Offset { start_line } if start_line > 1 => text,
+        _ => text.strip_prefix('\u{FEFF}').unwrap_or(text),
+    };
 
     let rows = match resolve_window_rows(text, location, mapping) {
         Ok(rows) => rows,
@@ -222,11 +291,10 @@ pub(crate) fn crop_source_window(
         // Only apply storage-time horizontal cropping when the vertical window contains
         // very large lines (e.g., base64 blobs / huge scalars), to reduce memory retention.
         let needs_storage_crop = window_text.len() > 16 * 1024
-            || window_text
-                .lines()
-                .any(|l| l.strip_suffix('\r').unwrap_or(l).len() > 4 * 1024);
+            || window_text.split(['\r', '\n']).any(|l| l.len() > 4 * 1024);
 
-        if !needs_storage_crop {
+        // Stored regions use LF so their line numbers survive terminal sanitization.
+        if !needs_storage_crop && !window_text.contains('\r') {
             return (
                 sanitize_terminal_snippet_preserve_len(window_text.to_owned()),
                 rows.window_start_absolute_row,
@@ -240,7 +308,9 @@ pub(crate) fn crop_source_window(
 
         let mut out = String::with_capacity(window_text.len().min(4096));
         visit_window_lines(window_text, rows.window_start_row, |window_line| {
-            if window_line.row == error_row {
+            if !needs_storage_crop {
+                out.push_str(window_line.line);
+            } else if window_line.row == error_row {
                 // Preserve the left prefix so `error_col` continues to map correctly.
                 let end_col_excl = right_col.saturating_add(1);
                 let end_byte = col_to_byte_offset_in_line(window_line.line, end_col_excl)
@@ -271,6 +341,104 @@ mod tests {
     use super::*;
     use crate::localizer::DefaultEnglishLocalizer;
     use std::fmt;
+
+    #[test]
+    fn snippet_cursor_tracks_context_in_both_directions() {
+        let input = "\u{feff}α\r\nβ\r\n\u{feff}γ\nd\ne\nf\ng\nh";
+        let mut cursor = SnippetCursor::new(input);
+        assert_eq!(cursor.window(0), None);
+        assert_eq!(cursor.window(1), Some(("\u{feff}α\r\nβ\r\n\u{feff}γ\n", 1)));
+        assert_eq!(cursor.window(8), Some(("f\ng\nh", 6)));
+        // An alias can request its definition after the use site.
+        let (text, start_line) = cursor.window(5).unwrap();
+        assert_eq!((text, start_line), ("\u{feff}γ\nd\ne\nf\ng\n", 3));
+        let mapping = LineMapping::Offset { start_line };
+        let location = Location::new(5, 1);
+        assert_eq!(
+            crop_source_window(text, &location, mapping, 64),
+            (text.to_owned(), 3)
+        );
+        assert_eq!(
+            cursor.window(2),
+            Some(("\u{feff}α\r\nβ\r\n\u{feff}γ\nd\n", 1))
+        );
+        assert_eq!(cursor.window(20), None);
+    }
+
+    #[test]
+    fn snippet_cursor_limits_indexing_to_nearby_lines() {
+        for row in ["--- bad\n", "--- bad\r\n", "--- bad\r"] {
+            let input = row.repeat(256);
+            let mut cursor = SnippetCursor::new(&input);
+            let mut bytes = 0;
+            for line in 1..=256 {
+                let (window, first) = cursor.window(line).unwrap();
+                let start = line.saturating_sub(2).max(1);
+                assert_eq!(first, start);
+                assert_eq!(cursor.line, start);
+                assert_eq!(cursor.byte_offset, (start - 1) * row.len());
+                bytes += window.len();
+            }
+            // Each line occurs in at most five windows, including its own.
+            assert!(bytes <= 5 * input.len());
+        }
+    }
+
+    #[test]
+    fn snippet_cursor_counts_mixed_breaks_and_remembers_eof() {
+        let input = "a\r\nb\rc\nδ\r\r\ne\rf";
+        let mut cursor = SnippetCursor::new(input);
+        assert_eq!(cursor.window(7), Some(("\r\ne\rf", 5)));
+        assert_eq!(cursor.window(40), None);
+        assert_eq!(cursor.last_line, Some(7));
+        assert_eq!(cursor.line, 7);
+        assert_eq!(cursor.byte_offset, input.len() - 1);
+
+        // Looking back at a definition must not invalidate the known end of input.
+        assert_eq!(cursor.window(4), Some(("b\rc\nδ\r\r\ne\r", 2)));
+        assert_eq!(cursor.window(41), None);
+        assert_eq!(cursor.line, 2);
+        assert_eq!(cursor.byte_offset, "a\r\n".len());
+        assert_eq!(cursor.window(1), Some(("a\r\nb\rc\n", 1)));
+    }
+
+    #[test]
+    fn string_iterator_preserves_snippets_after_lone_cr() {
+        let input = "--- one\r--- two\r--- three\r--- four\r--- five\r--- 7";
+        let mut docs = crate::iter_from_str::<u8>(input);
+        for (i, expected) in input.split('\r').take(5).enumerate() {
+            let error = docs.next().unwrap().unwrap_err();
+            let line = i + 1;
+            assert_eq!(error.location().unwrap().line(), line as u64);
+            assert!(matches!(error, crate::Error::WithSnippet { regions, .. }
+                if regions[0].text.lines().nth(line - regions[0].start_line) == Some(expected)));
+        }
+        assert_eq!(docs.next().unwrap().unwrap(), 7);
+        assert!(docs.next().is_none());
+    }
+
+    #[test]
+    fn recovering_string_iterator_preserves_lines_with_and_without_snippets() {
+        let input = "--- bad\n--- \"\\q\"\n".repeat(128);
+        for enabled in [true, false] {
+            let opts = crate::options! { with_snippet: enabled };
+            let mut docs = crate::iter_from_str_with_options::<u8>(&input, opts);
+            for (index, expected) in input.lines().enumerate() {
+                let line = index + 1;
+                let error = docs.next().unwrap().unwrap_err();
+                assert_eq!(error.location().unwrap().line(), line as u64);
+                if let crate::Error::WithSnippet { regions, .. } = error {
+                    assert!(enabled);
+                    let region = &regions[0];
+                    let row = line - region.start_line;
+                    assert_eq!(region.text.lines().nth(row), Some(expected));
+                } else {
+                    assert!(!enabled);
+                }
+            }
+            assert!(docs.next().is_none());
+        }
+    }
 
     struct SecondarySnippet<'a> {
         text: &'a str,
@@ -631,6 +799,8 @@ mod tests {
         for (text, location, radius, expected, span) in [
             ("abc", Location::new(1, 1), 0, "abc", 0..1),
             ("abc\r\n", Location::new(1, 4), 0, "abc\n", 3..3),
+            ("abc\rδ", Location::new(2, 1), 0, "abc\nδ", 4..6),
+            ("abc\r", Location::new(2, 1), 2, "abc\n", 4..4),
             ("abc\n", Location::new(2, 1), 2, "abc\n", 4..4),
         ] {
             let window = resolve_render_window(text, &location, LineMapping::Identity).unwrap();
@@ -986,16 +1156,12 @@ fn visit_window_lines(
 ) -> usize {
     let mut old_pos = 0usize;
     let mut row = window_start_row;
+    let mut ends = line_ends(window_text.as_bytes());
 
     while old_pos < window_text.len() {
-        let next_nl = window_text[old_pos..].find('\n').map(|i| old_pos + i);
-        let (line_raw, had_nl, consumed) = match next_nl {
-            Some(nl) => (&window_text[old_pos..nl], true, (nl - old_pos) + 1),
-            None => (
-                &window_text[old_pos..],
-                false,
-                window_text.len().saturating_sub(old_pos),
-            ),
+        let (line_raw, had_nl, end) = match ends.next() {
+            Some(end) => (&window_text[old_pos..end - 1], true, end),
+            None => (&window_text[old_pos..], false, window_text.len()),
         };
 
         // Normalize CRLF: strip a trailing '\r' from the line content if present.
@@ -1008,7 +1174,7 @@ fn visit_window_lines(
             had_nl,
         });
 
-        old_pos = old_pos.saturating_add(consumed);
+        old_pos = end;
         row = row.saturating_add(1);
         if !had_nl {
             break;
@@ -1018,15 +1184,14 @@ fn visit_window_lines(
     row
 }
 
-/// Horizontally crop the snippet window by character columns and normalize CRLF.
+/// Horizontally crop the snippet window by character columns and normalize line breaks.
 ///
 /// - Crops lines of `window_text` to the same `[left_col, right_col]` window around the
 ///   reported error column so that context remains vertically aligned where possible.
 ///   Very short context lines that would otherwise crop to empty are left intact to preserve
 ///   useful context.
 /// - Rebases the primary span and any visible definition to byte offsets in the cropped text.
-/// - Strips a trailing `\r` from each line (CRLF normalization) to avoid column skew and
-///   terminal rendering issues.
+/// - Normalizes CR and CRLF to LF to avoid column skew and terminal rendering issues.
 fn crop_window_text(
     window: &SnippetRenderWindow<'_>,
     crop_radius: usize,
@@ -1141,10 +1306,10 @@ fn crop_window_text(
         }
     });
 
-    // If the window ends with '\n', there is an implicit trailing empty line.
+    // A final line break implies a trailing empty line.
     // If the error location is on that empty line (common for EOF errors), rebase the
     // annotation span to the new end of output.
-    if !rebased && window_text.ends_with('\n') && row == error_row {
+    if !rebased && window_text.ends_with(['\r', '\n']) && row == error_row {
         new_local_start = out.len();
         new_local_end = out.len();
     }
@@ -1258,7 +1423,7 @@ fn col_to_byte_offset_in_line(line: &str, col_1: usize) -> Option<usize> {
 ///
 /// Notes:
 /// - For non-empty input, this always contains at least `0`.
-/// - If `source` ends with `\n`, the returned vector includes an extra start at `source.len()`
+/// - If `source` ends with a line break, the vector includes a start at `source.len()`
 ///   to represent the trailing empty line.
 /// - For empty input, returns an empty vector.
 fn line_starts(source: &str) -> Vec<usize> {
@@ -1267,12 +1432,7 @@ fn line_starts(source: &str) -> Vec<usize> {
     }
 
     let mut starts = vec![0usize];
-    for (i, b) in source.as_bytes().iter().enumerate() {
-        if *b == b'\n' {
-            // Safe UTF-8 boundary: '\n' is ASCII (1 byte).
-            starts.push(i + 1);
-        }
-    }
+    starts.extend(line_ends(source.as_bytes()));
     starts
 }
 
@@ -1311,7 +1471,7 @@ fn line_col_to_byte_offset_with_starts(
 
     let line_start = starts[row_idx];
     let mut line_end = if row_idx + 1 < starts.len() {
-        starts[row_idx + 1].saturating_sub(1) // strip '\n'
+        starts[row_idx + 1].saturating_sub(1) // strip LF or lone CR
     } else {
         source.len()
     };
