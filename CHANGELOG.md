@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added `Options::budget_scope` for multi-document strings and byte slices.
+  `EnforcingPolicy::PerDocument` resets structural limits for each document
+  and ignores `max_documents`. `PerDocumentCounting` resets the same limits
+  and enforces `max_documents` across the stream, including skipped documents.
+  Reader iterators also accept `PerDocumentCounting`. Defaults are unchanged.
+  With `serde_derived_types`, older YAML and JSON settings without `budget_scope`
+  default to `all_content`. Previously stored `Options` in positional binary
+  formats such as bincode may need migration.
+
 - Added `Deserializer::with_path_map` and `deserialize_with_path_map` for
   one-pass deserialization with YAML locations. Enable `path_map` directly or
   through `garde` or `validator`. Use `PathMap::contains_exact` and
@@ -30,6 +39,9 @@
 - `Budget::max_buffered_comment_events` now defaults to the limit from
   `granit-parser`. Due optimizations in granit-parser, the limit has
    been raised from 32 to 1024.
+- Fixed a bug where a non-finite float in an ignored field could prevent a
+  struct from deserializing under the default `Reject` policy. `RejectAlways`
+  and `Strict` still reject non-finite floats in ignored fields.
 
 ## 3.1.0
 

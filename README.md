@@ -672,8 +672,43 @@ fn main() {
 ### Pathological inputs & budgets
 
 Fuzzing shows that certain adversarial inputs can make YAML parsers consume excessive time or memory, enabling denial-of-service scenarios. To counter this, `serde-saphyr` offers a configurable [`Budget`](https://docs.rs/serde-saphyr/latest/serde_saphyr/budget/struct.Budget.html), available through [`Options`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Options.html). It accounts for parser events, retained copies used to replay anchors, and property-interpolation depth and work. Defaults are intentionally quite permissive; tighten them when you know your input shape, or disable the budget if you only parse YAML you generate yourself.
-During [reader](https://docs.rs/serde-saphyr/latest/serde_saphyr/fn.from_reader_with_options.html)-based deserialization, serde-saphyr does not buffer the entire payload; it parses incrementally, counting bytes and enforcing configured budgets.
-Reader-based APIs enforce configured byte and structural limits while reading. When [streaming](https://docs.rs/serde-saphyr/latest/serde_saphyr/fn.read_with_options.html) from the reader through the iterator, other budget limits apply on a per-document basis, since such a reader may be expected to stream indefinitely. The total size of the input is not limited in this case.
+
+Multi-document strings and byte slices share one budget by default.
+Use `Options::budget_scope` to choose how limits apply to a stream of documents.
+
+| `EnforcingPolicy` | Nodes, events and scalar bytes | `max_documents` |
+| --- | --- | --- |
+| `AllContent` (default for strings and byte slices) | Whole input | Enforced |
+| `PerDocument` (default for reader iterators) | Each document | Ignored |
+| `PerDocumentCounting` | Each document | Enforced across the stream |
+
+For example, allow up to two documents with one node each while borrowing
+both strings from the input.
+
+```rust
+use serde_saphyr::{budget::EnforcingPolicy, from_multiple_with_options, options};
+
+let options = options! {
+    budget_scope: EnforcingPolicy::PerDocumentCounting,
+    budget: serde_saphyr::budget! { max_nodes: 1, max_documents: 2 },
+};
+let values = from_multiple_with_options::<&str>("red\n---\nblue", options).unwrap();
+assert_eq!(values, ["red", "blue"]);
+```
+
+The document count includes empty and null documents even when the deserializer
+skips them. With `PerDocument`, the output collection can grow without a count
+limit. Property interpolation work remains cumulative in all modes.
+
+Single-document APIs always use `AllContent`. Reader iterators use `PerDocument`
+unless you explicitly select `PerDocumentCounting`. The `read` iterator has no
+input byte cap. `read_with_options` honors `max_reader_input_bytes` across the stream.
+
+With `serde_derived_types`, `Options` serializes `budget_scope` as `all_content`,
+`per_document` or `per_document_counting`. Older YAML and JSON settings without
+the field default to `all_content`. Positional binary formats such as bincode
+may require migration of previously stored `Options`.
+
 To find the typical budget requirements for your file, use our [web demo](https://verdanta.tech/yva/) or run the `main()` executable of this library, providing a YAML file path as a program parameter. You can also fetch the budget programmatically by registering a closure with [`Options::with_budget_report`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Options.html#method.with_budget_report).
 
 ### Indentation checking
@@ -1049,6 +1084,11 @@ Set `Options::non_finite_float_policy` to choose how these values are delivered:
 | `PassThrough` | Passes actual non-finite floats to the visitor in `deserialize_any`. JSON's `Value` visitor converts them to `Null` without an error. Direct `f32`/`f64` targets are unaffected. |
 | `RejectAlways` | Rejects non-finite floats both in `deserialize_any` and when deserializing directly into `f32`/`f64` targets. |
 | `Strict` | Everything `RejectAlways` does, plus rejects non-zero literals that underflow to `0.0`/`-0.0` for the target float type (such as `1e-400` for `f64` or `1e-50` for `f32`). Subnormal results (such as `1e-320` for `f64` or `1e-40` for `f32`) and literal zeros (`0`, `0.0`, `-0.0`, `0e10`, `0.000e-5`) remain accepted. |
+
+Under the default `Reject` policy, Serde can discard non-finite floats in unknown
+struct fields through `IgnoredAny`, including inside nested collections.
+`RejectAlways` and `Strict` still check ignored values. Fields buffered by
+`#[serde(flatten)]` or `#[serde(untagged)]` still go through `deserialize_any`.
 
 For example, to preserve non-finite values as strings in JSON:
 
