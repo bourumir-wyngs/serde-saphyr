@@ -72,10 +72,8 @@ impl<'a> Text<'a> {
             )
         };
         let span = location.span();
-        let (Ok(offset), Ok(len)) = (
-            usize::try_from(span.offset()),
-            usize::try_from(span.len()),
-        ) else {
+        let (Ok(offset), Ok(len)) = (usize::try_from(span.offset()), usize::try_from(span.len()))
+        else {
             fail("span does not fit the address space")
         };
 
@@ -89,7 +87,8 @@ impl<'a> Text<'a> {
         }
 
         if let (Some(byte_offset), Some(byte_len)) = (span.byte_offset(), span.byte_len()) {
-            let (Ok(start), Ok(byte_len)) = (usize::try_from(byte_offset), usize::try_from(byte_len))
+            let (Ok(start), Ok(byte_len)) =
+                (usize::try_from(byte_offset), usize::try_from(byte_len))
             else {
                 fail("byte span does not fit the address space")
             };
@@ -159,10 +158,16 @@ pub fn assert_terminal_safe(what: &str, rendered: &str) {
 #[track_caller]
 pub fn check_error(error: &Error) {
     assert_terminal_safe("Display", &error.to_string());
-    assert_terminal_safe("Display without snippet", &error.without_snippet().to_string());
+    assert_terminal_safe(
+        "Display without snippet",
+        &error.without_snippet().to_string(),
+    );
     let original = error.original_error();
     assert!(
-        !matches!(original, Error::WithSnippet { .. } | Error::AliasError { .. }),
+        !matches!(
+            original,
+            Error::WithSnippet { .. } | Error::AliasError { .. }
+        ),
         "original_error() returned a wrapper: {original:?}"
     );
     let _ = error.budget_breach();
@@ -263,7 +268,11 @@ impl Localizer for TersePositions {
         if location == Location::UNKNOWN {
             base
         } else {
-            Cow::Owned(format!("{base} [{}:{}]", location.line(), location.column()))
+            Cow::Owned(format!(
+                "{base} [{}:{}]",
+                location.line(),
+                location.column()
+            ))
         }
     }
 }
