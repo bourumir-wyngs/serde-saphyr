@@ -1,0 +1,6 @@
+0000100
+- &a [1, 2, 3]
+- *a
+- *a
+- {<<: {b: 1}, <<: {c: 2}}
+# a comment that exceeds the comment budget

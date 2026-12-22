@@ -1,0 +1,5 @@
+0000030
+name: example
+count: 300
+letters: [a, bc]
+nested: {name: inner, count: 1, surprise: true}

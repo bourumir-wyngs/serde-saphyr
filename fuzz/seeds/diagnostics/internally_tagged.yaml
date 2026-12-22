@@ -1,0 +1,4 @@
+0000050
+a: {kind: Circle, radius: wide}
+b: {kind: Hexagon}
+c: {radius: 1}

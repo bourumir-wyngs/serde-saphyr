@@ -1,5 +1,5 @@
 [package]
-name = "serde_yaml_bw-fuzz"
+name = "serde-saphyr-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -7,53 +7,69 @@ edition = "2024"
 [package.metadata]
 cargo-fuzz = true
 
+[features]
+# Fuzz the packed 48-bit span representation instead of the default `u32` one.
+huge_documents = ["serde-saphyr/huge_documents"]
+
 [dependencies]
 libfuzzer-sys = "0.4"
 serde = { version = "1.0.218", features = ["derive"] }
 arbitrary = "1"
 serde_json = "1"
+# Renders the reports built by the `miette` integration of serde-saphyr.
+miette = { version = "7", features = ["fancy"] }
 [dependencies.serde-saphyr]
 path = ".."
-features = ["properties"]
+features = ["properties", "robotics", "include", "path_map", "miette"]
+
+# Helpers shared by the targets: readers, oracles, and the seed replay tests.
+[lib]
+path = "src/lib.rs"
+test = false
+doc = false
+bench = false
+
+# Every target sets `test = true`: `cargo test` replays its seeds and
+# reproducers on stable Rust without libFuzzer.
 
 [[bin]]
 name = "aliases_merges"
 path = "fuzz_targets/aliases_merges.rs"
-test = false
+test = true
 doc = false
 bench = false
 
 [[bin]]
-name = "flow_collections"
-path = "fuzz_targets/flow_collections.rs"
-test = false
+name = "diagnostics"
+path = "fuzz_targets/diagnostics.rs"
+test = true
 doc = false
 bench = false
 
 [[bin]]
-name = "large_scalars"
-path = "fuzz_targets/large_scalars.rs"
-test = false
+name = "document_streams"
+path = "fuzz_targets/document_streams.rs"
+test = true
 doc = false
 bench = false
 
 [[bin]]
 name = "duplicate_keys"
 path = "fuzz_targets/duplicate_keys.rs"
-test = false
+test = true
 doc = false
 bench = false
 
 [[bin]]
-name = "raw_deserialize"
-path = "fuzz_targets/raw_deserialize.rs"
-test = false
+name = "flow_collections"
+path = "fuzz_targets/flow_collections.rs"
+test = true
 doc = false
 bench = false
 
 [[bin]]
-name = "serialize"
-path = "fuzz_targets/serialize.rs"
+name = "large_scalars"
+path = "fuzz_targets/large_scalars.rs"
 test = true
 doc = false
 bench = false
@@ -61,13 +77,20 @@ bench = false
 [[bin]]
 name = "properties"
 path = "fuzz_targets/properties.rs"
-test = false
+test = true
 doc = false
 bench = false
 
 [[bin]]
-name = "document_streams"
-path = "fuzz_targets/document_streams.rs"
-test = false
+name = "raw_deserialize"
+path = "fuzz_targets/raw_deserialize.rs"
+test = true
+doc = false
+bench = false
+
+[[bin]]
+name = "serialize"
+path = "fuzz_targets/serialize.rs"
+test = true
 doc = false
 bench = false

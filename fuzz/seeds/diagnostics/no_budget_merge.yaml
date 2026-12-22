@@ -1,0 +1,3 @@
+0400200
+base: &base {x: 1}
+use: {<<: *base, y: 2}
