@@ -346,22 +346,28 @@ mod tests {
     #[test]
     fn recovering_string_iterator_indexes_only_local_context() {
         let input = "--- bad\n--- \"\\q\"\n".repeat(128);
-        INDEXED_BYTES.set(0);
-        let mut docs = crate::iter_from_str::<u8>(&input);
-        for (index, expected) in input.lines().enumerate() {
-            let line = index + 1;
-            let error = docs.next().unwrap().unwrap_err();
-            assert_eq!(error.location().unwrap().line(), line as u64);
-            let crate::Error::WithSnippet { regions, .. } = error else {
-                panic!("missing snippet for line {line}");
-            };
-            let region = &regions[0];
-            let row = line - region.start_line;
-            assert_eq!(region.text.lines().nth(row), Some(expected));
+        for enabled in [true, false] {
+            INDEXED_BYTES.set(0);
+            let opts = crate::options! { with_snippet: enabled };
+            let mut docs = crate::iter_from_str_with_options::<u8>(&input, opts);
+            for (index, expected) in input.lines().enumerate() {
+                let line = index + 1;
+                let error = docs.next().unwrap().unwrap_err();
+                assert_eq!(error.location().unwrap().line(), line as u64);
+                if let crate::Error::WithSnippet { regions, .. } = error {
+                    assert!(enabled);
+                    let region = &regions[0];
+                    let row = line - region.start_line;
+                    assert_eq!(region.text.lines().nth(row), Some(expected));
+                } else {
+                    assert!(!enabled);
+                }
+            }
+            assert!(docs.next().is_none());
+            // At most five lines per error, including scanner errors without byte offsets.
+            let limit = if enabled { 5 * input.len() } else { 0 };
+            assert!(INDEXED_BYTES.get() <= limit);
         }
-        assert!(docs.next().is_none());
-        // One five-line window per error, even for scanner errors without byte offsets.
-        assert!(INDEXED_BYTES.get() <= 5 * input.len());
     }
 
     struct SecondarySnippet<'a> {
