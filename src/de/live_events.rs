@@ -29,7 +29,7 @@ use crate::buffered_input::ReaderInput;
 #[cfg(feature = "properties")]
 use super::events::PropertyInterpolation;
 use super::events::{NodeOrigin, attach_alias_locations_if_missing};
-use crate::buffered_input::buffered_input_from_reader_with_limit;
+use crate::buffered_input::{ReaderInputBytesRead, buffered_input_from_decoded_reader};
 use crate::de::{AliasLimits, Error, Ev, Events, Location, Options};
 use crate::de_error::budget_error;
 #[cfg(feature = "include")]
@@ -247,9 +247,10 @@ impl<'input> GranitParser<'input> {
 
     fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
         let result = match self {
+            GranitParser::StringParser(parser) => parser.proceed_next_document(),
             GranitParser::StreamParser(parser) => parser.proceed_next_document(),
-            // Only the streaming reader ever requests recovery.
-            _ => return Ok(false),
+            #[cfg(not(feature = "include"))]
+            GranitParser::Finished => return Ok(false),
         };
         #[cfg(not(feature = "include"))]
         if result.is_err() {
@@ -324,7 +325,7 @@ impl<'input> GranitParser<'input> {
     }
 }
 
-/// How the streaming reader should resume on its next call.
+/// How the document iterator should resume on its next call.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StreamState {
     Reading,
@@ -429,6 +430,9 @@ pub(crate) struct LiveEvents<'a> {
 /// A single alias-replay stack frame (one active `*alias` expansion).
 #[derive(Clone, Copy, Debug)]
 struct InjectFrame {
+    /// Open containers before the first replayed event was charged.
+    budget_depth: usize,
+
     /// Anchor id being replayed.
     ///
     /// This is the numeric anchor id produced by `granit_parser` (dense, increasing).
@@ -462,8 +466,10 @@ struct InjectFrame {
 }
 
 impl<'a> LiveEvents<'a> {
-    pub(crate) fn from_reader<R: std::io::Read + 'a>(
-        inputs: R,
+    /// Build an event stream from a decoded UTF-8 `reader` with the given parser
+    /// `options` and budget `scope`. The reader can also supply snippet text.
+    pub(crate) fn from_decoded_reader<R: std::io::Read + 'a>(
+        reader: R,
         mut options: Options,
         scope: EnforcingPolicy,
     ) -> Self {
@@ -493,9 +499,9 @@ impl<'a> LiveEvents<'a> {
         let default_budget = crate::Budget::default();
         #[cfg(feature = "include")]
         let resolved_budget = budget.as_ref().unwrap_or(&default_budget);
-        let (input, reader_bytes_read) = buffered_input_from_reader_with_limit(inputs, max_bytes);
-        #[cfg(not(feature = "include"))]
-        let _ = &reader_bytes_read;
+        let reader_bytes_read = ReaderInputBytesRead::default();
+        let input =
+            buffered_input_from_decoded_reader(reader, max_bytes, reader_bytes_read.clone());
         #[cfg(feature = "include")]
         let parser = create_parser_from_reader_input(
             input,
@@ -1098,23 +1104,15 @@ impl<'a> LiveEvents<'a> {
             let location =
                 location_from_span(&span).with_source_id(self.parser.current_source_id());
 
-            // Validate indentation if the parser provided a hint for this span.
-            if let Some(indent) = span.indent {
-                self.require_indent
-                    .is_valid(indent)
-                    .map_err(|err| err.with_location(location))?;
-            }
-
-            if let Some(ref mut budget) = self.budget {
-                let budget_result = if matches!(raw, Event::Alias { .. }) {
-                    Ok(())
-                } else {
-                    budget.observe(&raw)
-                };
-                if let Err(breach) = budget_result {
-                    return Err(budget_error(breach).with_location(location));
-                }
-            }
+            // Recovery drains the rest of this document, so the budget must see
+            // even a rejected key. The budget tracks whether an alias actually replays.
+            let indentation = span
+                .indent
+                .map_or(Ok(()), |n| self.require_indent.is_valid(n));
+            let observed = self.budget.as_mut().map_or(Ok(()), |b| b.observe(&raw));
+            indentation
+                .and(observed.map_err(budget_error))
+                .map_err(|err| err.with_location(location))?;
 
             match raw {
                 Event::Scalar {
@@ -1350,12 +1348,6 @@ impl<'a> LiveEvents<'a> {
                         self.pending_include_anchor = 0;
                     }
 
-                    if let Some(ref mut budget) = self.budget
-                        && let Err(breach) = budget.observe_alias_reference()
-                    {
-                        return Err(budget_error(breach).with_location(location));
-                    }
-
                     // Alias replay hardening.
                     if anchor_id >= self.per_anchor_expansions.len() {
                         self.per_anchor_expansions.resize(anchor_id + 1, 0);
@@ -1410,6 +1402,10 @@ impl<'a> LiveEvents<'a> {
                         return Err(Error::unknown_anchor().with_location(location));
                     }
                     self.inject.push(InjectFrame {
+                        budget_depth: self
+                            .budget
+                            .as_ref()
+                            .map_or(0, BudgetEnforcer::container_depth),
                         anchor_id,
                         idx: 0,
                         reference_location: location,
@@ -1934,10 +1930,13 @@ impl LiveEvents<'_> {
     /// the outer `DocumentEnd` so the next root and its errors stay unread.
     pub(crate) fn finish_root_include(&mut self) -> Result<(), Error> {
         #[cfg(feature = "include")]
-        if let GranitParser::StreamParser(stack) = &self.parser
-            && stack.has_active_include()
         {
-            self.fill_lookahead(true)?;
+            let stack = match &self.parser {
+                GranitParser::StringParser(stack) | GranitParser::StreamParser(stack) => stack,
+            };
+            if stack.has_active_include() {
+                self.fill_lookahead(true)?;
+            }
         }
         Ok(())
     }
@@ -2005,6 +2004,13 @@ impl LiveEvents<'_> {
     }
 
     fn clear_abandoned_document(&mut self) {
+        // The raw parser only saw an alias. Its next end event closes a raw
+        // container, even if deserialization stopped partway through replay.
+        if let Some(frame) = self.inject.first()
+            && let Some(budget) = &mut self.budget
+        {
+            budget.abandon_replay(frame.budget_depth);
+        }
         self.look = None;
         self.reset_document_state();
         self.produced_any_in_doc = false;

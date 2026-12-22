@@ -12,7 +12,7 @@ pub(crate) fn run_with_document_scope<'de, R, F, W, P>(
 ) -> Result<R, Error>
 where
     F: FnOnce(&mut LiveEvents<'de>) -> Result<R, Error>,
-    W: Fn(Error, &LiveEvents<'de>) -> Error,
+    W: FnOnce(Error, &LiveEvents<'de>) -> Error,
     P: Fn(&Error) -> bool,
 {
     let value_res = crate::anchor_store::with_document_scope(|| {
@@ -55,7 +55,7 @@ pub(crate) fn deserialize_with_scope_and_null_policy<'de, R, F, W, P>(
 ) -> Result<R, Error>
 where
     for<'e> F: FnOnce(crate::Deserializer<'de, 'e>) -> Result<R, Error>,
-    W: Fn(Error, &LiveEvents<'de>) -> Error,
+    W: FnOnce(Error, &LiveEvents<'de>) -> Error,
     P: Fn(&Error) -> bool,
 {
     run_with_document_scope(
@@ -74,7 +74,7 @@ pub(crate) fn deserialize_with_scope<'de, R, F, W>(
 ) -> Result<R, Error>
 where
     for<'e> F: FnOnce(crate::Deserializer<'de, 'e>) -> Result<R, Error>,
-    W: Fn(Error, &LiveEvents<'de>) -> Error,
+    W: FnOnce(Error, &LiveEvents<'de>) -> Error,
 {
     // Keep an explicit callback failure even when the input was an empty document.
     deserialize_with_scope_and_null_policy(src, cfg, f, wrap_err, |e| {
@@ -92,7 +92,7 @@ pub(crate) fn deserialize_document_unless_null<'de, R, F, W>(
 ) -> Result<Option<R>, Error>
 where
     for<'e> F: FnOnce(crate::Deserializer<'de, 'e>) -> Result<R, Error>,
-    W: Fn(Error, &LiveEvents<'de>) -> Error,
+    W: FnOnce(Error, &LiveEvents<'de>) -> Error,
 {
     run_with_document_scope(
         src,
@@ -115,7 +115,7 @@ pub(crate) fn enforce_single_document_and_finish<'de, W>(
     wrap_err: W,
 ) -> Result<(), Error>
 where
-    W: Fn(Error, &LiveEvents<'de>) -> Error,
+    W: FnOnce(Error, &LiveEvents<'de>) -> Error,
 {
     // After finishing first document, peek ahead to detect either another document/content
     // or trailing garbage. A document end, explicit "..." or implicit, does not end the
@@ -158,11 +158,11 @@ where
     let cfg = Cfg::from_options(&options);
     // Do not stop at DocumentEnd; we'll probe for trailing content/errors explicitly.
     let mut src = LiveEvents::from_str(input, options);
-    let snippet_ctx = StrSnippetContext::new(input, with_snippet, crop_radius);
+    let mut snippet_ctx = StrSnippetContext::new(input, with_snippet, crop_radius);
 
-    let wrap_err = |e, src: &LiveEvents<'de>| snippet_ctx.attach_snippet(e, src);
+    let mut wrap_err = |e, src: &LiveEvents<'de>| snippet_ctx.attach_snippet(e, src);
 
-    let value = deserialize_with_scope(&mut src, cfg, f, wrap_err)?;
+    let value = deserialize_with_scope(&mut src, cfg, f, &mut wrap_err)?;
     enforce_single_document_and_finish(
         &mut src,
         "use from_str_multiple or from_str_multiple_with_options",

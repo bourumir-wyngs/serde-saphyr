@@ -2,10 +2,12 @@ use std::io::Read;
 
 use serde_core::de::DeserializeOwned;
 
+use super::buffered_input::{DecodedReader, decode_reader};
 use super::with_deserializer::deserialize_document_unless_null;
 use super::{Error, Events, Options, ring_reader};
 use crate::budget::EnforcingPolicy;
 use crate::de_error::AnonymousSource;
+use crate::de_snippet::SnippetCursor;
 use crate::live_events::LiveEvents;
 
 /// Report invalid options before inspecting the input, even for non-UTF-8 bytes.
@@ -147,15 +149,14 @@ where
 }
 
 #[cfg(feature = "deserialize")]
-struct RootFragment<'a> {
-    text: &'a str,
-    start_line: usize,
-    source: AnonymousSource,
+enum RootSource<'a, 'input> {
+    Str(&'a mut SnippetCursor<'input>),
+    Reader { text: &'a str, start_line: usize },
 }
 
 #[cfg(feature = "deserialize")]
 pub(crate) struct StrSnippetContext<'a> {
-    input: &'a str,
+    cursor: SnippetCursor<'a>,
     with_snippet: bool,
     crop_radius: usize,
 }
@@ -164,22 +165,22 @@ pub(crate) struct StrSnippetContext<'a> {
 impl<'a> StrSnippetContext<'a> {
     pub(crate) fn new(input: &'a str, with_snippet: bool, crop_radius: usize) -> Self {
         Self {
-            input,
+            cursor: SnippetCursor::new(input),
             with_snippet,
             crop_radius,
         }
     }
 
-    pub(crate) fn attach_snippet(&self, err: Error, src: &LiveEvents<'_>) -> Error {
+    pub(crate) fn attach_snippet(&mut self, err: Error, src: &LiveEvents<'_>) -> Error {
         if !self.with_snippet {
             return err;
         }
-        let root = RootFragment {
-            text: self.input,
-            start_line: 1,
-            source: AnonymousSource::Str,
-        };
-        attach_source_snippets(err, root, src, self.crop_radius)
+        attach_source_snippets(
+            err,
+            RootSource::Str(&mut self.cursor),
+            src,
+            self.crop_radius,
+        )
     }
 }
 
@@ -187,7 +188,7 @@ impl<'a> StrSnippetContext<'a> {
 pub(crate) enum ReaderSnippetContext<R> {
     Disabled,
     Enabled {
-        shared_ring: ring_reader::SharedRingReader<R>,
+        shared_ring: ring_reader::SharedRingReader<DecodedReader<R>>,
         crop_radius: usize,
     },
 }
@@ -203,9 +204,12 @@ impl<R: Read> ReaderSnippetContext<R> {
         R: 'a,
     {
         let crop_radius = options.crop_radius;
+        // Diagnostics and the parser must see the same decoded bytes. In UTF-16
+        // even an ordinary character such as č can contain a raw CR byte.
+        let reader = decode_reader(reader);
         if !options.with_snippet || crop_radius == 0 {
             return (
-                LiveEvents::from_reader(reader, options, scope),
+                LiveEvents::from_decoded_reader(reader, options, scope),
                 Self::Disabled,
             );
         }
@@ -213,7 +217,7 @@ impl<R: Read> ReaderSnippetContext<R> {
         let shared_ring = ring_reader::SharedRingReader::new(reader);
         let ring_handle = ring_reader::SharedRingReaderHandle::new(&shared_ring);
         (
-            LiveEvents::from_reader(ring_handle, options, scope),
+            LiveEvents::from_decoded_reader(ring_handle, options, scope),
             Self::Enabled {
                 shared_ring,
                 crop_radius,
@@ -243,10 +247,9 @@ impl<R: Read> ReaderSnippetContext<R> {
             Ok(snapshot) => {
                 let (lines, start_line) = snapshot.snippet_lines();
                 let text = String::from_utf8_lossy(lines);
-                let root = RootFragment {
+                let root = RootSource::Reader {
                     text: text.as_ref(),
                     start_line,
-                    source: AnonymousSource::Reader,
                 };
                 attach_source_snippets(err, root, src, *crop_radius)
             }
@@ -258,7 +261,7 @@ impl<R: Read> ReaderSnippetContext<R> {
 #[cfg(feature = "deserialize")]
 fn attach_source_snippets(
     err: Error,
-    root: RootFragment<'_>,
+    mut root: RootSource<'_, '_>,
     #[allow(unused_variables)] events: &LiveEvents<'_>,
     crop_radius: usize,
 ) -> Error {
@@ -287,9 +290,18 @@ fn attach_source_snippets(
                 None => None,
             };
         }
-        let name = root.source.default_name();
-        let mut region = crop(root.text, name.as_ref(), root.start_line)?;
-        region.anonymous_source = Some(root.source);
+        let (text, start_line, source) = match &mut root {
+            RootSource::Str(cursor) => {
+                let (text, start_line) = cursor.window(location.line as usize)?;
+                (text, start_line, AnonymousSource::Str)
+            }
+            RootSource::Reader { text, start_line } => {
+                (*text, *start_line, AnonymousSource::Reader)
+            }
+        };
+        let name = source.default_name();
+        let mut region = crop(text, name.as_ref(), start_line)?;
+        region.anonymous_source = Some(source);
         Some(region)
     };
 
@@ -308,6 +320,74 @@ fn attach_source_snippets(
     #[cfg(not(feature = "include"))]
     let include_sites = |_| Vec::new();
     err.with_snippet_regions(crop_radius, region_for, include_sites)
+}
+
+/// Iterate over YAML documents without collecting them. Values can borrow from
+/// `input` and remain usable after advancing or dropping the iterator.
+///
+/// Empty and null documents are skipped as in [`from_multiple`]. Strings that
+/// require unescaping or folding cannot be borrowed as `&str`. Use `String` for
+/// those fields.
+///
+/// The default budget covers the whole string. It allows 1,024 documents,
+/// including skipped documents, and 1,000,000 nodes and 1,000,000 events in
+/// total. Use [`iter_from_str_with_options`] with [`EnforcingPolicy::PerDocument`]
+/// to reset these structural limits for each document and remove the count limit.
+///
+/// ```rust
+/// let yaml = String::from("red\n---\nblue\n");
+/// let mut docs = serde_saphyr::iter_from_str::<&str>(&yaml);
+/// let first = docs.next().unwrap()?;
+/// let second = docs.next().unwrap()?;
+/// drop(docs);
+/// assert_eq!((first, second), ("red", "blue"));
+/// # Ok::<(), serde_saphyr::Error>(())
+/// ```
+#[cfg(feature = "deserialize")]
+pub fn iter_from_str<'de, T>(input: &'de str) -> impl Iterator<Item = Result<T, Error>> + 'de
+where
+    T: serde_core::Deserialize<'de>,
+{
+    iter_from_str_with_options(input, Options::default())
+}
+
+/// Iterate over YAML documents borrowing from `input`, with custom [`Options`].
+///
+/// Like [`from_str_multiple_with_options`], this uses [`Options::budget_scope`]
+/// and defaults to [`EnforcingPolicy::AllContent`] (1,024 documents across
+/// the string, including skipped documents). Exhaust the iterator to validate
+/// the whole input. The alias-to-anchor ratio can yield an error after the
+/// last successful value.
+///
+/// Both per-document policies check that ratio before yielding each value.
+/// [`EnforcingPolicy::PerDocument`] ignores the document limit, while
+/// [`EnforcingPolicy::PerDocumentCounting`] enforces it across the string.
+///
+/// The iterator checks the options at construction and reports any configuration
+/// error once, on the first call to `next()`. Call [`Options::validate`] first to
+/// handle it immediately. Invalid options and budget breaches end iteration.
+///
+/// After a type or syntax error, calling `next()` attempts recovery as in
+/// [`read_with_options`]. A malformed quoted scalar can make a fragment
+/// look like a new document.
+/// Stop at the first error if such fragments are unacceptable.
+#[cfg(feature = "deserialize")]
+pub fn iter_from_str_with_options<'de, T>(
+    input: &'de str,
+    options: Options,
+) -> impl Iterator<Item = Result<T, Error>> + 'de
+where
+    T: serde_core::Deserialize<'de>,
+{
+    let mut snippets = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
+    let cfg = crate::de::Cfg::from_options(&options);
+    let mut src = LiveEvents::from_str_with_scope(input, options.budget_scope, options);
+
+    std::iter::from_fn(move || {
+        next_document(&mut src, cfg)
+            .map_err(|err| snippets.attach_snippet(err, &src))
+            .transpose()
+    })
 }
 
 /// Deserialize multiple YAML documents from a single string into a vector of `T`.
@@ -487,11 +567,11 @@ where
     C: Default + Extend<T>,
 {
     options.validate()?;
-    let snippet_ctx = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
+    let mut snippet_ctx = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
     let cfg = crate::de::Cfg::from_options(&options);
     let mut src = LiveEvents::from_str_with_scope(input, options.budget_scope, options);
     let mut values = C::default();
-    let wrap_err = |e, src: &LiveEvents<'_>| snippet_ctx.attach_snippet(e, src);
+    let mut wrap_err = |e, src: &LiveEvents<'_>| snippet_ctx.attach_snippet(e, src);
 
     loop {
         match src.peek() {
@@ -500,7 +580,7 @@ where
                     &mut src,
                     cfg,
                     |de| T::deserialize(de),
-                    wrap_err,
+                    &mut wrap_err,
                 )?;
                 values.extend(value);
             }
@@ -1024,6 +1104,9 @@ where
 ///
 /// # Error recovery
 ///
+/// Call [`Options::validate`] to check the configuration before constructing the
+/// iterator. Otherwise the first call to `next()` reports any configuration error.
+///
 /// After a syntax or deserialization error, calling `next()` again attempts to
 /// resume at the next recognizable document boundary. This also applies to
 /// errors at the root, such as a rejected tag or an unresolved `!include`.
@@ -1076,49 +1159,29 @@ where
     R: Read + 'a,
     T: DeserializeOwned + 'a,
 {
-    struct ReadIter<'a, T> {
-        src: LiveEvents<'a>, // borrows from `reader`
-        cfg: crate::de::Cfg,
-        _marker: std::marker::PhantomData<T>,
-    }
+    let cfg = crate::de::Cfg::from_options(&options);
+    let scope = options.budget_scope.for_reader_iterator();
+    let mut src = LiveEvents::from_decoded_reader(decode_reader(reader), options, scope);
 
-    impl<'a, T> Iterator for ReadIter<'a, T>
-    where
-        T: DeserializeOwned + 'a,
-    {
-        type Item = Result<T, Error>;
+    std::iter::from_fn(move || next_document(&mut src, cfg).transpose())
+}
 
-        fn next(&mut self) -> Option<Self::Item> {
-            loop {
-                match self.src.next_stream_document() {
-                    Ok(true) => {}
-                    Ok(false) => return None,
-                    Err(error) => return Some(Err(error)),
-                }
-                match deserialize_document_unless_null(
-                    &mut self.src,
-                    self.cfg,
-                    |de| T::deserialize(de),
-                    |e, _| e,
-                ) {
-                    Ok(None) => continue,
-                    Ok(Some(value)) => return Some(Ok(value)),
-                    Err(error) => {
-                        self.src.abandon_stream_document(&error);
-                        return Some(Err(error));
-                    }
-                }
+/// Return the next non-null value, or `None` at the end of the stream.
+/// Defer recovery until the caller requests another document.
+#[cfg(feature = "deserialize")]
+fn next_document<'de, T>(src: &mut LiveEvents<'de>, cfg: crate::de::Cfg) -> Result<Option<T>, Error>
+where
+    T: serde_core::Deserialize<'de>,
+{
+    while src.next_stream_document()? {
+        match deserialize_document_unless_null(src, cfg, |de| T::deserialize(de), |e, _| e) {
+            Ok(None) => continue,
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                src.abandon_stream_document(&error);
+                return Err(error);
             }
         }
     }
-
-    let cfg = crate::de::Cfg::from_options(&options);
-    let scope = options.budget_scope.for_reader_iterator();
-    let src = LiveEvents::from_reader(reader, options, scope);
-
-    ReadIter::<T> {
-        src,
-        cfg,
-        _marker: std::marker::PhantomData,
-    }
+    Ok(None)
 }

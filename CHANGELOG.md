@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Added `iter_from_str` and `iter_from_str_with_options` to deserialize YAML
+  documents one at a time while borrowing from the original string.
+- Made `Options::validate()` public so callers can check settings before
+  constructing a document iterator.
+- Fixed document iterators losing later documents after an alias error or
+  an indentation error on a mapping key. An alias that never starts replay
+  no longer causes a later `<<` value to count as a merge key.
+- String and reader snippets now count LF, CRLF, and lone CR line breaks
+  consistently, including when the reader buffer splits a CRLF pair.
+  Reader snippets use decoded text so UTF-16LE and UTF-16BE diagnostics
+  show the correct source line and caret.
+  String iterators reuse their position to avoid rescanning the entire
+  input for each error.
 - Added `Options::budget_scope` for multi-document strings and byte slices.
   `EnforcingPolicy::PerDocument` resets structural limits for each document
   and ignores `max_documents`. `PerDocumentCounting` resets the same limits

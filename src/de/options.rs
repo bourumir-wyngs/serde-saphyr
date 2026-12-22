@@ -760,7 +760,10 @@ stays at zero."
     pub block_scalar_indent_at_least_one: bool,
 
     /// Budget scope for multi-document input, including validation variants.
-    /// Strings and byte slices default to [`EnforcingPolicy::AllContent`].
+    /// Strings and byte slices, including [`crate::iter_from_str`] and
+    /// [`crate::iter_from_str_with_options`], default to [`EnforcingPolicy::AllContent`].
+    /// The default budget allows 1,024 documents across the input, counting
+    /// skipped empty and null documents.
     ///
     /// Both per-document policies reset structural limits for each document.
     /// [`EnforcingPolicy::PerDocumentCounting`] also enforces [`Budget::max_documents`]
@@ -804,7 +807,30 @@ impl Options {
         parser_options
     }
 
-    pub(crate) fn validate(&self) -> Result<(), crate::de_error::Error> {
+    /// Check the configuration without reading YAML or invoking callbacks.
+    ///
+    /// Deserialization entry points check the options automatically. Call this
+    /// method to handle a configuration error before constructing an iterator.
+    /// Both [string](crate::iter_from_str_with_options) and
+    /// [reader](crate::read_with_options) iterators otherwise report it once,
+    /// on the first call to `next()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidOptions`](crate::Error::InvalidOptions) for
+    /// `RequireIndent::Divisible(0)`, or if `emit_comments` or `angle_conversions`
+    /// is enabled without the corresponding `comments` or `robotics` feature.
+    ///
+    /// ```rust
+    /// use serde_saphyr::{RequireIndent, iter_from_str_with_options, options};
+    ///
+    /// let opts = options! { require_indent: RequireIndent::Divisible(2) };
+    /// opts.validate()?;
+    /// let mut docs = iter_from_str_with_options::<&str>("first\n---\nsecond\n", opts);
+    /// assert_eq!(docs.next().unwrap()?, "first");
+    /// # Ok::<(), serde_saphyr::Error>(())
+    /// ```
+    pub fn validate(&self) -> Result<(), crate::Error> {
         #[cfg(not(feature = "comments"))]
         if self.emit_comments {
             return Err(crate::de_error::Error::invalid_options(
@@ -1307,7 +1333,10 @@ mod tests {
         for (scope, name) in [
             (EnforcingPolicy::AllContent, "all_content"),
             (EnforcingPolicy::PerDocument, "per_document"),
-            (EnforcingPolicy::PerDocumentCounting, "per_document_counting"),
+            (
+                EnforcingPolicy::PerDocumentCounting,
+                "per_document_counting",
+            ),
         ] {
             let options = crate::options! { budget_scope: scope };
             let json = serde_json::to_value(&options).unwrap();
