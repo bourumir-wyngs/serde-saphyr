@@ -8,8 +8,9 @@
   constructing a document iterator.
 - Fixed document iterators stopping before the next valid document after
   a type error during alias expansion or an indentation error on a mapping key.
-- String iterators now reuse their position in the source when collecting
-  error snippets, avoiding a full scan of the input for every error.
+- String iterators now reuse their position when collecting error snippets
+  for LF, CRLF, and lone CR line breaks. This avoids rescanning the entire
+  input for each error.
 - Added `Options::budget_scope` for multi-document strings and byte slices.
   `EnforcingPolicy::PerDocument` resets structural limits for each document
   and ignores `max_documents`. `PerDocumentCounting` resets the same limits
