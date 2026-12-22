@@ -38,9 +38,9 @@ pub(crate) struct Cfg {
     pub(crate) non_finite_float_policy: NonFiniteFloatPolicy,
     /// Maximum container depth from the configured budget. `None` means budget enforcement
     /// is disabled for deserializer recursion.
-    pub(crate) max_depth: Option<usize>,
+    pub(crate) max_depth: Option<u32>,
     /// Current container depth for the recursive Serde deserializer.
-    pub(crate) depth: usize,
+    pub(crate) depth: u32,
 }
 
 impl Cfg {
@@ -81,7 +81,10 @@ impl Cfg {
                 NonFiniteFloatPolicy::Default => NonFiniteFloatPolicy::AsString,
                 policy => policy,
             },
-            max_depth: options.budget.as_ref().map(|budget| budget.max_depth),
+            max_depth: options
+                .budget
+                .as_ref()
+                .map(|budget| u32::try_from(budget.max_depth).unwrap_or(u32::MAX)),
             depth: 0,
         }
     }
@@ -91,8 +94,10 @@ impl Cfg {
         if let Some(max_depth) = self.max_depth
             && depth > max_depth
         {
-            return Err(crate::de_error::budget_error(BudgetBreach::Depth { depth })
-                .with_location(location));
+            return Err(crate::de_error::budget_error(BudgetBreach::Depth {
+                depth: depth as usize,
+            })
+            .with_location(location));
         }
         Ok(Self { depth, ..self })
     }
