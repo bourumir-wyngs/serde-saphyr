@@ -432,8 +432,8 @@ mod tests {
             assert_eq!(value, "č🦀");
 
             opts.budget.as_mut().unwrap().max_reader_input_bytes = Some(text.len() - 1);
-            let err = crate::from_reader_with_options::<_, String>(bytes.as_slice(), opts)
-                .unwrap_err();
+            let err =
+                crate::from_reader_with_options::<_, String>(bytes.as_slice(), opts).unwrap_err();
             assert!(matches!(
                 err.without_snippet(),
                 crate::Error::IOError { cause } if cause.kind() == std::io::ErrorKind::FileTooLarge

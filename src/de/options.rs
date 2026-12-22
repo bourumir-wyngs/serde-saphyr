@@ -1333,7 +1333,10 @@ mod tests {
         for (scope, name) in [
             (EnforcingPolicy::AllContent, "all_content"),
             (EnforcingPolicy::PerDocument, "per_document"),
-            (EnforcingPolicy::PerDocumentCounting, "per_document_counting"),
+            (
+                EnforcingPolicy::PerDocumentCounting,
+                "per_document_counting",
+            ),
         ] {
             let options = crate::options! { budget_scope: scope };
             let json = serde_json::to_value(&options).unwrap();

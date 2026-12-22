@@ -1106,7 +1106,9 @@ impl<'a> LiveEvents<'a> {
 
             // Recovery drains the rest of this document, so the budget must see
             // even a rejected key. The budget tracks whether an alias actually replays.
-            let indentation = span.indent.map_or(Ok(()), |n| self.require_indent.is_valid(n));
+            let indentation = span
+                .indent
+                .map_or(Ok(()), |n| self.require_indent.is_valid(n));
             let observed = self.budget.as_mut().map_or(Ok(()), |b| b.observe(&raw));
             indentation
                 .and(observed.map_err(budget_error))

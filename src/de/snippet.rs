@@ -358,7 +358,10 @@ mod tests {
             crop_source_window(text, &location, mapping, 64),
             (text.to_owned(), 3)
         );
-        assert_eq!(cursor.window(2), Some(("\u{feff}α\r\nβ\r\n\u{feff}γ\nd\n", 1)));
+        assert_eq!(
+            cursor.window(2),
+            Some(("\u{feff}α\r\nβ\r\n\u{feff}γ\nd\n", 1))
+        );
         assert_eq!(cursor.window(20), None);
     }
 

@@ -175,7 +175,12 @@ impl<'a> StrSnippetContext<'a> {
         if !self.with_snippet {
             return err;
         }
-        attach_source_snippets(err, RootSource::Str(&mut self.cursor), src, self.crop_radius)
+        attach_source_snippets(
+            err,
+            RootSource::Str(&mut self.cursor),
+            src,
+            self.crop_radius,
+        )
     }
 }
 

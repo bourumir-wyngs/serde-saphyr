@@ -988,7 +988,10 @@ mod tests {
             assert_eq!(snapshot.bytes, input[cut..end]);
             assert_eq!(snapshot.start_line, starts.partition_point(|&s| s <= cut));
             let row = starts.partition_point(|&s| s < cut);
-            assert_eq!(snapshot.snippet_lines(), (&input[starts[row]..end], row + 1));
+            assert_eq!(
+                snapshot.snippet_lines(),
+                (&input[starts[row]..end], row + 1)
+            );
         }
     }
 

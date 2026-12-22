@@ -3428,10 +3428,9 @@ mod path_map_coverage_tests {
         }
 
         let yaml = "complex:\n  ? [1, 2]\n  : {leaf: 7}\nregular: 9\n";
-        let (config, paths) = crate::with_deserializer_from_str(yaml, |de| {
-            de.deserialize_with_path_map::<Config>()
-        })
-        .unwrap();
+        let (config, paths) =
+            crate::with_deserializer_from_str(yaml, |de| de.deserialize_with_path_map::<Config>())
+                .unwrap();
 
         assert_eq!(config.complex[&vec![1, 2]]["leaf"], 7);
         assert_eq!(config.regular, 9);

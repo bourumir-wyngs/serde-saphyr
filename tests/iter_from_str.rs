@@ -1,7 +1,9 @@
 #![cfg(feature = "deserialize")]
 
 use serde_saphyr::budget::{BudgetBreach, EnforcingPolicy};
-use serde_saphyr::{Error, RequireIndent, budget, iter_from_str, iter_from_str_with_options, options};
+use serde_saphyr::{
+    Error, RequireIndent, budget, iter_from_str, iter_from_str_with_options, options,
+};
 
 #[test]
 fn borrowed_fields_survive_advancing_and_dropping_the_iterator() {

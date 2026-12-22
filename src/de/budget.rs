@@ -1376,7 +1376,10 @@ e: *A
             crate::options! { budget: None },
             crate::options! { budget: crate::budget! { max_nodes: 10 } },
         ] {
-            assert_eq!(options.parser_options().max_buffered_comment_events, default);
+            assert_eq!(
+                options.parser_options().max_buffered_comment_events,
+                default
+            );
         }
 
         for limit in [0, 32, usize::MAX] {
