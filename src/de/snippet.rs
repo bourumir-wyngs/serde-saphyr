@@ -51,7 +51,10 @@ pub(super) fn line_ends(bytes: &[u8]) -> impl DoubleEndedIterator<Item = usize> 
 /// offset or an alias points back to an earlier definition.
 pub(crate) struct SnippetCursor<'a> {
     input: &'a str,
-    position: (usize, usize),
+    /// One-based line at the cursor.
+    line: usize,
+    /// Absolute byte offset of the start of this line in `input`.
+    byte_offset: usize,
     // A failed seek shouldn't scan the last line again on every later error.
     last_line: Option<usize>,
 }
@@ -60,38 +63,38 @@ impl<'a> SnippetCursor<'a> {
     pub(crate) fn new(input: &'a str) -> Self {
         Self {
             input,
-            position: (1, 0),
+            line: 1,
+            byte_offset: 0,
             last_line: None,
         }
     }
 
     /// Borrow the context around a one-based line and return its first line number.
-    pub(crate) fn window(&mut self, line: usize) -> Option<(&'a str, usize)> {
-        let start_line = line.saturating_sub(CONTEXT_LINES).max(1);
-        if line == 0 || self.last_line.is_some_and(|last| start_line > last) {
+    pub(crate) fn window(&mut self, target_line: usize) -> Option<(&'a str, usize)> {
+        let start_line = target_line.saturating_sub(CONTEXT_LINES).max(1);
+        if target_line == 0 || self.last_line.is_some_and(|last| start_line > last) {
             return None;
         }
         let bytes = self.input.as_bytes();
-        let (mut row, mut offset) = self.position;
-        while row < start_line {
-            let Some(len) = line_ends(bytes.get(offset..)?).next() else {
-                self.position = (row, offset);
-                self.last_line = Some(row);
+        while self.line < start_line {
+            let Some(len) = line_ends(bytes.get(self.byte_offset..)?).next() else {
+                self.last_line = Some(self.line);
                 return None;
             };
-            offset += len;
-            row += 1;
+            self.byte_offset += len;
+            self.line += 1;
         }
-        while row > start_line {
+        while self.line > start_line {
             // The first boundary in reverse is the start of the current row.
-            offset = line_ends(bytes.get(..offset)?).nth_back(1).unwrap_or(0);
-            row -= 1;
+            self.byte_offset = line_ends(bytes.get(..self.byte_offset)?)
+                .nth_back(1)
+                .unwrap_or(0);
+            self.line -= 1;
         }
-        self.position = (row, offset);
 
-        let tail = self.input.get(offset..)?;
+        let tail = self.input.get(self.byte_offset..)?;
         let end = line_ends(tail.as_bytes())
-            .nth(line - start_line + CONTEXT_LINES)
+            .nth(target_line - start_line + CONTEXT_LINES)
             .unwrap_or(tail.len());
         Some((tail.get(..end)?, start_line))
     }
@@ -369,7 +372,8 @@ mod tests {
                 let (window, first) = cursor.window(line).unwrap();
                 let start = line.saturating_sub(2).max(1);
                 assert_eq!(first, start);
-                assert_eq!(cursor.position, (start, (start - 1) * row.len()));
+                assert_eq!(cursor.line, start);
+                assert_eq!(cursor.byte_offset, (start - 1) * row.len());
                 bytes += window.len();
             }
             // Each line occurs in at most five windows, including its own.
@@ -384,13 +388,14 @@ mod tests {
         assert_eq!(cursor.window(7), Some(("\r\ne\rf", 5)));
         assert_eq!(cursor.window(40), None);
         assert_eq!(cursor.last_line, Some(7));
-        assert_eq!(cursor.position, (7, input.len() - 1));
+        assert_eq!(cursor.line, 7);
+        assert_eq!(cursor.byte_offset, input.len() - 1);
 
         // Looking back at a definition must not invalidate the known end of input.
         assert_eq!(cursor.window(4), Some(("b\rc\nδ\r\r\ne\r", 2)));
-        let before = cursor.position;
         assert_eq!(cursor.window(41), None);
-        assert_eq!(cursor.position, before);
+        assert_eq!(cursor.line, 2);
+        assert_eq!(cursor.byte_offset, "a\r\n".len());
         assert_eq!(cursor.window(1), Some(("a\r\nb\rc\n", 1)));
     }
 
