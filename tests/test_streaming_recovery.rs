@@ -32,6 +32,34 @@ fn streaming_reader_recovers_after_deserialization_error() {
 }
 
 #[test]
+fn rejected_key_indentation_keeps_the_budget_in_sync_during_recovery() {
+    use serde_saphyr::{
+        Error, RequireIndent, budget, iter_from_str_with_options, options, read_with_options,
+    };
+
+    fn check(mut docs: impl Iterator<Item = Result<serde_json::Value, Error>>) {
+        let error = docs.next().unwrap().unwrap_err();
+        assert!(matches!(
+            error.without_snippet(),
+            Error::IndentationError { actual: 3, .. }
+        ));
+        assert_eq!(docs.next().unwrap().unwrap(), "ok");
+        assert!(docs.next().is_none());
+    }
+
+    // Losing the key would make the value `<<` count as a merge key.
+    for key in ["[x]", "{x: 1}", "x", "*a"] {
+        let input = format!("source: &a x\nobj:\n   ? {key}\n   : <<\n---\nok\n");
+        let opts = options! {
+            require_indent: RequireIndent::Even,
+            budget: budget! { max_merge_keys: 0, max_aliases: 1 },
+        };
+        check(iter_from_str_with_options(&input, opts.clone()));
+        check(read_with_options(&mut input.as_bytes(), opts));
+    }
+}
+
+#[test]
 fn type_error_during_mapping_replay_does_not_lose_the_next_document() {
     use std::collections::BTreeMap;
 

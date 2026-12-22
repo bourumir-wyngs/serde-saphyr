@@ -33,6 +33,8 @@ fn stopping_early_reports_only_the_consumed_document_once() {
     let opts = options! {}.with_budget_report(move |report| {
         recorded.borrow_mut().push((report.documents, report.nodes));
     });
+    opts.validate().unwrap();
+    assert!(reports.borrow().is_empty());
     let mut docs = iter_from_str_with_options::<&str>("first\n---\n[second, third]\n", opts);
     assert_eq!(docs.next().unwrap().unwrap(), "first");
     assert!(reports.borrow().is_empty());
@@ -148,6 +150,7 @@ fn budget_scope_controls_when_the_alias_ratio_is_checked() {
 #[test]
 fn invalid_options_are_reported_once_even_for_empty_input() {
     let opts = options! { require_indent: RequireIndent::Divisible(0) };
+    assert!(matches!(opts.validate(), Err(Error::InvalidOptions { .. })));
     let mut docs = iter_from_str_with_options::<&str>("", opts);
     assert!(matches!(
         docs.next().unwrap().unwrap_err().without_snippet(),

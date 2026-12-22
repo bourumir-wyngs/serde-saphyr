@@ -1102,23 +1102,20 @@ impl<'a> LiveEvents<'a> {
             let location =
                 location_from_span(&span).with_source_id(self.parser.current_source_id());
 
-            // Validate indentation if the parser provided a hint for this span.
-            if let Some(indent) = span.indent {
-                self.require_indent
-                    .is_valid(indent)
-                    .map_err(|err| err.with_location(location))?;
-            }
-
-            if let Some(ref mut budget) = self.budget {
-                let budget_result = if matches!(raw, Event::Alias { .. }) {
-                    Ok(())
-                } else {
-                    budget.observe(&raw)
-                };
-                if let Err(breach) = budget_result {
-                    return Err(budget_error(breach).with_location(location));
+            // Recovery drains the rest of this document, so the budget must see
+            // even a rejected key. Only aliases that will replay defer advancing
+            // the parent mapping until the replayed node arrives.
+            let indentation = span.indent.map_or(Ok(()), |n| self.require_indent.is_valid(n));
+            let observed = match &mut self.budget {
+                Some(budget) if indentation.is_ok() && matches!(raw, Event::Alias { .. }) => {
+                    budget.observe_alias_reference()
                 }
-            }
+                Some(budget) => budget.observe(&raw),
+                None => Ok(()),
+            };
+            indentation
+                .and(observed.map_err(budget_error))
+                .map_err(|err| err.with_location(location))?;
 
             match raw {
                 Event::Scalar {
@@ -1352,12 +1349,6 @@ impl<'a> LiveEvents<'a> {
                     #[cfg(feature = "include")]
                     {
                         self.pending_include_anchor = 0;
-                    }
-
-                    if let Some(ref mut budget) = self.budget
-                        && let Err(breach) = budget.observe_alias_reference()
-                    {
-                        return Err(budget_error(breach).with_location(location));
                     }
 
                     // Alias replay hardening.

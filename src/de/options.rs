@@ -807,7 +807,30 @@ impl Options {
         parser_options
     }
 
-    pub(crate) fn validate(&self) -> Result<(), crate::de_error::Error> {
+    /// Check the configuration without reading YAML or invoking callbacks.
+    ///
+    /// Deserialization entry points check the options automatically. Call this
+    /// method to handle a configuration error before constructing an iterator.
+    /// Both [string](crate::iter_from_str_with_options) and
+    /// [reader](crate::read_with_options) iterators otherwise report it once,
+    /// on the first call to `next()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidOptions`](crate::Error::InvalidOptions) for
+    /// `RequireIndent::Divisible(0)`, or if `emit_comments` or `angle_conversions`
+    /// is enabled without the corresponding `comments` or `robotics` feature.
+    ///
+    /// ```rust
+    /// use serde_saphyr::{RequireIndent, iter_from_str_with_options, options};
+    ///
+    /// let opts = options! { require_indent: RequireIndent::Divisible(2) };
+    /// opts.validate()?;
+    /// let mut docs = iter_from_str_with_options::<&str>("first\n---\nsecond\n", opts);
+    /// assert_eq!(docs.next().unwrap()?, "first");
+    /// # Ok::<(), serde_saphyr::Error>(())
+    /// ```
+    pub fn validate(&self) -> Result<(), crate::Error> {
         #[cfg(not(feature = "comments"))]
         if self.emit_comments {
             return Err(crate::de_error::Error::invalid_options(

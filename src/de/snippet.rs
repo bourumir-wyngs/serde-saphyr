@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::fmt;
 use std::ops::Range;
 
@@ -32,6 +33,51 @@ pub(crate) enum LineMapping {
     Identity,
     /// The snippet text is a fragment that starts at `start_line` (1-based).
     Offset { start_line: usize },
+}
+
+const CONTEXT_LINES: usize = 2;
+
+/// Keep the last window's starting line and byte offset. Scanner errors can
+/// lack byte offsets, and an alias can refer back to an earlier line.
+pub(crate) struct SnippetCursor<'a> {
+    input: &'a str,
+    position: Cell<(usize, usize)>,
+}
+
+impl<'a> SnippetCursor<'a> {
+    pub(crate) fn new(input: &'a str) -> Self {
+        Self {
+            input,
+            position: Cell::new((1, 0)),
+        }
+    }
+
+    /// Borrow the context around a one-based line and return its first line number.
+    pub(crate) fn window(&self, line: usize) -> Option<(&'a str, usize)> {
+        if line == 0 {
+            return None;
+        }
+        let start_line = line.saturating_sub(CONTEXT_LINES).max(1);
+        let (mut row, mut offset) = self.position.get();
+        while row < start_line {
+            let (_, rest) = self.input.get(offset..)?.split_once('\n')?;
+            offset = self.input.len() - rest.len();
+            row += 1;
+        }
+        while row > start_line {
+            let previous = self.input.get(..offset)?.strip_suffix('\n')?;
+            offset = previous.rfind('\n').map_or(0, |i| i + 1);
+            row -= 1;
+        }
+        self.position.set((row, offset));
+
+        let tail = self.input.get(offset..)?;
+        let end = tail
+            .match_indices('\n')
+            .nth(line - start_line + CONTEXT_LINES)
+            .map_or(tail.len(), |(i, _)| i + 1);
+        Some((tail.get(..end)?, start_line))
+    }
 }
 
 struct SnippetWindowRows<'a> {
@@ -109,8 +155,8 @@ fn resolve_window_rows<'a>(
     // - two lines after
     // clipped to input boundaries.
     let total_lines = line_starts.len();
-    let window_start_row = relative_row.saturating_sub(2).max(1);
-    let window_end_row = relative_row.saturating_add(2).min(total_lines);
+    let window_start_row = relative_row.saturating_sub(CONTEXT_LINES).max(1);
+    let window_end_row = relative_row.saturating_add(CONTEXT_LINES).min(total_lines);
     let window_start_row = window_start_row.min(window_end_row);
 
     let window_start = line_starts[window_start_row - 1];
@@ -197,8 +243,11 @@ pub(crate) fn crop_source_window(
         return (String::new(), 1);
     }
 
-    // Keep snippet coordinates aligned with parsers that ignore a leading UTF-8 BOM.
-    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    // A BOM at the beginning of a later window is part of the source text.
+    let text = match mapping {
+        LineMapping::Offset { start_line } if start_line > 1 => text,
+        _ => text.strip_prefix('\u{FEFF}').unwrap_or(text),
+    };
 
     let rows = match resolve_window_rows(text, location, mapping) {
         Ok(rows) => rows,
@@ -271,6 +320,45 @@ mod tests {
     use super::*;
     use crate::localizer::DefaultEnglishLocalizer;
     use std::fmt;
+
+    #[test]
+    fn snippet_cursor_tracks_context_in_both_directions() {
+        let input = "\u{feff}α\r\nβ\r\n\u{feff}γ\nd\ne\nf\ng\nh";
+        let cursor = SnippetCursor::new(input);
+        assert_eq!(cursor.window(0), None);
+        assert_eq!(cursor.window(1), Some(("\u{feff}α\r\nβ\r\n\u{feff}γ\n", 1)));
+        assert_eq!(cursor.window(8), Some(("f\ng\nh", 6)));
+        // An alias can request its definition after the use site.
+        let (text, start_line) = cursor.window(5).unwrap();
+        assert_eq!((text, start_line), ("\u{feff}γ\nd\ne\nf\ng\n", 3));
+        let mapping = LineMapping::Offset { start_line };
+        let location = Location::new(5, 1);
+        assert_eq!(
+            crop_source_window(text, &location, mapping, 64),
+            (text.to_owned(), 3)
+        );
+        assert_eq!(cursor.window(2), Some(("\u{feff}α\r\nβ\r\n\u{feff}γ\nd\n", 1)));
+        assert_eq!(cursor.window(20), None);
+    }
+
+    #[test]
+    fn recovering_string_iterator_indexes_only_local_context() {
+        let input = "--- bad\n--- \"\\q\"\n".repeat(128);
+        INDEXED_BYTES.set(0);
+        let mut docs = crate::iter_from_str::<u8>(&input);
+        for line in 1..=256 {
+            let error = docs.next().unwrap().unwrap_err();
+            assert_eq!(error.location().unwrap().line(), line);
+            let crate::Error::WithSnippet { regions, .. } = error else {
+                panic!("missing snippet for line {line}");
+            };
+            let marker = if line % 2 == 1 { "bad" } else { "\\q" };
+            assert!(regions[0].text.contains(marker));
+        }
+        assert!(docs.next().is_none());
+        // One five-line window per error, even for scanner errors without byte offsets.
+        assert!(INDEXED_BYTES.get() <= 5 * input.len());
+    }
 
     struct SecondarySnippet<'a> {
         text: &'a str,
@@ -1262,6 +1350,9 @@ fn col_to_byte_offset_in_line(line: &str, col_1: usize) -> Option<usize> {
 ///   to represent the trailing empty line.
 /// - For empty input, returns an empty vector.
 fn line_starts(source: &str) -> Vec<usize> {
+    #[cfg(test)]
+    INDEXED_BYTES.set(INDEXED_BYTES.get().saturating_add(source.len()));
+
     if source.is_empty() {
         return Vec::new();
     }
@@ -1274,6 +1365,11 @@ fn line_starts(source: &str) -> Vec<usize> {
         }
     }
     starts
+}
+
+#[cfg(test)]
+thread_local! {
+    static INDEXED_BYTES: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Convert a 1-based (row, col) to a byte offset within `source`, given precomputed line starts.

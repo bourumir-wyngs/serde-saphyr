@@ -859,6 +859,10 @@ To process documents from a string one at a time, use `iter_from_str` or
 `iter_from_str_with_options`. Values can borrow from the original string even
 after the iterator advances or is dropped.
 
+Call `options.validate()?` before constructing a string or reader iterator
+to handle configuration errors immediately. Both iterators check options
+automatically and report invalid settings once, on the first call to `next()`.
+
 Like `from_multiple`, both string iterators default to `AllContent`. The whole
 string shares a budget of 1,024 documents (including skipped empty and null
 documents), 1,000,000 nodes and 1,000,000 events. Exhaust the iterator to

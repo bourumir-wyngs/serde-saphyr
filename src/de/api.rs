@@ -6,6 +6,7 @@ use super::with_deserializer::deserialize_document_unless_null;
 use super::{Error, Events, Options, ring_reader};
 use crate::budget::EnforcingPolicy;
 use crate::de_error::AnonymousSource;
+use crate::de_snippet::SnippetCursor;
 use crate::live_events::LiveEvents;
 
 /// Report invalid options before inspecting the input, even for non-UTF-8 bytes.
@@ -147,15 +148,14 @@ where
 }
 
 #[cfg(feature = "deserialize")]
-struct RootFragment<'a> {
-    text: &'a str,
-    start_line: usize,
-    source: AnonymousSource,
+enum RootSource<'a> {
+    Str(&'a SnippetCursor<'a>),
+    Reader { text: &'a str, start_line: usize },
 }
 
 #[cfg(feature = "deserialize")]
 pub(crate) struct StrSnippetContext<'a> {
-    input: &'a str,
+    cursor: SnippetCursor<'a>,
     with_snippet: bool,
     crop_radius: usize,
 }
@@ -164,7 +164,7 @@ pub(crate) struct StrSnippetContext<'a> {
 impl<'a> StrSnippetContext<'a> {
     pub(crate) fn new(input: &'a str, with_snippet: bool, crop_radius: usize) -> Self {
         Self {
-            input,
+            cursor: SnippetCursor::new(input),
             with_snippet,
             crop_radius,
         }
@@ -174,12 +174,7 @@ impl<'a> StrSnippetContext<'a> {
         if !self.with_snippet {
             return err;
         }
-        let root = RootFragment {
-            text: self.input,
-            start_line: 1,
-            source: AnonymousSource::Str,
-        };
-        attach_source_snippets(err, root, src, self.crop_radius)
+        attach_source_snippets(err, RootSource::Str(&self.cursor), src, self.crop_radius)
     }
 }
 
@@ -243,10 +238,9 @@ impl<R: Read> ReaderSnippetContext<R> {
             Ok(snapshot) => {
                 let (lines, start_line) = snapshot.snippet_lines();
                 let text = String::from_utf8_lossy(lines);
-                let root = RootFragment {
+                let root = RootSource::Reader {
                     text: text.as_ref(),
                     start_line,
-                    source: AnonymousSource::Reader,
                 };
                 attach_source_snippets(err, root, src, *crop_radius)
             }
@@ -258,7 +252,7 @@ impl<R: Read> ReaderSnippetContext<R> {
 #[cfg(feature = "deserialize")]
 fn attach_source_snippets(
     err: Error,
-    root: RootFragment<'_>,
+    root: RootSource<'_>,
     #[allow(unused_variables)] events: &LiveEvents<'_>,
     crop_radius: usize,
 ) -> Error {
@@ -287,9 +281,16 @@ fn attach_source_snippets(
                 None => None,
             };
         }
-        let name = root.source.default_name();
-        let mut region = crop(root.text, name.as_ref(), root.start_line)?;
-        region.anonymous_source = Some(root.source);
+        let (text, start_line, source) = match root {
+            RootSource::Str(cursor) => {
+                let (text, start_line) = cursor.window(location.line as usize)?;
+                (text, start_line, AnonymousSource::Str)
+            }
+            RootSource::Reader { text, start_line } => (text, start_line, AnonymousSource::Reader),
+        };
+        let name = source.default_name();
+        let mut region = crop(text, name.as_ref(), start_line)?;
+        region.anonymous_source = Some(source);
         Some(region)
     };
 
@@ -351,10 +352,13 @@ where
 /// [`EnforcingPolicy::PerDocument`] ignores the document limit, while
 /// [`EnforcingPolicy::PerDocumentCounting`] enforces it across the string.
 ///
-/// Invalid options produce a single error on the first call to `next()` and
-/// end iteration. Budget breaches also end iteration. After a type or syntax
-/// error, calling `next()` attempts recovery as in [`read_with_options`]. A
-/// malformed quoted scalar can make a fragment look like a new document.
+/// The iterator checks the options at construction and reports any configuration
+/// error once, on the first call to `next()`. Call [`Options::validate`] first to
+/// handle it immediately. Invalid options and budget breaches end iteration.
+///
+/// After a type or syntax error, calling `next()` attempts recovery as in
+/// [`read_with_options`]. A malformed quoted scalar can make a fragment
+/// look like a new document.
 /// Stop at the first error if such fragments are unacceptable.
 #[cfg(feature = "deserialize")]
 pub fn iter_from_str_with_options<'de, T>(
@@ -1088,6 +1092,9 @@ where
 /// ```
 ///
 /// # Error recovery
+///
+/// Call [`Options::validate`] to check the configuration before constructing the
+/// iterator. Otherwise the first call to `next()` reports any configuration error.
 ///
 /// After a syntax or deserialization error, calling `next()` again attempts to
 /// resume at the next recognizable document boundary. This also applies to
