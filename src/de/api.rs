@@ -2,6 +2,7 @@ use std::io::Read;
 
 use serde_core::de::DeserializeOwned;
 
+use super::buffered_input::{DecodedReader, decode_reader};
 use super::with_deserializer::deserialize_document_unless_null;
 use super::{Error, Events, Options, ring_reader};
 use crate::budget::EnforcingPolicy;
@@ -182,7 +183,7 @@ impl<'a> StrSnippetContext<'a> {
 pub(crate) enum ReaderSnippetContext<R> {
     Disabled,
     Enabled {
-        shared_ring: ring_reader::SharedRingReader<R>,
+        shared_ring: ring_reader::SharedRingReader<DecodedReader<R>>,
         crop_radius: usize,
     },
 }
@@ -198,9 +199,12 @@ impl<R: Read> ReaderSnippetContext<R> {
         R: 'a,
     {
         let crop_radius = options.crop_radius;
+        // Diagnostics and the parser must see the same decoded bytes. In UTF-16
+        // even an ordinary character such as č can contain a raw CR byte.
+        let reader = decode_reader(reader);
         if !options.with_snippet || crop_radius == 0 {
             return (
-                LiveEvents::from_reader(reader, options, scope),
+                LiveEvents::from_decoded_reader(reader, options, scope),
                 Self::Disabled,
             );
         }
@@ -208,7 +212,7 @@ impl<R: Read> ReaderSnippetContext<R> {
         let shared_ring = ring_reader::SharedRingReader::new(reader);
         let ring_handle = ring_reader::SharedRingReaderHandle::new(&shared_ring);
         (
-            LiveEvents::from_reader(ring_handle, options, scope),
+            LiveEvents::from_decoded_reader(ring_handle, options, scope),
             Self::Enabled {
                 shared_ring,
                 crop_radius,
@@ -1152,7 +1156,7 @@ where
 {
     let cfg = crate::de::Cfg::from_options(&options);
     let scope = options.budget_scope.for_reader_iterator();
-    let mut src = LiveEvents::from_reader(reader, options, scope);
+    let mut src = LiveEvents::from_decoded_reader(decode_reader(reader), options, scope);
 
     std::iter::from_fn(move || next_document(&mut src, cfg).transpose())
 }

@@ -29,7 +29,7 @@ use crate::buffered_input::ReaderInput;
 #[cfg(feature = "properties")]
 use super::events::PropertyInterpolation;
 use super::events::{NodeOrigin, attach_alias_locations_if_missing};
-use crate::buffered_input::buffered_input_from_reader_with_limit;
+use crate::buffered_input::{ReaderInputBytesRead, buffered_input_from_decoded_reader};
 use crate::de::{AliasLimits, Error, Ev, Events, Location, Options};
 use crate::de_error::budget_error;
 #[cfg(feature = "include")]
@@ -466,8 +466,10 @@ struct InjectFrame {
 }
 
 impl<'a> LiveEvents<'a> {
-    pub(crate) fn from_reader<R: std::io::Read + 'a>(
-        inputs: R,
+    /// Build an event stream from a decoded UTF-8 `reader` with the given parser
+    /// `options` and budget `scope`. The reader can also supply snippet text.
+    pub(crate) fn from_decoded_reader<R: std::io::Read + 'a>(
+        reader: R,
         mut options: Options,
         scope: EnforcingPolicy,
     ) -> Self {
@@ -497,9 +499,9 @@ impl<'a> LiveEvents<'a> {
         let default_budget = crate::Budget::default();
         #[cfg(feature = "include")]
         let resolved_budget = budget.as_ref().unwrap_or(&default_budget);
-        let (input, reader_bytes_read) = buffered_input_from_reader_with_limit(inputs, max_bytes);
-        #[cfg(not(feature = "include"))]
-        let _ = &reader_bytes_read;
+        let reader_bytes_read = ReaderInputBytesRead::default();
+        let input =
+            buffered_input_from_decoded_reader(reader, max_bytes, reader_bytes_read.clone());
         #[cfg(feature = "include")]
         let parser = create_parser_from_reader_input(
             input,

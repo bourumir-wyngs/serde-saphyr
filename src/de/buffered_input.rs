@@ -6,7 +6,7 @@
 //! upstream `encoding_rs_io` to auto-detect and decode common Unicode encodings
 //! (BOM-aware), then buffering via `BufReader`.
 
-use encoding_rs_io::DecodeReaderBytesBuilder;
+use encoding_rs_io::{DecodeReaderBytes, DecodeReaderBytesBuilder};
 use granit_parser::{ErrorKind as ParserErrorKind, FallibleBufferedInput, InputIoError};
 use std::cell::Cell;
 use std::io::{self, BufRead, BufReader, Read};
@@ -34,12 +34,22 @@ pub(super) fn read_chunk<'a>(reader: &mut impl Read, buf: &'a mut [u8]) -> io::R
 }
 
 /// Validate byte counts before the BOM detector or transcoder uses them.
-struct CheckedReader<R>(R);
+pub(crate) struct CheckedReader<R>(R);
 
 impl<R: Read> Read for CheckedReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         Ok(read_chunk(&mut self.0, buf)?.len())
     }
+}
+
+pub(crate) type DecodedReader<R> = DecodeReaderBytes<CheckedReader<R>, Vec<u8>>;
+
+/// Decode BOM-marked input once, before any snippet buffering or line counting.
+pub(super) fn decode_reader<R: Read>(reader: R) -> DecodedReader<R> {
+    DecodeReaderBytesBuilder::new()
+        .encoding(None)
+        .bom_override(true)
+        .build(CheckedReader(reader))
 }
 
 pub struct ChunkedChars<R: Read> {
@@ -175,29 +185,25 @@ impl<R: Read> Iterator for ChunkedChars<R> {
     }
 }
 
-/// Creates fallible buffered input and its shared byte counter.
-pub fn buffered_input_from_reader_with_limit<'a, R: Read + 'a>(
-    reader: R,
-    max_bytes: Option<usize>,
-) -> (ReaderInput<'a>, ReaderInputBytesRead) {
-    let bytes_read: ReaderInputBytesRead = Rc::new(Cell::new(0));
-    let input = buffered_input_from_reader_with_limit_shared(reader, max_bytes, bytes_read.clone());
-    (input, bytes_read)
-}
-
-/// Like [`buffered_input_from_reader_with_limit`] but uses an existing shared byte counter.
+/// Decode an included `reader` using the root's `max_bytes` limit and shared
+/// `bytes_read` counter. Returns the parser input for the included source.
+#[cfg(any(feature = "include", test))]
 pub fn buffered_input_from_reader_with_limit_shared<'a, R: Read + 'a>(
     reader: R,
     max_bytes: Option<usize>,
     bytes_read: ReaderInputBytesRead,
 ) -> ReaderInput<'a> {
-    // Auto-detect encoding (BOM or guess), decode to UTF-8 on the fly.
-    let decoder = DecodeReaderBytesBuilder::new()
-        .encoding(None) // None = sniff BOM / use heuristics; set Some(encoding) to force
-        .bom_override(true)
-        .build(CheckedReader(reader));
+    buffered_input_from_decoded_reader(decode_reader(reader), max_bytes, bytes_read)
+}
 
-    let char_iter = ChunkedChars::new(Box::new(decoder) as DynReader<'a>, max_bytes, bytes_read);
+/// Return parser input for an already decoded UTF-8 `reader`. Charge only bytes
+/// consumed as characters to `bytes_read`, subject to the optional `max_bytes` limit.
+pub(super) fn buffered_input_from_decoded_reader<'a, R: Read + 'a>(
+    reader: R,
+    max_bytes: Option<usize>,
+    bytes_read: ReaderInputBytesRead,
+) -> ReaderInput<'a> {
+    let char_iter = ChunkedChars::new(Box::new(reader) as DynReader<'a>, max_bytes, bytes_read);
     ReaderInput::new(char_iter)
 }
 
@@ -205,7 +211,7 @@ pub fn buffered_input_from_reader_with_limit_shared<'a, R: Read + 'a>(
 mod tests {
     use crate::buffered_input::ChunkedChars;
     use crate::buffered_input::ReaderInput;
-    use crate::buffered_input::buffered_input_from_reader_with_limit;
+    use crate::buffered_input::buffered_input_from_reader_with_limit_shared;
     use granit_parser::{BorrowedInput, ErrorKind, Event, Input, Parser};
     use std::cell::Cell;
     use std::io::{Cursor, Read};
@@ -272,7 +278,7 @@ mod tests {
     }
 
     pub fn buffered_input_from_reader<'a, R: Read + 'a>(reader: R) -> ReaderInput<'a> {
-        buffered_input_from_reader_with_limit(reader, None).0
+        buffered_input_from_reader_with_limit_shared(reader, None, Default::default())
     }
 
     // Helper to collect a few core events for assertions without being fragile
@@ -374,6 +380,68 @@ mod tests {
     }
 
     #[test]
+    fn utf16_reader_snippets_match_utf8_source_and_caret() {
+        fn diagnostic(reader: impl Read) -> String {
+            crate::from_reader::<_, std::collections::BTreeMap<String, i32>>(reader)
+                .unwrap_err()
+                .render()
+        }
+
+        let crlf = "k0: 0\r\nk1: 1\r\nk2: 2\r\nk3: oops\r\nk4: 4\r\nk5: 5\r\n";
+        // Force eviction. The UTF-16 units for č and Ċ contain 0x0D and 0x0A,
+        // and the crab takes a surrogate pair. None of them is a line break.
+        let long = "# čĊ🦀 padding\n".repeat(400) + "č: oops\n";
+        let cr = long.replace('\n', "\r");
+        let long_crlf = long.replace('\n', "\r\n");
+        for (text, row) in [
+            (crlf, "4 | k3: oops"),
+            (long.as_str(), "401 | č: oops"),
+            (cr.as_str(), "401 | č: oops"),
+            (long_crlf.as_str(), "401 | č: oops"),
+        ] {
+            let expected = diagnostic(text.as_bytes());
+            let mut lines = expected.lines();
+            let source = lines.find(|line| line.contains(row)).unwrap();
+            let marker = lines.next().unwrap();
+            assert_eq!(
+                source.chars().position(|ch| ch == 'o'),
+                marker.chars().position(|ch| ch == '^')
+            );
+
+            for big_endian in [false, true] {
+                let bytes = encode_utf16(text, big_endian);
+                assert_eq!(diagnostic(bytes.as_slice()), expected);
+                // A read may split even the initial BOM.
+                let (first, rest) = bytes.split_at(1);
+                assert_eq!(diagnostic(first.chain(rest)), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn utf16_reader_budget_counts_decoded_bytes_with_and_without_snippets() {
+        let text = "č🦀\r\n";
+        let bytes = encode_utf16(text, false);
+        for with_snippet in [true, false] {
+            let mut opts = crate::options! {
+                with_snippet: with_snippet,
+                budget: crate::budget! { max_reader_input_bytes: Some(text.len()) },
+            };
+            let value: String =
+                crate::from_reader_with_options(bytes.as_slice(), opts.clone()).unwrap();
+            assert_eq!(value, "č🦀");
+
+            opts.budget.as_mut().unwrap().max_reader_input_bytes = Some(text.len() - 1);
+            let err = crate::from_reader_with_options::<_, String>(bytes.as_slice(), opts)
+                .unwrap_err();
+            assert!(matches!(
+                err.without_snippet(),
+                crate::Error::IOError { cause } if cause.kind() == std::io::ErrorKind::FileTooLarge
+            ));
+        }
+    }
+
+    #[test]
     fn chunked_chars_retries_interrupted_first_byte_reads() {
         let bytes_read = Rc::new(Cell::new(0));
         let reader = InterruptOnceReader::new(b"a".to_vec(), 0);
@@ -395,13 +463,13 @@ mod tests {
 
     #[test]
     fn reader_input_delegates_direct_reads_bulk_skips_and_borrow_checks() {
-        let (mut direct, _) = buffered_input_from_reader_with_limit(Cursor::new(b"abc"), None);
+        let mut direct = buffered_input_from_reader(Cursor::new(b"abc"));
         assert_eq!(direct.raw_read_ch(), 'a');
 
-        let (mut non_break, _) = buffered_input_from_reader_with_limit(Cursor::new(b"abc"), None);
+        let mut non_break = buffered_input_from_reader(Cursor::new(b"abc"));
         assert_eq!(non_break.raw_read_non_breakz_ch(), Some('a'));
 
-        let (mut skipped, _) = buffered_input_from_reader_with_limit(Cursor::new(b"abcd"), None);
+        let mut skipped = buffered_input_from_reader(Cursor::new(b"abcd"));
         skipped.lookahead(4);
         skipped.skip_n(2);
         assert_eq!(skipped.peek(), 'c');
@@ -514,7 +582,11 @@ mod tests {
                 .any(|event| matches!(event, Event::Scalar { .. }))
         );
 
-        let limited = buffered_input_from_reader_with_limit(Cursor::new(b"- value"), Some(0)).0;
+        let limited = buffered_input_from_reader_with_limit_shared(
+            Cursor::new(b"- value"),
+            Some(0),
+            Default::default(),
+        );
         let _ = gather_core_events(Parser::new(limited));
     }
 }

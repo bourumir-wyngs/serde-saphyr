@@ -158,7 +158,8 @@ impl<const N: usize> ExactSizeIterator for FixedRingBufferIter<'_, N> {}
 
 /// A snapshot of bytes currently retained by the reader wrapper.
 ///
-/// Offsets are absolute byte offsets from the start of the underlying stream.
+/// Offsets and read-ahead limits refer to the decoded UTF-8 stream. A UTF-16
+/// source can therefore have different byte offsets in the original file.
 #[derive(Debug, Clone)]
 pub(crate) struct RecentSnapshot {
     /// Absolute byte offset of `bytes[0]`.
