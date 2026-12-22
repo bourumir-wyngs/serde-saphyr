@@ -37,8 +37,10 @@ pub(crate) enum LineMapping {
 
 const CONTEXT_LINES: usize = 2;
 
-/// Keep the last window's starting line and byte offset. Scanner errors can
-/// lack byte offsets, and an alias can refer back to an earlier line.
+/// Rebuilding a full line index after every recovered error can take quadratic
+/// time. Keeping just the last window's line and byte offset lets us find nearby
+/// snippets in constant extra space, even when a scanner error lacks a byte
+/// offset or an alias points back to an earlier definition.
 pub(crate) struct SnippetCursor<'a> {
     input: &'a str,
     position: Cell<(usize, usize)>,
