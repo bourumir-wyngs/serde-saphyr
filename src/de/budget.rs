@@ -582,6 +582,8 @@ pub(crate) struct BudgetEnforcer {
     depth: usize,
     defined_anchors: HashSet<usize>,
     containers: SmallVec<[ContainerState; 64]>,
+    /// A raw alias has been charged but has not yet supplied its mapping key or value.
+    pending_alias: bool,
     scope: EnforcingPolicy,
     merge_keys: MergeKeyPolicy,
 }
@@ -619,6 +621,7 @@ impl BudgetEnforcer {
             depth: 0,
             defined_anchors: HashSet::new(),
             containers: SmallVec::new(),
+            pending_alias: false,
             scope,
             merge_keys,
         }
@@ -637,6 +640,8 @@ impl BudgetEnforcer {
     /// been charged at their definition, while an explicit merge tag participates
     /// in both merge-key recognition and scalar-byte accounting on every replay.
     pub(crate) fn observe_replay(&mut self, ev: &Ev<'_>) -> Result<(), Error> {
+        // The replayed node itself advances the parent, including merge-key checks.
+        self.pending_alias = false;
         let result = match ev {
             Ev::Scalar {
                 value, tag, style, ..
@@ -694,6 +699,16 @@ impl BudgetEnforcer {
     }
 
     fn observe_inner(&mut self, ev: &Event) -> Result<(), BudgetBreach> {
+        // Replay always precedes the next raw event. If replay never started,
+        // the alias itself occupies one slot, even in recovery or weak recursion.
+        if self.pending_alias {
+            self.pending_alias = false;
+            if let Some(ContainerState::Mapping { expecting_key, .. }) = self.containers.last_mut()
+            {
+                *expecting_key = !*expecting_key;
+            }
+        }
+
         match ev {
             Event::Scalar {
                 value,
@@ -739,7 +754,8 @@ impl BudgetEnforcer {
                 self.leave_container(ContainerKind::Sequence)?;
             }
             Event::Alias { .. } => {
-                self.observe_alias_event(true)?;
+                self.bump_aliases()?;
+                self.pending_alias = true;
             }
             Event::DocumentStart { .. } => {
                 if self.scope.resets_per_document() {
@@ -776,13 +792,11 @@ impl BudgetEnforcer {
         Ok(())
     }
 
-    /// Observe an alias token from the parser stream without advancing mapping
-    /// key/value state.
-    ///
-    /// This is used by `LiveEvents`, where alias references are immediately
-    /// expanded into replayed events that already advance mapping state.
+    /// Charge an alias expanded while collecting an include fragment. Its events
+    /// enter the parser stream later, so it occupies no slot in the current mapping.
+    #[cfg(any(feature = "include", test))]
     pub(crate) fn observe_alias_reference(&mut self) -> Result<(), BudgetBreach> {
-        self.observe_event(|enforcer| enforcer.observe_alias_event(false))
+        self.observe_event(Self::bump_aliases)
     }
 
     /// Return the nesting depth to restore if a replay is abandoned.
@@ -793,7 +807,8 @@ impl BudgetEnforcer {
     /// Discard open replay containers without refunding work or charging synthetic ends.
     pub(crate) fn abandon_replay(&mut self, depth: usize) {
         let Some(&root) = self.containers.get(depth) else {
-            // A scalar or an exhausted replay has already advanced its parent.
+            // Scalars and completed replays have advanced their parent. If replay
+            // never started, the next raw event will settle the pending alias.
             return;
         };
         self.containers.truncate(depth);
@@ -869,15 +884,12 @@ impl BudgetEnforcer {
         }
     }
 
-    fn observe_alias_event(&mut self, advance_mapping_state: bool) -> Result<(), BudgetBreach> {
+    fn bump_aliases(&mut self) -> Result<(), BudgetBreach> {
         self.report.aliases += 1;
         if self.report.aliases > self.budget.max_aliases {
             return Err(BudgetBreach::Aliases {
                 aliases: self.report.aliases,
             });
-        }
-        if advance_mapping_state {
-            self.handle_alias();
         }
         Ok(())
     }
@@ -978,16 +990,6 @@ impl BudgetEnforcer {
             }
         }
         Ok(())
-    }
-
-    fn handle_alias(&mut self) {
-        if let Some(ContainerState::Mapping { expecting_key, .. }) = self.containers.last_mut() {
-            if *expecting_key {
-                *expecting_key = false;
-            } else {
-                self.finish_value();
-            }
-        }
     }
 
     fn entering_container(&mut self) -> bool {

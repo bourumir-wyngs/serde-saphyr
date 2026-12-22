@@ -6,8 +6,9 @@
   documents one at a time while borrowing from the original string.
 - Made `Options::validate()` public so callers can check settings before
   constructing a document iterator.
-- Fixed document iterators stopping before the next valid document after
-  a type error during alias expansion or an indentation error on a mapping key.
+- Fixed document iterators losing later documents after an alias error or
+  an indentation error on a mapping key. An alias that never starts replay
+  no longer causes a later `<<` value to count as a merge key.
 - String iterators now reuse their position when collecting error snippets
   for LF, CRLF, and lone CR line breaks. This avoids rescanning the entire
   input for each error.

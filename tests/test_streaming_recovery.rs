@@ -60,6 +60,85 @@ fn rejected_key_indentation_keeps_the_budget_in_sync_during_recovery() {
 }
 
 #[test]
+fn aliases_without_replay_still_occupy_one_mapping_slot() {
+    use serde_saphyr::options::AliasLimits;
+    use serde_saphyr::{
+        Error, alias_limits, budget, iter_from_str_with_options, options, read_with_options,
+    };
+
+    fn check(mut docs: impl Iterator<Item = Result<serde_json::Value, Error>>) -> Error {
+        let error = docs.next().unwrap().unwrap_err();
+        let next = docs.next().expect("lost the second document").unwrap();
+        assert_eq!(next, serde_json::json!({ "ok": 1 }));
+        assert!(docs.next().is_none());
+        error
+    }
+
+    fn errors(input: &str, limits: AliasLimits) -> [Error; 2] {
+        let opts = options! {
+            alias_limits: limits,
+            budget: budget! { max_merge_keys: 0, max_aliases: 1 },
+        };
+        // The string iterator retains the first document's counts across recovery.
+        let whole_input = opts.clone().with_budget_report(|report| {
+            assert_eq!((report.aliases, report.merge_keys), (1, 0));
+            assert!(report.breached.is_none());
+        });
+        [
+            check(iter_from_str_with_options(input, whole_input)),
+            check(read_with_options(&mut input.as_bytes(), opts)),
+        ]
+    }
+
+    // In every case `<<` is a value, including when the rejected alias is its key.
+    let recursive = "&a {k: *a, j: <<}\n---\nok: 1\n";
+    for error in errors(recursive, AliasLimits::default()) {
+        assert!(matches!(
+            error.original_error(),
+            Error::RecursiveReferencesRequireWeakTypes { .. }
+        ));
+    }
+    let key = "src: &a x\n? *a\n: <<\n---\nok: 1\n";
+    for error in errors(key, alias_limits! { max_alias_expansions_per_anchor: 0 }) {
+        assert!(matches!(
+            error.original_error(),
+            Error::AliasExpansionLimitExceeded { .. }
+        ));
+    }
+    let value = "{src: &a 1, k: *a, j: <<}\n---\nok: 1\n";
+    for error in errors(value, alias_limits! { max_replay_stack_depth: 0 }) {
+        assert!(matches!(
+            error.original_error(),
+            Error::AliasReplayStackDepthExceeded { .. }
+        ));
+    }
+    for error in errors(value, alias_limits! { max_total_replayed_events: 0 }) {
+        assert!(matches!(
+            error.original_error(),
+            Error::AliasReplayLimitExceeded { .. }
+        ));
+    }
+}
+
+#[test]
+fn recursive_alias_does_not_hide_a_real_merge_key_during_recovery() {
+    use serde_saphyr::budget::BudgetBreach;
+    use serde_saphyr::{budget, iter_from_str_with_options, options};
+
+    let input = "&a {k: *a, <<: {}}\n---\nok: 1\n";
+    let opts = options! { budget: budget! { max_merge_keys: 0 } }.with_budget_report(|report| {
+        assert_eq!((report.aliases, report.merge_keys), (1, 1));
+        assert!(matches!(
+            report.breached,
+            Some(BudgetBreach::MergeKeys { merge_keys: 1 })
+        ));
+    });
+    let mut docs = iter_from_str_with_options::<serde_json::Value>(input, opts);
+    assert!(docs.next().unwrap().is_err());
+    assert!(docs.next().is_none());
+}
+
+#[test]
 fn type_error_during_mapping_replay_does_not_lose_the_next_document() {
     use std::collections::BTreeMap;
 
