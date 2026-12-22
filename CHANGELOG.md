@@ -9,8 +9,9 @@
 - Fixed document iterators losing later documents after an alias error or
   an indentation error on a mapping key. An alias that never starts replay
   no longer causes a later `<<` value to count as a merge key.
-- String iterators now reuse their position when collecting error snippets
-  for LF, CRLF, and lone CR line breaks. This avoids rescanning the entire
+- String and reader snippets now count LF, CRLF, and lone CR line breaks
+  consistently, including when the reader buffer splits a CRLF pair.
+  String iterators reuse their position to avoid rescanning the entire
   input for each error.
 - Added `Options::budget_scope` for multi-document strings and byte slices.
   `EnforcingPolicy::PerDocument` resets structural limits for each document

@@ -1,4 +1,5 @@
 use super::buffered_input::read_chunk;
+use super::snippet::line_ends;
 use std::cell::RefCell;
 use std::io::{self, Read};
 use std::rc::Rc;
@@ -177,11 +178,8 @@ impl RecentSnapshot {
     /// Return bytes starting at an original line boundary and their 1-based start line.
     pub(crate) fn snippet_lines(&self) -> (&[u8], usize) {
         if self.first_line_is_partial {
-            let remaining = match self.bytes.iter().position(|&byte| byte == b'\n') {
-                Some(end) => &self.bytes[end + 1..],
-                None => &[],
-            };
-            (remaining, self.start_line.saturating_add(1))
+            let start = line_ends(&self.bytes).next().unwrap_or(self.bytes.len());
+            (&self.bytes[start..], self.start_line.saturating_add(1))
         } else {
             (&self.bytes, self.start_line)
         }
@@ -284,11 +282,8 @@ impl<R> RingReader<R> {
             let _ = self.read_ahead_at_most(can_read_more)?;
         }
 
-        let (mut start_offset, mut start_line, mut bytes) = self.ring_snapshot();
-        if !bytes.is_empty() {
-            (start_offset, start_line, bytes) =
-                trim_to_utf8_boundaries_with_line(bytes, start_offset, start_line);
-        }
+        let (start_offset, start_line, bytes) = self.ring_snapshot();
+        let (start_offset, bytes) = trim_to_utf8_boundaries(bytes, start_offset);
 
         #[cfg(not(test))]
         let _ = start_offset;
@@ -328,12 +323,25 @@ impl<R> RingReader<R> {
         if self.ring.is_empty() && !bytes.is_empty() {
             self.ring_start_offset = abs_start;
         }
+        // A wrap can split CRLF across eviction spans. Count a CR when the
+        // next byte arrives, counting the pair just once if that byte is LF.
+        let mut pending_cr = false;
         self.ring.extend(bytes, |evicted| {
-            let newlines = evicted.iter().filter(|&&byte| byte == b'\n').count();
+            let mut newlines = 0;
+            for &byte in evicted {
+                newlines += usize::from(pending_cr || byte == b'\n');
+                pending_cr = byte == b'\r';
+            }
             self.ring_start_line = self.ring_start_line.saturating_add(newlines);
             self.ring_start_offset = self.ring_start_offset.saturating_add(evicted.len() as u64);
             self.first_line_is_partial = evicted.last() != Some(&b'\n');
         });
+        // If the LF is still in the ring, it terminates the partial first
+        // line. Otherwise the evicted CR ended a line on its own.
+        if pending_cr && self.ring.iter().next() != Some(b'\n') {
+            self.ring_start_line = self.ring_start_line.saturating_add(1);
+            self.first_line_is_partial = false;
+        }
     }
 
     fn read_ahead_at_most(&mut self, max_additional: usize) -> io::Result<usize>
@@ -500,26 +508,11 @@ fn utf8_expected_len(lead: u8) -> Option<usize> {
     }
 }
 
-/// Trim to "reasonable UTF-8 boundaries" and also track line numbers:
-/// - drop leading continuation bytes (and adjust `start_offset` and `start_line` accordingly)
-/// - drop a trailing incomplete UTF-8 sequence (if snapshot ends mid-codepoint)
-fn trim_to_utf8_boundaries_with_line(
-    mut bytes: Vec<u8>,
-    mut start_offset: u64,
-    mut start_line: usize,
-) -> (u64, usize, Vec<u8>) {
-    if bytes.is_empty() {
-        return (start_offset, start_line, bytes);
-    }
-
-    // 1) Trim leading continuation bytes, counting newlines in the trimmed portion.
+/// Trim incomplete UTF-8 at both edges. Continuation bytes cannot be CR or LF,
+/// so trimming the prefix changes only the byte offset.
+fn trim_to_utf8_boundaries(mut bytes: Vec<u8>, mut start_offset: u64) -> (u64, Vec<u8>) {
     let mut cut = 0usize;
     while cut < bytes.len() && is_utf8_continuation(bytes[cut]) {
-        // Note: '\n' (0x0A) is not a continuation byte, so we won't see it here.
-        // But for safety, check anyway.
-        if bytes[cut] == b'\n' {
-            start_line = start_line.saturating_add(1);
-        }
         cut = cut.saturating_add(1);
     }
     if cut > 0 {
@@ -527,15 +520,11 @@ fn trim_to_utf8_boundaries_with_line(
         start_offset = start_offset.saturating_add(cut as u64);
     }
 
-    // 2) Trim trailing incomplete sequence.
     trim_incomplete_utf8_tail(&mut bytes);
-
-    (start_offset, start_line, bytes)
+    (start_offset, bytes)
 }
 
-/// Trim to "reasonable UTF-8 boundaries" without panicking and without mutating interior bytes:
-/// - drop leading continuation bytes (and adjust `start_offset` accordingly)
-/// - drop a trailing incomplete UTF-8 sequence (if snapshot ends mid-codepoint)
+/// Drop a trailing incomplete UTF-8 sequence if the snapshot ends mid-codepoint.
 fn trim_incomplete_utf8_tail(bytes: &mut Vec<u8>) {
     loop {
         if bytes.is_empty() {
@@ -976,6 +965,60 @@ mod tests {
             });
             assert_eq!(evicted, expected_evicted);
             assert_eq!(ring.iter().collect::<Vec<_>>(), expected_tail);
+        }
+    }
+
+    #[test]
+    fn snippet_lines_follow_mixed_breaks_at_every_ring_boundary() {
+        let mut input = b"a\rb\r\nc\nd\r\re\r\nf".to_vec();
+        let starts = [0, 2, 5, 7, 9, 10, 13];
+        input.resize(RING_BUFFER_SIZE + 13, b'x');
+        let mut reader = RingReader::new(io::empty());
+        reader.push_ring_bytes(&input[..RING_BUFFER_SIZE], 0);
+
+        // Evict one byte at a time, including just the CR of each CRLF pair.
+        for cut in 0..=13 {
+            let end = RING_BUFFER_SIZE + cut;
+            if cut > 0 {
+                reader.push_ring_bytes(&input[end - 1..end], (end - 1) as u64);
+            }
+            let snapshot = reader.get_recent().unwrap();
+            assert_eq!(snapshot.start_offset, cut as u64);
+            assert_eq!(snapshot.bytes, input[cut..end]);
+            assert_eq!(snapshot.start_line, starts.partition_point(|&s| s <= cut));
+            let row = starts.partition_point(|&s| s < cut);
+            assert_eq!(snapshot.snippet_lines(), (&input[starts[row]..end], row + 1));
+        }
+    }
+
+    #[test]
+    fn crlf_split_across_wrapped_eviction_spans_counts_once() {
+        let mut reader = RingReader::new(io::empty());
+        let mut first = vec![b'x'; RING_BUFFER_SIZE];
+        first[RING_BUFFER_SIZE - 1] = b'\r';
+        reader.push_ring_bytes(&first, 0);
+        reader.push_ring_bytes(b"\n", RING_BUFFER_SIZE as u64);
+        // The old ring now ends in CR at the end of the array and LF at index 0.
+        let next = vec![b'y'; RING_BUFFER_SIZE];
+        reader.push_ring_bytes(&next, (RING_BUFFER_SIZE + 1) as u64);
+        let snapshot = reader.get_recent().unwrap();
+        assert_eq!(snapshot.snippet_lines(), (next.as_slice(), 2));
+    }
+
+    #[test]
+    fn reader_snippet_keeps_absolute_lines_after_eviction() {
+        let source = "# padding\n".repeat(400) + "# before\nwrong\n";
+        for newline in ["\r", "\r\n", "\n"] {
+            let input = source.replace('\n', newline);
+            let reader = CountingReader::with_max_chunk(input.into_bytes(), 1);
+            let err = crate::from_reader::<_, u16>(reader).unwrap_err();
+            assert_eq!(err.location().unwrap().line(), 402);
+            assert!(matches!(
+                &err,
+                crate::Error::WithSnippet { regions, .. }
+                    if regions[0].start_line == 400
+                        && regions[0].text == "# padding\n# before\nwrong\n"
+            ));
         }
     }
 

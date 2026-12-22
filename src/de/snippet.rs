@@ -38,10 +38,11 @@ const CONTEXT_LINES: usize = 2;
 
 /// Byte offsets immediately after YAML line breaks. Use the LF of a CRLF
 /// pair as its boundary so forward and backward searches agree.
-fn line_ends(text: &str) -> impl DoubleEndedIterator<Item = usize> + '_ {
-    text.match_indices(['\r', '\n'])
-        .filter(move |&(i, ch)| ch == "\n" || text.as_bytes().get(i + 1) != Some(&b'\n'))
-        .map(|(i, _)| i + 1)
+pub(super) fn line_ends(bytes: &[u8]) -> impl DoubleEndedIterator<Item = usize> + '_ {
+    bytes.iter().enumerate().filter_map(move |(i, &byte)| {
+        let is_break = byte == b'\n' || (byte == b'\r' && bytes.get(i + 1) != Some(&b'\n'));
+        is_break.then_some(i + 1)
+    })
 }
 
 /// Rebuilding a full line index after every recovered error can take quadratic
@@ -70,9 +71,10 @@ impl<'a> SnippetCursor<'a> {
         if line == 0 || self.last_line.is_some_and(|last| start_line > last) {
             return None;
         }
+        let bytes = self.input.as_bytes();
         let (mut row, mut offset) = self.position;
         while row < start_line {
-            let Some(len) = line_ends(self.input.get(offset..)?).next() else {
+            let Some(len) = line_ends(bytes.get(offset..)?).next() else {
                 self.position = (row, offset);
                 self.last_line = Some(row);
                 return None;
@@ -82,13 +84,13 @@ impl<'a> SnippetCursor<'a> {
         }
         while row > start_line {
             // The first boundary in reverse is the start of the current row.
-            offset = line_ends(self.input.get(..offset)?).nth_back(1).unwrap_or(0);
+            offset = line_ends(bytes.get(..offset)?).nth_back(1).unwrap_or(0);
             row -= 1;
         }
         self.position = (row, offset);
 
         let tail = self.input.get(offset..)?;
-        let end = line_ends(tail)
+        let end = line_ends(tail.as_bytes())
             .nth(line - start_line + CONTEXT_LINES)
             .unwrap_or(tail.len());
         Some((tail.get(..end)?, start_line))
@@ -1146,7 +1148,7 @@ fn visit_window_lines(
 ) -> usize {
     let mut old_pos = 0usize;
     let mut row = window_start_row;
-    let mut ends = line_ends(window_text);
+    let mut ends = line_ends(window_text.as_bytes());
 
     while old_pos < window_text.len() {
         let (line_raw, had_nl, end) = match ends.next() {
@@ -1422,7 +1424,7 @@ fn line_starts(source: &str) -> Vec<usize> {
     }
 
     let mut starts = vec![0usize];
-    starts.extend(line_ends(source));
+    starts.extend(line_ends(source.as_bytes()));
     starts
 }
 
