@@ -216,6 +216,9 @@ impl<'a> IncludeRequest<'a> {
 ///   the first parsed node, or
 /// - [`InputSource::Reader`] when content should be streamed from an owned reader.
 ///
+/// An empty, whitespace-only, or comment-only text or reader contributes one
+/// null at the include site. An anchored fragment still requires the named anchor.
+///
 /// A resolver is invoked lazily, when a `!include` tag is encountered. Because the type is
 /// `FnMut`, the callback may keep state such as caches, metrics, or a virtual file map.
 ///
