@@ -822,6 +822,11 @@ impl<W: Write> SerializeStructVariant for StructVariantSer<'_, '_, W> {
                 fields_written,
             } => {
                 let text = scalar_key_to_string(&key, ser.settings.yaml_12)?;
+                // As for map keys: layout state left by the previous field must not affect
+                // this one.
+                ser.state.after_dash_depth = None;
+                ser.state.pending_layout.pending_inline_map = false;
+                ser.state.last_value_was_block = false;
                 ser.write_indent(*depth)?;
                 ser.out.write_str(&text)?;
                 // Defer spacing/newline decision to the value serializer similarly to map entries.
