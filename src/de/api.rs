@@ -3,7 +3,7 @@ use std::io::Read;
 use serde_core::de::DeserializeOwned;
 
 use super::buffered_input::{DecodedReader, decode_reader};
-use super::with_deserializer::deserialize_document_unless_null;
+use super::with_deserializer::deserialize_stream_document;
 use super::{Error, Events, Options, ring_reader};
 use crate::budget::EnforcingPolicy;
 use crate::de_error::AnonymousSource;
@@ -325,9 +325,11 @@ fn attach_source_snippets(
 /// Iterate over YAML documents without collecting them. Values can borrow from
 /// `input` and remain usable after advancing or dropping the iterator.
 ///
-/// Empty and null documents are skipped as in [`from_multiple`]. Strings that
-/// require unescaping or folding cannot be borrowed as `&str`. Use `String` for
-/// those fields.
+/// Empty and null documents are skipped as in [`from_multiple`]. To preserve
+/// their positions, use [`iter_from_str_with_options`] with
+/// [`Options::skip_null_documents`] set to `false`.
+/// Strings that require unescaping or folding cannot be borrowed as `&str`.
+/// Use `String` for those fields.
 ///
 /// The default budget covers the whole string. It allows 1,024 documents,
 /// including skipped documents, and 1,000,000 nodes and 1,000,000 events in
@@ -352,6 +354,21 @@ where
 }
 
 /// Iterate over YAML documents borrowing from `input`, with custom [`Options`].
+///
+/// By default, `next()` skips empty and null documents. To read the first
+/// document even when it is null, disable [`Options::skip_null_documents`].
+///
+/// ```rust
+/// use serde_saphyr::{iter_from_str_with_options, options};
+///
+/// let input = "---\n---\n42\n";
+/// let opts = options! { skip_null_documents: false };
+/// let mut docs = iter_from_str_with_options::<Option<u32>>(input, opts);
+/// assert_eq!(docs.next().transpose()?, Some(None));
+/// assert_eq!(docs.next().transpose()?, Some(Some(42)));
+/// assert_eq!(docs.next().transpose()?, None);
+/// # Ok::<(), serde_saphyr::Error>(())
+/// ```
 ///
 /// Like [`from_str_multiple_with_options`], this uses [`Options::budget_scope`]
 /// and defaults to [`EnforcingPolicy::AllContent`] (1,024 documents across
@@ -438,9 +455,11 @@ where
 
 /// Deserialize multiple YAML documents into a vector with configurable [`Options`].
 ///
-/// Like [`from_multiple`], this supports owned and borrowed values and skips empty,
-/// untagged null-like, and `!!null` documents with a null spelling. With `DockerComposeWithNulls`,
-/// interpolated nulls are also skipped. Application-tagged roots are deserialized.
+/// Like [`from_multiple`], this supports owned and borrowed values. By default,
+/// empty documents, untagged nulls, and valid `!!null` scalars are skipped.
+/// This includes interpolated nulls with `DockerComposeWithNulls`. Set
+/// [`Options::skip_null_documents`] to `false` to deserialize them as `T`.
+/// Application-tagged roots are always deserialized.
 /// Use [`from_str_multiple_with_options`] to collect into other collection types.
 /// [`Options::budget_scope`] defaults to the whole input. Select
 /// [`EnforcingPolicy::PerDocumentCounting`] to retain the document count limit
@@ -538,7 +557,7 @@ where
 }
 
 /// Deserialize multiple YAML documents into a collection with configurable [`Options`], supporting borrowed values.
-/// Null documents are skipped as described in [`from_multiple_with_options`].
+/// [`Options::skip_null_documents`] works as in [`from_multiple_with_options`].
 /// Application-tagged roots are deserialized, even with null payloads.
 ///
 /// Like [`from_str_multiple`], this function supports both owned values and values borrowing
@@ -576,7 +595,7 @@ where
     loop {
         match src.peek() {
             Ok(Some(_)) => {
-                let value = deserialize_document_unless_null(
+                let value = deserialize_stream_document(
                     &mut src,
                     cfg,
                     |de| T::deserialize(de),
@@ -727,8 +746,8 @@ where
 
 /// Deserialize multiple YAML documents from a UTF-8 byte slice into a vector with configurable [`Options`].
 ///
-/// Like [`from_multiple_with_options`], this supports owned and borrowed values and skips
-/// null documents unless application-tagged. Invalid UTF-8 returns [`Error::InvalidUtf8Input`].
+/// Like [`from_multiple_with_options`], this supports owned and borrowed values and
+/// honors [`Options::skip_null_documents`]. Invalid UTF-8 returns [`Error::InvalidUtf8Input`].
 /// Use [`from_bytes_multiple_with_options`] to collect into other collection types.
 /// [`Options::budget_scope`] selects whole-input or per-document limits.
 ///
@@ -822,7 +841,7 @@ where
 
 /// Deserialize multiple YAML documents from UTF-8 bytes into a collection with configurable [`Options`],
 /// supporting borrowed values.
-/// Null documents are skipped as described in [`from_str_multiple_with_options`].
+/// [`Options::skip_null_documents`] works as in [`from_str_multiple_with_options`].
 /// Application-tagged roots are deserialized, even with null payloads.
 ///
 /// Like [`from_bytes_multiple`], this function supports owned values and values borrowing
@@ -1042,9 +1061,10 @@ where
 ///
 /// This is the multi-document counterpart to [`from_reader_with_options`]. It does not load
 /// the entire input into memory. Instead, it streams the reader, deserializing one document
-/// at a time into values of type `T`, yielding them through the returned iterator. Documents
-/// that are empty, untagged null-like, or tagged `!!null` with a null spelling are skipped.
-/// With `DockerComposeWithNulls`, interpolated nulls are also skipped.
+/// at a time into values of type `T`, yielding them through the returned iterator.
+/// By default, empty and null documents are skipped, including interpolated nulls
+/// with `DockerComposeWithNulls`. Set [`Options::skip_null_documents`] to `false`
+/// to deserialize them as `T`.
 /// Application-tagged roots are deserialized, even with null payloads.
 /// Like [`from_reader_with_options`], BOM-marked UTF-8, UTF-16LE, and UTF-16BE
 /// inputs are transcoded to UTF-8 internally before parsing. If no recognized
@@ -1166,7 +1186,7 @@ where
     std::iter::from_fn(move || next_document(&mut src, cfg).transpose())
 }
 
-/// Return the next non-null value, or `None` at the end of the stream.
+/// Return the next retained value, or `None` at the end of the stream.
 /// Defer recovery until the caller requests another document.
 #[cfg(feature = "deserialize")]
 fn next_document<'de, T>(src: &mut LiveEvents<'de>, cfg: crate::de::Cfg) -> Result<Option<T>, Error>
@@ -1174,7 +1194,7 @@ where
     T: serde_core::Deserialize<'de>,
 {
     while src.next_stream_document()? {
-        match deserialize_document_unless_null(src, cfg, |de| T::deserialize(de), |e, _| e) {
+        match deserialize_stream_document(src, cfg, |de| T::deserialize(de), |e, _| e) {
             Ok(None) => continue,
             Ok(value) => return Ok(value),
             Err(error) => {

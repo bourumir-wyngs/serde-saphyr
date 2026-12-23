@@ -1,6 +1,7 @@
 use super::api::{ReaderSnippetContext, StrSnippetContext, validated_utf8};
-use super::deserializer::with_root_redaction_unless_null;
-use super::with_deserializer::{enforce_single_document_and_finish, run_with_document_scope};
+use super::with_deserializer::{
+    deserialize_document_root, enforce_single_document_and_finish, run_with_document_scope,
+};
 use crate::budget::EnforcingPolicy;
 use crate::de::{Error, Events, Options};
 #[cfg(feature = "garde")]
@@ -159,7 +160,7 @@ where
     from_multiple_with_options_valid(input, Options::default())
 }
 
-/// Return the non-null documents or the collected validation errors.
+/// Return the retained documents or the collected validation errors.
 ///
 /// - `input` contains a YAML document stream.
 /// - `options` specifies parsing, interpolation, and resource-limit policies.
@@ -194,10 +195,9 @@ where
                 let value_res: Result<Option<T>, Error> = run_with_document_scope(
                     &mut src,
                     |src| {
-                        let Some((value, locations)) = with_root_redaction_unless_null(
-                            crate::de::YamlDeserializer::new(src, cfg),
-                            |de| de.deserialize_for_validation::<T>(source),
-                        )?
+                        let Some((value, locations)) = deserialize_document_root(src, cfg, |de| {
+                            de.deserialize_for_validation::<T>(source)
+                        })?
                         else {
                             return Ok(None);
                         };
@@ -238,9 +238,9 @@ where
 
 /// Deserialize multiple YAML documents with configurable [`Options`] and validate each with `garde`.
 ///
-/// Empty documents, untagged plain nulls, and `!!null` documents with a null spelling are skipped.
-/// `PropertySyntax::DockerComposeWithNulls` also skips interpolated nulls. Application-tagged
-/// roots, such as `!Variant null`, are deserialized and validated.
+/// By default, empty and null documents are skipped, including interpolated nulls with
+/// `PropertySyntax::DockerComposeWithNulls`. Set [`Options::skip_null_documents`] to `false`
+/// to deserialize and validate them. Application-tagged roots always reach the target type.
 ///
 /// The error message will contain a snippet with exact location information, and if the
 /// invalid value comes from anchor, serde-saphyr will also tell where it is defined.
@@ -387,7 +387,7 @@ where
     read_with_options_valid(reader, Options::default())
 }
 
-/// Return an iterator that skips null documents and validates each remaining value.
+/// Return an iterator that validates each retained document.
 ///
 /// - `reader` is borrowed for the lifetime of the iterator.
 /// - `options` specifies parsing, interpolation, and resource-limit policies.
@@ -431,10 +431,9 @@ where
                 let value = run_with_document_scope(
                     &mut self.src,
                     |src| {
-                        let value = with_root_redaction_unless_null(
-                            crate::de::YamlDeserializer::new(src, self.cfg),
-                            |de| de.deserialize_for_validation::<T>(self.source),
-                        )?;
+                        let value = deserialize_document_root(src, self.cfg, |de| {
+                            de.deserialize_for_validation::<T>(self.source)
+                        })?;
                         src.finish_root_include()?;
                         let Some((value, locations)) = value else {
                             return Ok(None);
@@ -476,9 +475,9 @@ where
 
 /// Create an iterator over validated YAML documents from a reader with configurable options.
 ///
-/// Empty documents, untagged plain nulls, and `!!null` documents with a null spelling are skipped.
-/// `PropertySyntax::DockerComposeWithNulls` also skips interpolated nulls. Application-tagged
-/// roots, such as `!Variant null`, are deserialized and validated.
+/// By default, empty and null documents are skipped, including interpolated nulls with
+/// `PropertySyntax::DockerComposeWithNulls`. Set [`Options::skip_null_documents`] to `false`
+/// to deserialize and validate them. Application-tagged roots always reach the target type.
 ///
 /// Error recovery follows [`crate::read_with_options`]. After a syntax error,
 /// even a fragment of the failed document can pass validation and yield `Ok`.
@@ -544,9 +543,9 @@ pub fn from_multiple_validate<T: DeserializeOwned + ValidatorValidate>(
 
 /// Deserialize multiple YAML documents with configurable [`Options`] and validate each with `validator`.
 ///
-/// Empty documents, untagged plain nulls, and `!!null` documents with a null spelling are skipped.
-/// `PropertySyntax::DockerComposeWithNulls` also skips interpolated nulls. Application-tagged
-/// roots, such as `!Variant null`, are deserialized and validated.
+/// By default, empty and null documents are skipped, including interpolated nulls with
+/// `PropertySyntax::DockerComposeWithNulls`. Set [`Options::skip_null_documents`] to `false`
+/// to deserialize and validate them. Application-tagged roots always reach the target type.
 ///
 /// The error message will contain a snippet with exact location information, and if the
 /// invalid value comes from anchor, serde-saphyr will also tell where it is defined.
@@ -657,9 +656,9 @@ where
 
 /// Create an iterator over validated YAML documents from a reader with configurable options.
 ///
-/// Empty documents, untagged plain nulls, and `!!null` documents with a null spelling are skipped.
-/// `PropertySyntax::DockerComposeWithNulls` also skips interpolated nulls. Application-tagged
-/// roots, such as `!Variant null`, are deserialized and validated.
+/// By default, empty and null documents are skipped, including interpolated nulls with
+/// `PropertySyntax::DockerComposeWithNulls`. Set [`Options::skip_null_documents`] to `false`
+/// to deserialize and validate them. Application-tagged roots always reach the target type.
 ///
 /// Error recovery follows [`crate::read_with_options`]. After a syntax error,
 /// even a fragment of the failed document can pass validation and yield `Ok`.

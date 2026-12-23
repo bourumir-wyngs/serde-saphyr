@@ -22,6 +22,10 @@ const fn default_reject_tagged_field_names() -> bool {
     true
 }
 
+const fn default_skip_null_documents() -> bool {
+    true
+}
+
 /// Duplicate key handling policy for mappings.
 ///
 /// Except with [`Self::PassThrough`], YAML integer keys are compared by their
@@ -779,6 +783,21 @@ stays at zero."
     /// `per_document` and `per_document_counting`. Missing fields default to `all_content`.
     #[cfg_attr(feature = "serde_derived_types", serde(default))]
     pub budget_scope: EnforcingPolicy,
+
+    /// Skip empty and null documents in multi-document APIs (default: `true`).
+    ///
+    /// Set this to `false` to pass each document to the target type, including
+    /// explicit empty documents (`---`), plain nulls (`null`, `~`), and valid
+    /// `!!null` scalars. Use `Option<T>` to receive these as `None` in input order.
+    /// A target that rejects null reports a deserialization error.
+    ///
+    /// An empty or comment-only stream contains no documents in either mode.
+    /// This setting does not affect single-document APIs or nulls inside a document.
+    #[cfg_attr(
+        feature = "serde_derived_types",
+        serde(default = "default_skip_null_documents")
+    )]
+    pub skip_null_documents: bool,
 }
 
 #[cfg(feature = "include")]
@@ -1056,6 +1075,7 @@ impl Default for Options {
             local_tags_as_maps: false,
             block_scalar_indent_at_least_one: false,
             budget_scope: EnforcingPolicy::default(),
+            skip_null_documents: default_skip_null_documents(),
         }
     }
 }
@@ -1067,6 +1087,7 @@ impl std::fmt::Debug for Options {
         debug
             .field("budget", &self.budget)
             .field("budget_scope", &self.budget_scope)
+            .field("skip_null_documents", &self.skip_null_documents)
             .field("budget_report", &self.budget_report)
             .field(
                 "budget_report_cb",
@@ -1192,6 +1213,7 @@ mod tests {
         assert!(!opts.lowercase_radix_prefixes_only);
         assert!(!opts.strict_booleans);
         assert!(!opts.null_as_string);
+        assert!(opts.skip_null_documents);
         assert!(!opts.ignore_binary_tag_for_string);
         assert!(!opts.angle_conversions);
         assert!(!opts.no_schema);
@@ -1238,6 +1260,7 @@ mod tests {
         assert_eq!(fields.shift_remove("local_tags_as_maps"), Some(true.into()));
         fields.shift_remove("block_scalar_indent_at_least_one");
         fields.shift_remove("budget_scope");
+        fields.shift_remove("skip_null_documents");
 
         let sequence = serde_json::Value::Array(fields.values().cloned().collect());
         let restored: Options = serde_json::from_value(sequence).unwrap();
@@ -1319,12 +1342,34 @@ mod tests {
             Some(true.into()),
         );
         fields.shift_remove("budget_scope");
+        fields.shift_remove("skip_null_documents");
 
         let sequence = serde_json::Value::Array(fields.values().cloned().collect());
         let restored: Options = serde_json::from_value(sequence).unwrap();
         assert!(!restored.block_scalar_indent_at_least_one);
         assert!(restored.local_tags_as_maps);
         assert_eq!(restored.budget_scope, EnforcingPolicy::AllContent);
+    }
+
+    #[cfg(feature = "serde_derived_types")]
+    #[test]
+    fn skip_null_documents_round_trips_and_defaults_to_true_for_older_options() {
+        let opts = crate::options! {
+            budget_scope: EnforcingPolicy::PerDocumentCounting,
+            skip_null_documents: false,
+        };
+        let mut json = serde_json::to_value(opts).unwrap();
+        let restored: Options = serde_json::from_value(json.clone()).unwrap();
+        assert!(!restored.skip_null_documents);
+
+        let fields = json.as_object_mut().unwrap();
+        fields.shift_remove("skip_null_documents");
+        let sequence = serde_json::Value::Array(fields.values().cloned().collect());
+        for legacy in [json, sequence] {
+            let restored: Options = serde_json::from_value(legacy).unwrap();
+            assert!(restored.skip_null_documents);
+            assert_eq!(restored.budget_scope, EnforcingPolicy::PerDocumentCounting);
+        }
     }
 
     #[cfg(feature = "serde_derived_types")]
@@ -1409,6 +1454,7 @@ mod tests {
         assert!(debug_str.contains("budget_report_cb: \"none\""));
         assert!(debug_str.contains(&format!("emit_comments: {}", opts.emit_comments)));
         assert!(debug_str.contains("strict_indentation: false"));
+        assert!(debug_str.contains("skip_null_documents: true"));
         assert!(debug_str.contains("block_scalar_indent_at_least_one: false"));
         assert!(debug_str.contains("bom_inside_document_as_content: false"));
         assert!(debug_str.contains("reject_unsupported_tags: false"));

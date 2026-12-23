@@ -267,7 +267,8 @@ null, including Serde's buffering for untagged enums and flattened fields. A
 `serde_json::Value` object can use `"null"` as a key because its keys deserialize
 as strings. Null values inside it remain JSON null. Explicit `!!null` tags still
 reject string targets, and `no_schema: true` still requires quoting null-like
-strings. Multi-document APIs continue to skip untagged null documents.
+strings. Multi-document APIs skip untagged null documents by default, even
+with `null_as_string: true`. Set `skip_null_documents: false` to read them.
 
 <a name="yaml-changes-in-300"></a>
 
@@ -472,7 +473,7 @@ payload is empty or null-like. This includes former local type aliases such as
 `!null`. String, byte, reader, and validation APIs follow the same rule for
 local and global application tags.
 
-The multi-document null filter skips untagged null scalars, including those
+By default, multi-document APIs skip untagged null scalars, including those
 produced by `DockerComposeWithNulls` interpolation, and resolved standard-null scalars.
 
 For example, readers that treated `!null` as a type alias skipped `--- !null`.
@@ -804,8 +805,8 @@ The concept that “Rust code is the schema” naturally extends to implemented 
 Multiple documents can be deserialized into a `Vec<T>` with
 [`serde_saphyr::from_multiple`](https://docs.rs/serde-saphyr/latest/serde_saphyr/fn.from_multiple.html)
 for strings or `from_slice_multiple` for UTF-8 byte slices. Both support owned values and values
-that borrow from the input, with `_with_options` variants for custom options. Empty and null-like
-documents are skipped; other documents retain their input order.
+that borrow from the input, with `_with_options` variants for custom options. By default,
+these functions skip empty and null documents and keep the remaining values in input order.
 Use an enum to represent diverse documents while retaining strong typing on the Rust side.
  
 ```rust
@@ -858,6 +859,27 @@ The same collection support is available for `from_bytes_multiple` and both `_wi
 To process documents from a string one at a time, use `iter_from_str` or
 `iter_from_str_with_options`. Values can borrow from the original string even
 after the iterator advances or is dropped.
+
+By default, `next()` skips empty and null documents, even for `Option<T>`.
+Set `skip_null_documents: false` when document positions matter. Here the first
+document is explicitly empty, so the iterator returns `Some(Ok(None))` for it.
+The outer `None` means the stream has ended.
+
+```rust
+use serde_saphyr::{iter_from_str_with_options, options};
+
+let input = "---\n---\n42\n";
+let opts = options! { skip_null_documents: false };
+let mut docs = iter_from_str_with_options::<Option<u32>>(input, opts);
+assert!(matches!(docs.next(), Some(Ok(None))));
+assert!(matches!(docs.next(), Some(Ok(Some(42)))));
+assert!(docs.next().is_none());
+```
+
+The same option applies to collections, readers, and validation. Each document
+is deserialized into the requested type. For example, `u32` rejects a null
+document and `serde_json::Value` accepts it as `Value::Null`. Empty input and
+comments alone produce zero documents in either mode.
 
 Call `options.validate()?` before constructing a string or reader iterator
 to handle configuration errors immediately. Both iterators check options
@@ -1323,7 +1345,7 @@ represent `None`. Unknown selectors and invalid payloads produce the same
 errors as they do without the outer `Option`.
 
 Multi-document APIs retain application-tagged documents and pass them to the target
-deserializer; only untagged and standard-tagged null documents are skipped.
+deserializer. The default filter skips only untagged and standard-tagged null documents.
 
 Matching uses the resolved tag identity: `!<!timestamp>` is equivalent to the default
 `!timestamp`, whereas `!!timestamp` is the global YAML timestamp tag. `%TAG` directives

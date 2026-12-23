@@ -343,6 +343,8 @@ pub(crate) struct LiveEvents<'a> {
     /// Underlying streaming parser that produces raw events from the input.
     parser: GranitParser<'a>,
     stream_state: StreamState,
+    /// Root filtering for multi-document APIs only.
+    pub(super) skip_null_documents: bool,
     /// Original input string (for zero-copy borrowing). `None` for reader-based input.
     input: Option<&'a str>,
 
@@ -515,6 +517,7 @@ impl<'a> LiveEvents<'a> {
         let parser = granit_parser::Parser::with_options(input, parser_options);
         Self {
             stream_state: StreamState::Reading,
+            skip_null_documents: options.skip_null_documents,
             produced_any_in_doc: false,
             synthesized_null_emitted: false,
             parser: GranitParser::StreamParser(parser),
@@ -614,6 +617,7 @@ impl<'a> LiveEvents<'a> {
         let parser = create_parser_from_str(input, parser_options);
         Self {
             stream_state: StreamState::Reading,
+            skip_null_documents: options.skip_null_documents,
             produced_any_in_doc: false,
             synthesized_null_emitted: false,
             parser: GranitParser::StringParser(parser),
