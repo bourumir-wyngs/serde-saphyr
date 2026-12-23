@@ -5,8 +5,8 @@ use crate::buffered_input::{
 use crate::de::AliasLimits;
 use crate::input_source::{IncludeResolveError, IncludeResolver, InputSource, ResolvedInclude};
 use granit_parser::{
-    Event, Options as ParserOptions, Parser, ParserStack as GranitParserStack, ReplayParser,
-    ScanError, SourceId, Span, StrInput,
+    Event, Marker, Options as ParserOptions, Parser, ParserStack as GranitParserStack, ParserTrait,
+    ReplayParser, ScalarStyle, ScanError, SourceId, Span, StrInput,
 };
 #[cfg(test)]
 use std::rc::Rc;
@@ -40,6 +40,7 @@ pub struct ParserStack<'input> {
     active_ids: Vec<(usize, String)>,
     next_source_id: u32,
     current_source_id: u32,
+    pending_include_root: bool,
     pub(crate) resolved_sources: HashMap<u32, RecordedSource<'input>>,
 }
 impl<'input> ParserStack<'input> {
@@ -82,11 +83,13 @@ impl<'input> ParserStack<'input> {
             active_ids: Vec::new(),
             next_source_id: 1,
             current_source_id: 0,
+            pending_include_root: false,
             resolved_sources: HashMap::new(),
         }
     }
 
     pub(crate) fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
+        self.pending_include_root = false;
         // Attribute errors while seeking the next document to the root source.
         if let Some(root) = self.inner.source_ids().next().flatten() {
             self.current_source_id = u32::try_from(root.0).unwrap_or(0);
@@ -280,10 +283,7 @@ impl<'input> ParserStack<'input> {
         self.active_ids.push((active_depth, resolved.id));
         let name = resolved.name;
         match resolved.source {
-            InputSource::Text(mut s) => {
-                if s.trim().is_empty() {
-                    s = "~".to_string();
-                }
+            InputSource::Text(s) => {
                 let cursor = Cursor::new(s.as_bytes().to_vec());
                 let input = buffered_input_from_reader_with_limit_shared(
                     cursor,
@@ -292,6 +292,7 @@ impl<'input> ParserStack<'input> {
                 );
                 let parser = Parser::with_options(input, self.parser_options.clone());
                 self.push_stream_parser_with_snippet(parser, name, Some(Cow::Owned(s)), location);
+                self.pending_include_root = true;
             }
             InputSource::Reader(r) => {
                 let input = buffered_input_from_reader_with_limit_shared(
@@ -301,6 +302,7 @@ impl<'input> ParserStack<'input> {
                 );
                 let parser = Parser::with_options(input, self.parser_options.clone());
                 self.push_stream_parser_with_snippet(parser, name, None, location);
+                self.pending_include_root = true;
             }
             InputSource::AnchoredText { mut text, anchor } => {
                 let text_len = text.len();
@@ -787,6 +789,24 @@ fn collect_anchor_events_with_parser_options_and_state(
 impl<'input> Iterator for ParserStack<'input> {
     type Item = Result<(Event<'input>, Span), ScanError>;
     fn next(&mut self) -> Option<Self::Item> {
+        // Granit hides included stream boundaries. If it returns to the parent
+        // before yielding a node, supply the missing value and leave the parent
+        // event buffered. Leading comments alone do not fill the include slot.
+        if self.pending_include_root {
+            self.pending_include_root = false;
+            let depth = self.inner.depth();
+            if let Some(Ok((event, _))) = self.inner.peek() {
+                let is_node = event.is_node();
+                if self.inner.depth() < depth {
+                    self.sync_source_tracking(self.inner.depth());
+                    return Some(Ok((
+                        Event::new_scalar("~".into(), ScalarStyle::plain(), 0, None),
+                        Span::empty(Marker::new(0, 1, 0)),
+                    )));
+                }
+                self.pending_include_root = !is_node;
+            }
+        }
         let next = self.inner.next_sourced();
         self.current_source_id = next
             .as_ref()

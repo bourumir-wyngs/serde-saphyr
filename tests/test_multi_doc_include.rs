@@ -6,6 +6,65 @@ struct Root {
     foo: String,
 }
 
+fn include_options() -> serde_saphyr::Options {
+    use serde_saphyr::{InputSource, ResolvedInclude};
+
+    serde_saphyr::options! {}.with_include_resolver(|req| {
+        let source = match req.spec {
+            "x" => InputSource::from_string("# c".to_owned()),
+            "reader" => InputSource::from_reader(b"  # a\r\n# b\r\n".as_slice()),
+            "empty" => InputSource::from_reader(b"".as_slice()),
+            "blank" => InputSource::from_string("  \n".to_owned()),
+            "nested" => InputSource::from_string("!include x".to_owned()),
+            "value" => InputSource::from_reader(b"# c\n3\n".as_slice()),
+            _ => panic!("unexpected include: {}", req.spec),
+        };
+        Ok(ResolvedInclude::new(req.spec, req.spec, source))
+    })
+}
+
+#[test]
+fn comment_only_include_preserves_the_first_document() {
+    for name in ["x", "reader", "empty", "blank", "nested"] {
+        let yaml = format!("--- !include {name}\n--- 1\n");
+        let error = serde_saphyr::from_str_with_options::<Option<u32>>(&yaml, include_options())
+            .unwrap_err();
+        assert!(matches!(
+            error.without_snippet(),
+            serde_saphyr::Error::MultipleDocuments { .. }
+        ));
+    }
+}
+
+#[test]
+fn comment_only_include_reports_type_errors_in_the_child() {
+    let error = serde_saphyr::from_str_with_options::<u32>("!include x", include_options())
+        .unwrap_err();
+    assert_eq!(error.location().unwrap().source_id(), 2);
+}
+
+#[test]
+fn comment_only_include_preserves_sequence_and_mapping_positions() {
+    use serde_saphyr::from_str_with_options;
+
+    let yaml = "- !include x\n- 2\n- !include reader\n- !include value\n";
+    let values: Vec<Option<u32>> = from_str_with_options(yaml, include_options()).unwrap();
+    assert_eq!(values, [None, Some(2), None, Some(3)]);
+
+    let yaml = "a: !include x\nb: 2\n";
+    let map: serde_json::Value = from_str_with_options(yaml, include_options()).unwrap();
+    assert_eq!(map, serde_json::json!({"a": null, "b": 2}));
+}
+
+#[test]
+fn comment_only_include_keeps_its_anchor_with_comments_disabled() {
+    let mut options = include_options();
+    options.emit_comments = false;
+    let yaml = "- &a !include x\n- 2\n- *a\n";
+    let values: Vec<Option<u32>> = serde_saphyr::from_str_with_options(yaml, options).unwrap();
+    assert_eq!(values, [None, Some(2), None]);
+}
+
 #[test]
 fn test_multi_doc_include() {
     let yaml = "foo: !include multi.yaml\n";

@@ -9,6 +9,10 @@
 - Fixed document iterators losing later documents after an alias error or
   an indentation error on a mapping key. An alias that never starts replay
   no longer causes a later `<<` value to count as a merge key.
+- Fixed `!include` losing a document, sequence element, or mapping value when
+  the included file contained only comments. Empty and comment-only inputs now
+  produce one null for both text and reader sources. The reader byte limit
+  now counts the original blank input instead of a replacement `~`.
 - String and reader snippets now count LF, CRLF, and lone CR line breaks
   consistently, including when the reader buffer splits a CRLF pair.
   Reader snippets use decoded text so UTF-16LE and UTF-16BE diagnostics
