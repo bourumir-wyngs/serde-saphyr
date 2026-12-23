@@ -791,8 +791,12 @@ stays at zero."
     /// `!!null` scalars. Use `Option<T>` to receive these as `None` in input order.
     /// A target that rejects null reports a deserialization error.
     ///
-    /// An empty or comment-only stream contains no documents in either mode.
+    /// An empty or comment-only top-level stream contains no documents in either mode.
     /// This setting does not affect single-document APIs or nulls inside a document.
+    ///
+    /// Root `!include` expansion runs before this filter. Without the
+    /// [fix for comment-only includes](https://github.com/bourumir-wyngs/serde-saphyr/pull/337),
+    /// a comment-only include can disappear even when this setting is `false`.
     #[cfg_attr(
         feature = "serde_derived_types",
         serde(default = "default_skip_null_documents")

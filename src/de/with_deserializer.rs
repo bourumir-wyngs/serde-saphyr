@@ -97,8 +97,8 @@ pub(super) fn deserialize_document_root<'de, 'e, T>(
             f,
         );
     }
-    // Only a stream with no documents synthesizes a null at EOF. An explicit
-    // empty document has a real scalar event and must reach the target type.
+    // Discard the fallback null synthesized at EOF if no content event arrived.
+    // An explicit empty document has its own scalar and must reach the target.
     if src.take_empty_stream()? {
         return Ok(None);
     }

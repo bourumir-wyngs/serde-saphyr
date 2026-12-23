@@ -350,7 +350,7 @@ pub(crate) struct LiveEvents<'a> {
 
     /// Whether any content event has been produced in the current stream.
     produced_any_in_doc: bool,
-    /// Whether we emitted a synthetic null scalar for a stream with no documents.
+    /// Whether we emitted a fallback null at EOF after seeing no content events.
     synthesized_null_emitted: bool,
     /// Single-item lookahead buffer (peeked event not yet consumed).
     look: Option<Ev<'a>>,
@@ -1460,7 +1460,7 @@ impl<'a> LiveEvents<'a> {
             }
         }
 
-        // True EOF without any content events means a stream with no documents.
+        // Supply a fallback null at EOF if no content event reached us.
         // Explicit empty documents already produce a scalar in the parser.
         if !self.produced_any_in_doc {
             let ev = Ev::Scalar {

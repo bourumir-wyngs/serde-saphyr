@@ -58,6 +58,29 @@ fn target_type_decides_how_to_handle_a_retained_null() {
     assert_eq!(words, ["null", "~"]);
 }
 
+#[cfg(feature = "include")]
+#[test]
+fn root_includes_keep_null_document_positions() {
+    use serde_saphyr::{InputSource, ResolvedInclude};
+
+    let yaml = "--- !include x\n--- 1\n";
+    for content in ["", "  \n", "---", "null", "~"] {
+        let opts = keep_nulls().with_include_resolver(move |req| {
+            let source = InputSource::from_string(content.to_owned());
+            Ok(ResolvedInclude::new(req.spec, req.spec, source))
+        });
+        let mut reader = yaml.as_bytes();
+        let results = [
+            from_multiple_with_options::<Option<u32>>(yaml, opts.clone()),
+            iter_from_str_with_options::<Option<u32>>(yaml, opts.clone()).collect(),
+            read_with_options::<_, Option<u32>>(&mut reader, opts).collect(),
+        ];
+        for result in results {
+            assert_eq!(result.unwrap(), [None, Some(1)], "include: {content:?}");
+        }
+    }
+}
+
 #[test]
 fn single_document_apis_still_reject_extra_documents() {
     let error = serde_saphyr::from_str_with_options::<Option<u32>>("null\n--- 42", keep_nulls())
