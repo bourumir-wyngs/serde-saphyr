@@ -378,3 +378,31 @@ fn node_with_unique_unshared_and_present_weak() {
         yaml
     );
 }
+
+#[test]
+fn directly_nested_anchor_wrappers_share_one_anchor() {
+    #[derive(Clone, Serialize)]
+    struct Shared(RcAnchor<Vec<i32>>);
+
+    let inner = Shared(RcAnchor(Rc::new(vec![1, 2])));
+    let outer = RcAnchor(Rc::new(inner.clone()));
+
+    // Both wrappers describe the same node, which can carry only one anchor.
+    let yaml = to_string(&(outer.clone(), outer, inner)).unwrap();
+    assert_eq!(yaml, "- &a1\n  - 1\n  - 2\n- *a1\n- *a1\n");
+    let decoded: Vec<Vec<i32>> = from_str(&yaml).unwrap();
+    assert_eq!(decoded, vec![vec![1, 2]; 3]);
+}
+
+#[test]
+fn anchor_wrapper_around_an_alias_does_not_anchor_the_next_node() {
+    #[derive(Clone, Serialize)]
+    struct Shared(RcAnchor<String>);
+
+    let inner = Shared(RcAnchor(Rc::new("x".to_owned())));
+    let outer = RcAnchor(Rc::new(inner.clone()));
+
+    let yaml = to_string(&(inner.0, outer.clone(), RcAnchor(Rc::new("y")), outer)).unwrap();
+    let decoded: Vec<String> = from_str(&yaml).unwrap();
+    assert_eq!(decoded, ["x", "x", "y", "x"], "{yaml}");
+}
