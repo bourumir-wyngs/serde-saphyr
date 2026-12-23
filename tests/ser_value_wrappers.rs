@@ -1,9 +1,11 @@
 #![cfg(all(feature = "serialize", feature = "deserialize"))]
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 #[cfg(feature = "comments")]
 use serde_saphyr::Commented;
-use serde_saphyr::{FlowSeq, SpaceAfter, to_string};
+use serde_saphyr::{FlowMap, FlowSeq, SpaceAfter, to_string};
 
 #[test]
 #[cfg(feature = "comments")]
@@ -179,4 +181,43 @@ fn serialize_commented() {
     })
     .unwrap();
     assert!(s.contains("# a comment") || s.contains("comment"));
+}
+
+#[test]
+fn flow_hint_on_a_none_does_not_affect_the_next_field() {
+    #[derive(Serialize)]
+    struct Config {
+        ports: FlowSeq<Option<Vec<u16>>>,
+        hosts: Vec<&'static str>,
+        limits: FlowMap<Option<BTreeMap<&'static str, u16>>>,
+        labels: BTreeMap<&'static str, u16>,
+    }
+
+    let yaml = to_string(&Config {
+        ports: FlowSeq(None),
+        hosts: vec!["a", "b"],
+        limits: FlowMap(None),
+        labels: BTreeMap::from([("x", 1)]),
+    })
+    .unwrap();
+    assert_eq!(
+        yaml,
+        "ports: null\nhosts:\n- a\n- b\nlimits: null\nlabels:\n  x: 1\n"
+    );
+}
+
+#[test]
+fn flow_hint_of_nested_flow_collections_does_not_affect_the_next_field() {
+    #[derive(Serialize)]
+    struct Doc {
+        rows: FlowSeq<Vec<FlowSeq<Vec<i32>>>>,
+        list: Vec<i32>,
+    }
+
+    let yaml = to_string(&Doc {
+        rows: FlowSeq(vec![FlowSeq(vec![1, 2]), FlowSeq(vec![3])]),
+        list: vec![5],
+    })
+    .unwrap();
+    assert_eq!(yaml, "rows: [[1, 2], [3]]\nlist:\n- 5\n");
 }
