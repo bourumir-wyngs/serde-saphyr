@@ -138,7 +138,10 @@ macro_rules! validation_tests {
                 opts.skip_null_documents = false;
                 opts.null_as_string = true;
                 for result in streams::<Scalar>("null\n--- kept\n", opts) {
-                    assert_eq!(result.unwrap(), [Scalar("null".into()), Scalar("kept".into())]);
+                    assert_eq!(
+                        result.unwrap(),
+                        [Scalar("null".into()), Scalar("kept".into())]
+                    );
                 }
             }
 

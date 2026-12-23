@@ -38,8 +38,8 @@ fn comment_only_include_preserves_the_first_document() {
 
 #[test]
 fn comment_only_include_reports_type_errors_in_the_child() {
-    let error = serde_saphyr::from_str_with_options::<u32>("!include x", include_options())
-        .unwrap_err();
+    let error =
+        serde_saphyr::from_str_with_options::<u32>("!include x", include_options()).unwrap_err();
     assert_eq!(error.location().unwrap().source_id(), 2);
 }
 
