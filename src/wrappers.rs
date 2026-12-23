@@ -86,9 +86,8 @@ pub struct SingleQuoted<T>(pub T);
 /// // The output will have an empty line after "first: 1"
 /// # }
 /// ```
-/// **Important:** Avoid using this wrapper with `LitStr`/`LitString` as it may add the empty
-/// line to the string content. For `FoldStr`/`FoldString` and other YAML values
-/// (e.g. `key: value`, quoted scalars), the extra empty line is cosmetic.
+/// The empty line is cosmetic and never becomes part of the value: it is omitted after a block
+/// scalar that keeps its trailing line breaks (`|+`), where it would extend the string.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpaceAfter<T>(pub T);
 

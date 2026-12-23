@@ -518,6 +518,9 @@ struct SerializerState {
     pending_layout: PendingLayout,
     /// Whether the last serialized value was a block collection.
     last_value_was_block: bool,
+    /// Whether the output ends with a block scalar using keep chomping (`|+`), where a
+    /// following blank line would become part of the string.
+    ends_with_keep_scalar: bool,
     /// Depth captured for the node immediately following a sequence dash.
     after_dash_depth: Option<usize>,
     /// Current block-map depth for aligning sequences below mapping keys.
@@ -543,6 +546,7 @@ impl Default for SerializerState {
             pending_inline_comment: None,
             pending_layout: PendingLayout::default(),
             last_value_was_block: false,
+            ends_with_keep_scalar: false,
             after_dash_depth: None,
             current_map_depth: None,
             current_map_key_column: None,
@@ -863,6 +867,7 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
 
     #[inline]
     fn write_indent_spaces(&mut self, depth: usize) -> Result<()> {
+        self.state.ends_with_keep_scalar = false;
         let spaces = checked_indentation(self.settings.indent_step, depth)?;
         for _ in 0..spaces {
             self.out.write_char(' ')?;
@@ -1491,6 +1496,8 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
                             }
                         }
                     }
+                    self.state.ends_with_keep_scalar =
+                        trailing_nl >= 2 || (content.is_empty() && trailing_nl == 1);
                 }
                 StrStyle::Folded => {
                     // Write block scalar header: > or >N with optional chomp indicator
@@ -1676,7 +1683,7 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             NAME_SPACE_AFTER => {
                 // Serialize the value, then emit an empty line after (only in block style).
                 let result = value.serialize(&mut *self);
-                if self.state.in_flow == 0 {
+                if self.state.in_flow == 0 && !self.state.ends_with_keep_scalar {
                     // Emit an extra blank line after the value
                     self.newline()?;
                 }
