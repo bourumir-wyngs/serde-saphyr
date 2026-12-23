@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added `Options::skip_null_documents`. Multi-document APIs still skip empty and
+  null documents by default. Set it to `false` to preserve their positions and
+  deserialize them into the requested type, for example as `None` for `Option<T>`.
 - Added `iter_from_str` and `iter_from_str_with_options` to deserialize YAML
   documents one at a time while borrowing from the original string.
 - Made `Options::validate()` public so callers can check settings before

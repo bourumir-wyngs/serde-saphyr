@@ -132,6 +132,16 @@ macro_rules! validation_tests {
                 }
             }
 
+            #[test]
+            fn retained_nulls_reach_the_validation_target() {
+                let mut opts = options();
+                opts.skip_null_documents = false;
+                opts.null_as_string = true;
+                for result in streams::<Scalar>("null\n--- kept\n", opts) {
+                    assert_eq!(result.unwrap(), [Scalar("null".into()), Scalar("kept".into())]);
+                }
+            }
+
             #[rstest]
             #[case::literal("!Maybe null")]
             #[case::missing("!Maybe $MISSING")]

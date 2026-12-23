@@ -343,12 +343,14 @@ pub(crate) struct LiveEvents<'a> {
     /// Underlying streaming parser that produces raw events from the input.
     parser: GranitParser<'a>,
     stream_state: StreamState,
+    /// Root filtering for multi-document APIs only.
+    pub(super) skip_null_documents: bool,
     /// Original input string (for zero-copy borrowing). `None` for reader-based input.
     input: Option<&'a str>,
 
     /// Whether any content event has been produced in the current stream.
     produced_any_in_doc: bool,
-    /// Whether we emitted a synthetic null scalar for a stream with no documents.
+    /// Whether we emitted a fallback null at EOF after seeing no content events.
     synthesized_null_emitted: bool,
     /// Single-item lookahead buffer (peeked event not yet consumed).
     look: Option<Ev<'a>>,
@@ -515,6 +517,7 @@ impl<'a> LiveEvents<'a> {
         let parser = granit_parser::Parser::with_options(input, parser_options);
         Self {
             stream_state: StreamState::Reading,
+            skip_null_documents: options.skip_null_documents,
             produced_any_in_doc: false,
             synthesized_null_emitted: false,
             parser: GranitParser::StreamParser(parser),
@@ -614,6 +617,7 @@ impl<'a> LiveEvents<'a> {
         let parser = create_parser_from_str(input, parser_options);
         Self {
             stream_state: StreamState::Reading,
+            skip_null_documents: options.skip_null_documents,
             produced_any_in_doc: false,
             synthesized_null_emitted: false,
             parser: GranitParser::StringParser(parser),
@@ -1456,7 +1460,7 @@ impl<'a> LiveEvents<'a> {
             }
         }
 
-        // True EOF without any content events means a stream with no documents.
+        // Supply a fallback null at EOF if no content event reached us.
         // Explicit empty documents already produce a scalar in the parser.
         if !self.produced_any_in_doc {
             let ev = Ev::Scalar {

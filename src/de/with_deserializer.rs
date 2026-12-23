@@ -82,12 +82,35 @@ where
     })
 }
 
-/// Deserialize one stream document, returning `None` when its root is null.
+/// Apply the stream's null policy before deserializing a document root.
+///
+/// `src` supplies events, `cfg` configures the deserializer, and `f` reads the root.
+/// The outer `None` means the document was skipped, even when `T` is itself optional.
+pub(super) fn deserialize_document_root<'de, 'e, T>(
+    src: &'e mut LiveEvents<'de>,
+    cfg: Cfg,
+    f: impl FnOnce(YamlDeserializer<'de, 'e>) -> Result<T, Error>,
+) -> Result<Option<T>, Error> {
+    if src.skip_null_documents {
+        return super::deserializer::with_root_redaction_unless_null(
+            YamlDeserializer::new(src, cfg),
+            f,
+        );
+    }
+    // Discard the fallback null synthesized at EOF if no content event arrived.
+    // An explicit empty document has its own scalar and must reach the target.
+    if src.take_empty_stream()? {
+        return Ok(None);
+    }
+    super::with_root_redaction(YamlDeserializer::new(src, cfg), f).map(Some)
+}
+
+/// Deserialize one stream document, returning `None` for a skipped root.
 /// Keeps deserialization, error wrapping, and budget finalization within the document scope.
-pub(crate) fn deserialize_document_unless_null<'de, R, F, W>(
+pub(crate) fn deserialize_stream_document<'de, R, F, W>(
     src: &mut LiveEvents<'de>, // Event source positioned at the document's root.
     cfg: Cfg,                  // Deserialization policies.
-    f: F,                      // Callback for non-null documents.
+    f: F,                      // Callback for retained documents.
     wrap_err: W,               // Attaches source context to errors.
 ) -> Result<Option<R>, Error>
 where
@@ -97,10 +120,7 @@ where
     run_with_document_scope(
         src,
         |src| {
-            let value = super::deserializer::with_root_redaction_unless_null(
-                YamlDeserializer::new(src, cfg),
-                f,
-            )?;
+            let value = deserialize_document_root(src, cfg, f)?;
             src.finish_root_include()?;
             Ok(value)
         },
