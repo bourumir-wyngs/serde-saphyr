@@ -1359,7 +1359,10 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
                 }
             }
         }
-        if let Some(pending_style) = self.state.pending_str_style.take() {
+        // Block scalars cannot appear inside flow collections, so an explicit
+        // `LitStr`/`FoldStr` request falls back to a plain or quoted scalar there.
+        let pending_style = self.state.pending_str_style.take();
+        if let Some(pending_style) = pending_style.filter(|_| self.state.in_flow == 0) {
             let (style, from_auto) = pending_style.into_parts();
             if !is_block_scalar_content_safe(v) {
                 self.write_space_if_pending()?;

@@ -1,7 +1,9 @@
 #![cfg(all(feature = "serialize", feature = "deserialize"))]
 
 use serde_json::{Value, json};
-use serde_saphyr::{FoldStr, FoldString, LitStr, LitString, to_string, to_string_with_options};
+use serde_saphyr::{
+    FlowMap, FlowSeq, FoldStr, FoldString, LitStr, LitString, to_string, to_string_with_options,
+};
 
 #[rstest::rstest]
 #[case::mapping(json!({"text": "\talpha\nbeta"}), "text: |2-\n  \talpha\n  beta\n")]
@@ -372,4 +374,25 @@ fn block_scalar_indicator_in_variant_after_dash_round_trips() {
             assert_eq!(back, nested, "indent_step {indent_step}:\n{yaml}");
         }
     }
+}
+
+#[test]
+fn block_string_wrappers_inside_flow_collections_are_not_block_scalars() {
+    let long = "word ".repeat(10) + "end";
+    let yaml = to_string(&FlowSeq(vec![LitStr("a"), LitStr("b, c\nd\n"), LitStr("")])).unwrap();
+    assert_eq!(yaml, "[a, \"b, c\\nd\\n\", \"\"]\n");
+    assert_eq!(
+        serde_saphyr::from_str::<Vec<String>>(&yaml).unwrap(),
+        ["a", "b, c\nd\n", ""]
+    );
+
+    let yaml = to_string(&FlowSeq(vec![FoldStr(&long), FoldStr("x\ny")])).unwrap();
+    assert_eq!(yaml, format!("[{long}, \"x\\ny\"]\n"));
+    assert_eq!(
+        serde_saphyr::from_str::<Vec<String>>(&yaml).unwrap(),
+        [long.as_str(), "x\ny"]
+    );
+
+    let map = FlowMap(std::collections::BTreeMap::from([("k", LitStr("v"))]));
+    assert_eq!(to_string(&map).unwrap(), "{k: v}\n");
 }
