@@ -203,3 +203,38 @@ fn space_after_with_string() {
         "Expected blank line after string, got:\n{yaml}"
     );
 }
+
+#[test]
+fn space_after_does_not_extend_strings_with_kept_trailing_newlines() {
+    #[derive(Debug, Deserialize, PartialEq, Serialize)]
+    struct Config {
+        first: SpaceAfter<String>,
+        second: i32,
+    }
+
+    for text in ["\n", "a\n\n", "a\nb\n\n\n"] {
+        let config = Config {
+            first: SpaceAfter(text.to_owned()),
+            second: 2,
+        };
+        let yaml = to_string(&config).unwrap();
+        assert_eq!(from_str::<Config>(&yaml).unwrap(), config, "{yaml}");
+    }
+
+    // Clip and strip chomping ignore the blank line, so it is still written.
+    let config = Config {
+        first: SpaceAfter("a\nb\n".to_owned()),
+        second: 2,
+    };
+    let yaml = to_string(&config).unwrap();
+    assert_eq!(yaml, "first: |\n  a\n  b\n\nsecond: 2\n");
+    assert_eq!(from_str::<Config>(&yaml).unwrap(), config);
+}
+
+#[test]
+fn space_after_is_still_written_after_a_later_node() {
+    let value = SpaceAfter(vec!["a\n\n".to_owned(), "b".to_owned()]);
+    let yaml = to_string(&value).unwrap();
+    assert!(yaml.ends_with("- b\n\n"), "{yaml:?}");
+    assert_eq!(from_str::<Vec<String>>(&yaml).unwrap(), value.0);
+}
