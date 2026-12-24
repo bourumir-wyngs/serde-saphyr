@@ -29,7 +29,7 @@ use super::quoting::{
 use super::{
     Error, NAME_DOUBLE_QUOTED, NAME_FLOW_MAP, NAME_FLOW_SEQ, NAME_NULLABLE_TILDE,
     NAME_SINGLE_QUOTED, NAME_SPACE_AFTER, NAME_TUPLE_ANCHOR, NAME_TUPLE_TAGGED, NAME_TUPLE_WEAK,
-    Result, checked_depth_add, checked_indentation, wrapping, zmij_format,
+    Result, checked_column_after_dash, checked_depth_add, checked_indentation, wrapping, zmij_format,
 };
 
 // ------------------------------------------------------------
@@ -832,6 +832,12 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
             return Ok((id, fresh));
         };
         if let Some(&id) = self.anchors.by_ptr.get(&ptr) {
+            // A transparent cycle has no node on which to emit the first anchor.
+            // After a collection header is written, pending_id is already clear
+            // and a back-reference to that collection is a valid alias.
+            if id == outer {
+                return Err(Error::custom("anchor refers to itself before its definition"));
+            }
             // The node is an alias: let the outer identities refer to the same anchor.
             self.anchors.pending_id = None;
             for outer_ptr in self.anchors.pending_ptrs.drain(..) {
@@ -1212,14 +1218,13 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
     /// Open an externally tagged enum variant with data inside a flow collection.
     ///
     /// Writes `{Variant: `. The caller emits the payload in flow style and closes the brace.
-    /// The braces are required: a bare `Variant: payload` pair is only allowed as an entry of a flow sequence.
+    /// A bare pair would only work in a flow sequence without node properties.
     fn begin_flow_variant(&mut self, variant: &str) -> Result<()> {
         self.write_space_if_pending()?;
         self.write_scalar_prefix_if_anchor()?;
         self.out.write_char('{')?;
-        self.write_key_scalar(variant)?;
-        self.out.write_str(": ")?;
-        Ok(())
+        let text = scalar_key_to_string(variant, self.settings.yaml_12)?;
+        compound::write_flow_key(self.out, &text)
     }
 
     /// Temporarily mark that we are inside a flow container while running `f`.
@@ -1853,7 +1858,7 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             let key_column = if anchor_broke_line {
                 None
             } else {
-                Some(checked_indentation(self.settings.indent_step, d)? + 2)
+                Some(checked_column_after_dash(self.settings.indent_step, d)?)
             };
             let prev_key_column =
                 std::mem::replace(&mut self.state.current_map_key_column, key_column);

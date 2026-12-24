@@ -287,7 +287,18 @@ fn empty_collections_after_block_fields_in_struct_variants_round_trip() {
     );
     assert_eq!(serde_saphyr::from_str::<Task>(&yaml).unwrap(), task);
 
-    let yaml = to_string(&vec![task]).unwrap();
+    let tasks = vec![
+        task,
+        Task::Run {
+            args: Vec::new(),
+            env: vec!["debug".to_owned()],
+            labels: BTreeMap::new(),
+            retries: 1,
+        },
+    ];
+    let yaml = to_string(&tasks).unwrap();
+    assert!(yaml.contains("- debug\n    labels: {}\n"), "{yaml}");
     let decoded: Vec<Task> = serde_saphyr::from_str(&yaml).unwrap();
+    assert_eq!(decoded, tasks);
     assert_eq!(to_string(&decoded).unwrap(), yaml);
 }

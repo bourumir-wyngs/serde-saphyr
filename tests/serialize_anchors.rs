@@ -406,3 +406,69 @@ fn anchor_wrapper_around_an_alias_does_not_anchor_the_next_node() {
     let decoded: Vec<String> = from_str(&yaml).unwrap();
     assert_eq!(decoded, ["x", "x", "y", "x"], "{yaml}");
 }
+
+#[test]
+fn nested_strong_anchors_share_the_outer_allocation_on_readback() {
+    type Local = RcAnchor<RcAnchor<String>>;
+    type Shared = ArcAnchor<ArcAnchor<String>>;
+
+    let local = RcAnchor::wrapping(RcAnchor::wrapping("local".to_owned()));
+    let shared = ArcAnchor::wrapping(ArcAnchor::wrapping("shared".to_owned()));
+    let yaml = to_string(&(&local, &local, &shared, &shared)).unwrap();
+    let (a, b, c, d): (Local, Local, Shared, Shared) = from_str(&yaml).unwrap();
+    assert_eq!(a.0.as_ref().0.as_str(), "local");
+    assert_eq!(c.0.as_ref().0.as_str(), "shared");
+    assert!(Rc::ptr_eq(&a.0, &b.0));
+    assert!(Arc::ptr_eq(&c.0, &d.0));
+}
+
+#[test]
+fn nested_claims_do_not_hide_child_anchors_or_incompatible_aliases() {
+    type Items = RcAnchor<RcAnchor<Vec<RcAnchor<u32>>>>;
+    let items: Items = from_str("&outer [&child 42, *child]").unwrap();
+    assert!(Rc::ptr_eq(&items[0].0, &items[1].0));
+
+    type Nested = RcAnchor<RcAnchor<u32>>;
+    let err = from_str::<(Nested, RcAnchor<u32>)>("[&a 42, *a]").unwrap_err();
+    assert!(err.to_string().contains("incompatible Rc type"), "{err}");
+}
+
+#[test]
+fn nested_weak_anchors_reuse_custom_names() {
+    let local = RcAnchor::wrapping("local");
+    let shared = ArcAnchor::wrapping("shared");
+    let a = RcAnchor::wrapping(RcWeakAnchor::from(&local));
+    let b = ArcAnchor::wrapping(ArcWeakAnchor::from(&shared));
+    let options = serde_saphyr::ser_options! {
+        anchor_generator: Some(|id| format!("node{id}")),
+    };
+    let yaml = serde_saphyr::to_string_with_options(&(&a, &local, &b, &shared), options).unwrap();
+    assert_eq!(yaml, "- &node1 local\n- *node1\n- &node2 shared\n- *node2\n");
+}
+
+#[test]
+fn a_transparent_cycle_cannot_define_its_own_anchor() {
+    use serde_saphyr::{RcRecursion, RcRecursive};
+    use std::cell::RefCell;
+
+    #[derive(Serialize)]
+    struct Loop(RcRecursion<Loop>);
+
+    let root = RcRecursive(Rc::new_cyclic(|weak| {
+        RefCell::new(Some(Loop(RcRecursion(weak.clone()))))
+    }));
+    let err = to_string(&root).unwrap_err();
+    assert!(err.to_string().contains("before its definition"), "{err}");
+
+    #[derive(Serialize)]
+    struct Node {
+        next: RcRecursion<Node>,
+    }
+
+    let node = RcRecursive(Rc::new_cyclic(|weak| {
+        RefCell::new(Some(Node {
+            next: RcRecursion(weak.clone()),
+        }))
+    }));
+    assert_eq!(to_string(&node).unwrap(), "&a1\nnext: *a1\n");
+}

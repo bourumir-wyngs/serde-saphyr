@@ -221,3 +221,22 @@ fn flow_hint_of_nested_flow_collections_does_not_affect_the_next_field() {
     .unwrap();
     assert_eq!(yaml, "rows: [[1, 2], [3]]\nlist:\n- 5\n");
 }
+
+#[test]
+fn unused_flow_hint_does_not_change_a_keep_scalar_in_the_next_field() {
+    #[derive(Debug, PartialEq, serde::Deserialize, Serialize)]
+    struct Doc {
+        first: FlowSeq<Option<Vec<u8>>>,
+        second: Vec<SpaceAfter<String>>,
+        last: u8,
+    }
+
+    let doc = Doc {
+        first: FlowSeq(None),
+        second: vec![SpaceAfter("a\n\n".to_owned())],
+        last: 1,
+    };
+    let yaml = to_string(&doc).unwrap();
+    assert_eq!(yaml, "first: null\nsecond:\n- |+\n  a\n\nlast: 1\n");
+    assert_eq!(serde_saphyr::from_str::<Doc>(&yaml).unwrap(), doc);
+}

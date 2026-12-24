@@ -232,6 +232,14 @@ fn space_after_does_not_extend_strings_with_kept_trailing_newlines() {
 }
 
 #[test]
+fn space_after_preserves_a_final_keep_scalar_in_a_sequence() {
+    let value = SpaceAfter(vec!["first".to_owned(), "last\n\n".to_owned()]);
+    let yaml = to_string(&value).unwrap();
+    assert_eq!(yaml, "- first\n- |+\n  last\n\n");
+    assert_eq!(from_str::<Vec<String>>(&yaml).unwrap(), value.0);
+}
+
+#[test]
 fn space_after_is_still_written_after_a_later_node() {
     let value = SpaceAfter(vec!["a\n\n".to_owned(), "b".to_owned()]);
     let yaml = to_string(&value).unwrap();

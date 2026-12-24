@@ -286,6 +286,10 @@ pub struct YamlDeserializer<'de, 'e> {
     map_kind: MapKind,
     /// True when the recorded key node was exactly an empty mapping (`MapStart` followed by `MapEnd`).
     key_empty_map_node: bool,
+    /// Only the outermost strong wrapper of each kind owns this node's identity.
+    /// A child node starts with fresh claims, even when replaying an alias.
+    rc_claimed: bool,
+    arc_claimed: bool,
     /// Comments associated with a mapping key or sequence item.
     pub(super) pending_comments: Vec<Cow<'de, str>>,
     /// Same-line comments after a mapping key separator (`key:`).
@@ -900,6 +904,8 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             in_key: false,
             map_kind: MapKind::Map,
             key_empty_map_node: false,
+            rc_claimed: false,
+            arc_claimed: false,
             pending_comments: Vec::new(),
             pending_value_separator_comments: Vec::new(),
             pending_value_comments: Vec::new(),
@@ -982,6 +988,8 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
     /// Pass along any comments the wrapper did not claim and stay on the same path.
     pub(super) fn wrapped_value(&mut self) -> YamlDeserializer<'de, '_> {
         YamlDeserializer {
+            rc_claimed: self.rc_claimed,
+            arc_claimed: self.arc_claimed,
             pending_comments: std::mem::take(&mut self.pending_comments),
             pending_value_separator_comments: std::mem::take(
                 &mut self.pending_value_separator_comments,
@@ -1820,14 +1828,19 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             #[cfg(feature = "comments")]
             "__yaml_commented" => commented_deser::deserialize_yaml_commented(self, visitor),
             "__yaml_tagged" => tagged_deser::deserialize_yaml_tagged(self, visitor),
-            "__yaml_rc_anchor" => {
+            // A second transparent wrapper would claim the very same event as
+            // a recursive reference. Treat it as an ordinary newtype below,
+            // including the depth check, and share the outer allocation.
+            "__yaml_rc_anchor" if !self.rc_claimed => {
                 let anchor = self.peek_anchor_id()?;
+                self.rc_claimed = true;
                 anchor_store::with_anchor_context(AnchorKind::Rc, anchor, || {
                     visitor.visit_newtype_struct(self)
                 })
             }
-            "__yaml_arc_anchor" => {
+            "__yaml_arc_anchor" if !self.arc_claimed => {
                 let anchor = self.peek_anchor_id()?;
+                self.arc_claimed = true;
                 anchor_store::with_anchor_context(AnchorKind::Arc, anchor, || {
                     visitor.visit_newtype_struct(self)
                 })
@@ -2353,17 +2366,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 }
 
                 let de = YamlDeserializer::<'de2, '_> {
-                    ev: &mut replay,
-                    cfg: self.cfg,
                     in_key: true,
-                    map_kind: MapKind::Map,
                     key_empty_map_node: kemn,
-                    pending_comments: Vec::new(),
-                    pending_value_separator_comments: Vec::new(),
-                    pending_value_comments: Vec::new(),
-
-                    #[cfg(feature = "path_map")]
-                    path_recorder: None,
+                    ..YamlDeserializer::new(&mut replay, self.cfg)
                 };
                 seed.deserialize(de).map_err(|e| {
                     if e.location().is_none() {

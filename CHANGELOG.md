@@ -73,6 +73,30 @@
   struct from deserializing under the default `Reject` policy. `RejectAlways`
   and `Strict` still reject non-finite floats in ignored fields.
 
+### YAML serialization
+
+- Fixed empty collections following block values in enum struct variants
+  ([#338](https://github.com/bourumir-wyngs/serde-saphyr/pull/338)) and alignment
+  of explicit mapping keys at custom indentation widths
+  ([#341](https://github.com/bourumir-wyngs/serde-saphyr/pull/341)).
+- Enum variants with data now use braced mappings in flow collections, including
+  `[{New: 1}]` where `[New: 1]` was previously emitted. Long variant names in flow
+  collections use explicit keys when needed
+  ([#339](https://github.com/bourumir-wyngs/serde-saphyr/pull/339)).
+- Literal and folded string wrappers use plain or quoted strings inside flow
+  collections ([#340](https://github.com/bourumir-wyngs/serde-saphyr/pull/340)).
+  `FlowSeq` and `FlowMap` no longer affect later fields when the wrapped value
+  is absent, scalar, or already inside a flow collection
+  ([#344](https://github.com/bourumir-wyngs/serde-saphyr/pull/344)).
+- Directly nested anchor wrappers share one YAML anchor. Generated anchor
+  numbers can change. Nested `RcAnchor` and `ArcAnchor` values now round-trip
+  when aliases use the same type. A cycle with no node to anchor returns a
+  serialization error instead of emitting an undefined alias
+  ([#342](https://github.com/bourumir-wyngs/serde-saphyr/pull/342)).
+- `SpaceAfter` no longer adds a newline to the contents of a literal block
+  scalar that keeps trailing line breaks (`|+`)
+  ([#343](https://github.com/bourumir-wyngs/serde-saphyr/pull/343)).
+
 ## 3.1.0
 
 ### Streaming error recovery

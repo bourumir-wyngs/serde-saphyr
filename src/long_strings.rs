@@ -7,7 +7,7 @@ use std::ops::Deref;
 pub(crate) const NAME_LIT_STR: &str = "__yaml_lit_str";
 pub(crate) const NAME_FOLD_STR: &str = "__yaml_fold_str";
 
-/// Force a YAML block literal string using the `|` style.
+/// Request a YAML literal block scalar (`|`).
 ///
 /// Emits the inner `&str` as a block scalar that preserves newlines exactly
 /// as written. Each line is indented one level deeper than the surrounding
@@ -22,7 +22,8 @@ pub(crate) const NAME_FOLD_STR: &str = "__yaml_fold_str";
 /// - Uses YAML's literal block style: a leading `|` followed by newline.
 /// - Newlines are preserved verbatim by YAML consumers.
 /// - Indentation is handled automatically by the serializer.
-/// - Works in mapping values, sequence items, and at the top level.
+/// - Inside a flow sequence or flow mapping, YAML forbids block scalars.
+///   The serializer uses a plain or quoted string instead.
 ///
 /// Examples
 ///
@@ -51,10 +52,9 @@ pub(crate) const NAME_FOLD_STR: &str = "__yaml_fold_str";
 #[derive(Clone, Copy)]
 pub struct LitStr<'a>(pub &'a str);
 
-/// Owned-string variant of [`LitStr`] that forces a YAML block literal string using the `|` style.
+/// Owned variant of [`LitStr`] for literal block scalars (`|`).
 ///
-/// This works the same as [`LitStr`] but takes ownership of a String. Useful when you already
-/// have an owned String and want to avoid borrowing lifetimes.
+/// In flow collections the serializer uses a plain or quoted string instead.
 ///
 /// See also: [`FoldStr`], [`FoldString`].
 ///
@@ -69,7 +69,7 @@ pub struct LitStr<'a>(pub &'a str);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LitString(pub String);
 
-/// Force a YAML folded block string using the `>` style.
+/// Request a YAML folded block scalar (`>`).
 ///
 /// Emits the inner `&str` as a block scalar that suggests folding line breaks
 /// to spaces for display by YAML consumers (empty lines are kept as paragraph
@@ -85,7 +85,8 @@ pub struct LitString(pub String);
 /// - Uses YAML's folded block style: a leading `>` followed by newline.
 /// - Intended for human-readable paragraphs where soft-wrapping is desirable.
 /// - Indentation is handled automatically by the serializer.
-/// - Works in mapping values, sequence items, and at the top level.
+/// - Inside a flow sequence or flow mapping, YAML forbids block scalars.
+///   The serializer uses a plain or quoted string and preserves line breaks without folding.
 ///
 /// Examples
 ///
@@ -113,9 +114,9 @@ pub struct LitString(pub String);
 #[derive(Clone, Copy)]
 pub struct FoldStr<'a>(pub &'a str);
 
-/// Owned-string variant of [`FoldStr`] that forces a YAML folded block string using the `>` style.
+/// Owned variant of [`FoldStr`] for folded block scalars (`>`).
 ///
-/// Same behavior as [`FoldStr`] but owns a String.
+/// In flow collections the serializer uses a plain or quoted string without folding.
 ///
 /// See also: [`LitStr`], [`LitString`].
 ///

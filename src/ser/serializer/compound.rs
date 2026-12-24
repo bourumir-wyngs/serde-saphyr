@@ -8,7 +8,7 @@ use super::helpers::{BoolCapture, StrCapture, UsizeCapture, scalar_key_to_string
 use super::{AnchorId, YamlSerializer};
 #[cfg(feature = "comments")]
 use crate::ser::options::CommentPosition;
-use crate::ser::{Error, Result, checked_indentation};
+use crate::ser::{Error, Result, checked_column_after_dash};
 
 /// From the spec:
 ///
@@ -21,6 +21,19 @@ const SIMPLE_KEY_MAX_LEN: usize = 1024;
 fn is_simple_key_text(text: &str) -> bool {
     // UTF-8 bytes are an upper bound on Unicode scalar count.
     text.len() <= SIMPLE_KEY_MAX_LEN || text.chars().count() <= SIMPLE_KEY_MAX_LEN
+}
+
+/// Apply the scanner's implicit-key limit to the rendered key, including quotes.
+pub(super) fn write_flow_key(out: &mut impl Write, text: &str) -> Result<()> {
+    if is_simple_key_text(text) {
+        out.write_str(text)?;
+        out.write_str(": ")?;
+    } else {
+        out.write_str("? ")?;
+        out.write_str(text)?;
+        out.write_str(" : ")?;
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------
@@ -622,7 +635,7 @@ impl<'a, 'b, W: Write> MapSer<'a, 'b, W> {
             if self.layout.align_after_dash() {
                 let base = self.depth.saturating_sub(1);
                 self.ser.state.current_map_key_column =
-                    Some(checked_indentation(self.ser.settings.indent_step, base)? + 2);
+                    Some(checked_column_after_dash(self.ser.settings.indent_step, base)?);
             }
         }
         key.serialize(&mut *self.ser)?;
@@ -653,14 +666,7 @@ impl<W: Write> SerializeMap for MapSer<'_, '_, W> {
                 self.ser.out.write_str(", ")?;
             }
             let text = scalar_key_to_string(key, self.ser.settings.yaml_12)?;
-            if is_simple_key_text(&text) {
-                self.ser.out.write_str(&text)?;
-                self.ser.out.write_str(": ")?;
-            } else {
-                self.ser.out.write_str("? ")?;
-                self.ser.out.write_str(&text)?;
-                self.ser.out.write_str(" : ")?;
-            }
+            write_flow_key(self.ser.out, &text)?;
             self.ser.state.at_line_start = false;
             self.pending_key = Some(MapKeyKind::Simple);
         } else {
@@ -716,12 +722,8 @@ impl<W: Write> SerializeMap for MapSer<'_, '_, W> {
             let prev_map_depth = self.ser.state.current_map_depth.replace(self.depth);
             // Keys of a map opened after `- ` are two columns past the dash.
             let key_column = if self.layout.align_after_dash() {
-                Some(
-                    super::super::checked_indentation(
-                        self.ser.settings.indent_step,
-                        self.depth.saturating_sub(1),
-                    )? + 2,
-                )
+                let base = self.depth.saturating_sub(1);
+                Some(checked_column_after_dash(self.ser.settings.indent_step, base)?)
             } else {
                 None
             };
