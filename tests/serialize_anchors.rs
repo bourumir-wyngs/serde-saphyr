@@ -434,6 +434,41 @@ fn nested_claims_do_not_hide_child_anchors_or_incompatible_aliases() {
 }
 
 #[test]
+fn tagged_enum_payloads_share_the_enclosing_node() {
+    #[derive(Deserialize)]
+    enum Payload {
+        Scalar(RcAnchor<u32>),
+        Sequence(RcAnchor<Vec<u32>>),
+        Map(RcAnchor<BTreeMap<String, u32>>),
+    }
+
+    for input in ["!Scalar 42", "!Sequence [42]", "!Map {n: 42}"] {
+        let yaml = format!("[&a {input}, *a]");
+        let [a, b]: [RcAnchor<Payload>; 2] = from_str(&yaml).unwrap();
+        assert!(Rc::ptr_eq(&a.0, &b.0), "{yaml}");
+        let value = match a.0.as_ref() {
+            Payload::Scalar(n) => **n,
+            Payload::Sequence(seq) => seq[0],
+            Payload::Map(map) => map["n"],
+        };
+        assert_eq!(value, 42, "{yaml}");
+    }
+}
+
+#[test]
+fn mapping_enum_payload_can_claim_its_own_anchor() {
+    #[derive(Deserialize)]
+    enum Payload {
+        V(RcAnchor<u32>),
+    }
+
+    let yaml = "[&outer {V: &inner 42}, *inner]";
+    let (outer, alias): (RcAnchor<Payload>, RcAnchor<u32>) = from_str(yaml).unwrap();
+    let Payload::V(inner) = outer.0.as_ref();
+    assert!(Rc::ptr_eq(&inner.0, &alias.0));
+}
+
+#[test]
 fn nested_weak_anchors_reuse_custom_names() {
     let local = RcAnchor::wrapping("local");
     let shared = ArcAnchor::wrapping("shared");
@@ -443,7 +478,10 @@ fn nested_weak_anchors_reuse_custom_names() {
         anchor_generator: Some(|id| format!("node{id}")),
     };
     let yaml = serde_saphyr::to_string_with_options(&(&a, &local, &b, &shared), options).unwrap();
-    assert_eq!(yaml, "- &node1 local\n- *node1\n- &node2 shared\n- *node2\n");
+    assert_eq!(
+        yaml,
+        "- &node1 local\n- *node1\n- &node2 shared\n- *node2\n"
+    );
 }
 
 #[test]

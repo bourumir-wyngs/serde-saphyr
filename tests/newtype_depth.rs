@@ -49,6 +49,40 @@ fn a_self_nesting_newtype_stops_at_max_depth() {
     assert_eq!(depth_breach(&err), Some(17), "got {err:?}");
 }
 
+/// Transparent chains through the strong anchor wrappers read no YAML event either.
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+struct RcChain(#[allow(dead_code)] serde_saphyr::RcAnchor<Option<RcChain>>);
+
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+struct ArcChain(#[allow(dead_code)] serde_saphyr::ArcAnchor<Option<ArcChain>>);
+
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+struct RcRecursiveChain(#[allow(dead_code)] serde_saphyr::RcRecursive<Option<RcRecursiveChain>>);
+
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+struct ArcRecursiveChain(#[allow(dead_code)] serde_saphyr::ArcRecursive<Option<ArcRecursiveChain>>);
+
+fn assert_depth_breach<T: serde::de::DeserializeOwned>(yaml: &str) {
+    let (depth, reported) = depth_breach_and_report::<T>(yaml, 16);
+    assert_eq!(depth, Some(17), "{yaml}");
+    assert!(matches!(reported, Some(BudgetBreach::Depth { depth: 17 })));
+}
+
+#[test]
+fn a_self_nesting_anchor_wrapper_stops_at_max_depth() {
+    // Without a depth charge these re-enter the same scalar until the stack overflows.
+    for yaml in ["1", "&a 1"] {
+        assert_depth_breach::<RcChain>(yaml);
+        assert_depth_breach::<ArcChain>(yaml);
+        assert_depth_breach::<RcRecursiveChain>(yaml);
+        assert_depth_breach::<ArcRecursiveChain>(yaml);
+    }
+}
+
 #[test]
 fn nested_newtypes_within_max_depth_still_parse() {
     let value: Outer = serde_saphyr::from_str_with_options("7", with_max_depth(2)).unwrap();

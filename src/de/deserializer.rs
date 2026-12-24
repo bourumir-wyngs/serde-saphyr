@@ -237,6 +237,16 @@ struct PendingPathSegment {
     key: Option<Locations>,
 }
 
+/// Only the outermost strong wrapper of each kind owns a YAML node's identity.
+/// Transparent wrappers and YAML tags preserve these claims. Children start fresh.
+#[derive(Clone, Copy, Default)]
+struct AnchorClaims {
+    rc: bool,
+    arc: bool,
+    rc_recursive: bool,
+    arc_recursive: bool,
+}
+
 /// The streaming Serde deserializer.
 ///
 /// ## Important: this deserializer *borrows* and is only available in a closure
@@ -286,10 +296,7 @@ pub struct YamlDeserializer<'de, 'e> {
     map_kind: MapKind,
     /// True when the recorded key node was exactly an empty mapping (`MapStart` followed by `MapEnd`).
     key_empty_map_node: bool,
-    /// Only the outermost strong wrapper of each kind owns this node's identity.
-    /// A child node starts with fresh claims, even when replaying an alias.
-    rc_claimed: bool,
-    arc_claimed: bool,
+    anchor_claims: AnchorClaims,
     /// Comments associated with a mapping key or sequence item.
     pub(super) pending_comments: Vec<Cow<'de, str>>,
     /// Same-line comments after a mapping key separator (`key:`).
@@ -904,8 +911,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             in_key: false,
             map_kind: MapKind::Map,
             key_empty_map_node: false,
-            rc_claimed: false,
-            arc_claimed: false,
+            anchor_claims: AnchorClaims::default(),
             pending_comments: Vec::new(),
             pending_value_separator_comments: Vec::new(),
             pending_value_comments: Vec::new(),
@@ -988,8 +994,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
     /// Pass along any comments the wrapper did not claim and stay on the same path.
     pub(super) fn wrapped_value(&mut self) -> YamlDeserializer<'de, '_> {
         YamlDeserializer {
-            rc_claimed: self.rc_claimed,
-            arc_claimed: self.arc_claimed,
+            anchor_claims: self.anchor_claims,
             pending_comments: std::mem::take(&mut self.pending_comments),
             pending_value_separator_comments: std::mem::take(
                 &mut self.pending_value_separator_comments,
@@ -1831,28 +1836,30 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             // A second transparent wrapper would claim the very same event as
             // a recursive reference. Treat it as an ordinary newtype below,
             // including the depth check, and share the outer allocation.
-            "__yaml_rc_anchor" if !self.rc_claimed => {
+            "__yaml_rc_anchor" if !self.anchor_claims.rc => {
                 let anchor = self.peek_anchor_id()?;
-                self.rc_claimed = true;
+                self.anchor_claims.rc = true;
                 anchor_store::with_anchor_context(AnchorKind::Rc, anchor, || {
                     visitor.visit_newtype_struct(self)
                 })
             }
-            "__yaml_arc_anchor" if !self.arc_claimed => {
+            "__yaml_arc_anchor" if !self.anchor_claims.arc => {
                 let anchor = self.peek_anchor_id()?;
-                self.arc_claimed = true;
+                self.anchor_claims.arc = true;
                 anchor_store::with_anchor_context(AnchorKind::Arc, anchor, || {
                     visitor.visit_newtype_struct(self)
                 })
             }
-            "__yaml_rc_recursive" => {
+            "__yaml_rc_recursive" if !self.anchor_claims.rc_recursive => {
                 let anchor = self.peek_anchor_id()?;
+                self.anchor_claims.rc_recursive = true;
                 anchor_store::with_anchor_context(AnchorKind::RcRecursive, anchor, || {
                     visitor.visit_newtype_struct(self)
                 })
             }
-            "__yaml_arc_recursive" => {
+            "__yaml_arc_recursive" if !self.anchor_claims.arc_recursive => {
                 let anchor = self.peek_anchor_id()?;
+                self.anchor_claims.arc_recursive = true;
                 anchor_store::with_anchor_context(AnchorKind::ArcRecursive, anchor, || {
                     visitor.visit_newtype_struct(self)
                 })
@@ -2982,6 +2989,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             ev: self.ev,
                             cfg: self.cfg,
                             kind: PayloadKind::TaggedMap,
+                            anchor_claims: self.anchor_claims,
                             #[cfg(feature = "path_map")]
                             segment: None,
                             #[cfg(feature = "path_map")]
@@ -3184,6 +3192,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             ev: &'e mut dyn Events<'de>,
             cfg: Cfg,
             kind: PayloadKind,
+            anchor_claims: AnchorClaims,
             #[cfg(feature = "path_map")]
             segment: Option<PendingPathSegment>,
             #[cfg(feature = "path_map")]
@@ -3207,14 +3216,16 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         defined_location,
                     });
                     recorder.push(segment.segment, value, segment.key);
-                    let result = f(YamlDeserializer::new_with_path_recorder(
-                        self.ev, self.cfg, recorder,
-                    ));
+                    let result = f(YamlDeserializer {
+                        anchor_claims: self.anchor_claims,
+                        ..YamlDeserializer::new_with_path_recorder(self.ev, self.cfg, recorder)
+                    });
                     recorder.pop();
                     return result;
                 }
 
                 f(YamlDeserializer {
+                    anchor_claims: self.anchor_claims,
                     #[cfg(feature = "path_map")]
                     path_recorder: self.path_recorder.as_deref_mut(),
                     ..YamlDeserializer::new(self.ev, self.cfg)
@@ -3350,6 +3361,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         ev: self.ev,
                         cfg: self.cfg,
                         kind: PayloadKind::Mapping,
+                        // In `{V: value}` the value is a separate node with its own anchor.
+                        anchor_claims: AnchorClaims::default(),
                         #[cfg(feature = "path_map")]
                         segment,
                         #[cfg(feature = "path_map")]
@@ -3369,6 +3382,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         ev: &mut *replay,
                         cfg: self.cfg,
                         kind: PayloadKind::TaggedReplay,
+                        anchor_claims: self.anchor_claims,
                         #[cfg(feature = "path_map")]
                         segment: None,
                         #[cfg(feature = "path_map")]
