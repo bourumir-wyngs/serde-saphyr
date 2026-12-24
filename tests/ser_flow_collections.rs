@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
-use serde_saphyr::{FlowMap, FlowSeq, to_string};
+use serde::{Deserialize, Serialize};
+use serde_saphyr::{FlowMap, FlowSeq, RcAnchor, from_str, to_string};
 
 #[test]
 fn flow_map_nested_in_seq() {
@@ -148,4 +148,80 @@ fn serialize_flow_map() {
     m.insert("a".into(), 1);
     let s = serde_saphyr::to_string(&Doc { data: FlowMap(m) }).unwrap();
     assert!(s.contains('{'));
+}
+
+#[test]
+fn enum_variants_inside_flow_collections_round_trip() {
+    #[derive(Debug, Deserialize, PartialEq, Serialize)]
+    enum Shape {
+        Unit,
+        Newtype(f64),
+        Tuple(i32, i32),
+        Struct { x: i32, y: Vec<i32> },
+        Nested(Box<Shape>),
+        Empty {},
+    }
+
+    let shapes = || {
+        vec![
+            Shape::Unit,
+            Shape::Newtype(1.5),
+            Shape::Tuple(2, 3),
+            Shape::Struct {
+                x: 1,
+                y: vec![2, 3],
+            },
+            Shape::Nested(Box::new(Shape::Tuple(4, 5))),
+            Shape::Empty {},
+        ]
+    };
+
+    let seq = FlowSeq(shapes());
+    let yaml = to_string(&seq).unwrap();
+    assert_eq!(
+        yaml,
+        "[Unit, {Newtype: 1.5}, {Tuple: [2, 3]}, {Struct: {x: 1, \"y\": [2, 3]}}, \
+         {Nested: {Tuple: [4, 5]}}, {Empty: {}}]\n"
+    );
+    assert_eq!(from_str::<FlowSeq<Vec<Shape>>>(&yaml).unwrap(), seq);
+
+    let map = FlowMap(
+        ["a", "b", "c", "d", "e", "f"]
+            .into_iter()
+            .map(str::to_owned)
+            .zip(shapes())
+            .collect::<BTreeMap<_, _>>(),
+    );
+    let yaml = to_string(&map).unwrap();
+    assert!(
+        yaml.contains("b: {Newtype: 1.5}, c: {Tuple: [2, 3]}"),
+        "{yaml}"
+    );
+    assert_eq!(
+        from_str::<FlowMap<BTreeMap<String, Shape>>>(&yaml).unwrap(),
+        map
+    );
+}
+
+#[test]
+fn anchored_enum_variants_inside_flow_sequences_round_trip() {
+    #[derive(Debug, Deserialize, PartialEq, Serialize)]
+    enum Shape {
+        Newtype(i32),
+        Tuple(i32, i32),
+        Struct { x: i32 },
+    }
+
+    let seq = FlowSeq(vec![
+        RcAnchor::wrapping(Shape::Newtype(1)),
+        RcAnchor::wrapping(Shape::Tuple(2, 3)),
+        RcAnchor::wrapping(Shape::Struct { x: 4 }),
+    ]);
+    let yaml = to_string(&seq).unwrap();
+    assert_eq!(
+        yaml,
+        "[&a1 {Newtype: 1}, &a2 {Tuple: [2, 3]}, &a3 {Struct: {x: 4}}]\n"
+    );
+    let decoded: Vec<Shape> = from_str(&yaml).unwrap();
+    assert_eq!(decoded[2], Shape::Struct { x: 4 });
 }

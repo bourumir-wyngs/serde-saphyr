@@ -1174,6 +1174,19 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
         }
     }
 
+    /// Open an externally tagged enum variant with data inside a flow collection.
+    ///
+    /// Writes `{Variant: `. The caller emits the payload in flow style and closes the brace.
+    /// The braces are required: a bare `Variant: payload` pair is only allowed as an entry of a flow sequence.
+    fn begin_flow_variant(&mut self, variant: &str) -> Result<()> {
+        self.write_space_if_pending()?;
+        self.write_scalar_prefix_if_anchor()?;
+        self.out.write_char('{')?;
+        self.write_key_scalar(variant)?;
+        self.out.write_str(": ")?;
+        Ok(())
+    }
+
     /// Temporarily mark that we are inside a flow container while running `f`.
     /// Ensures proper comma insertion and line handling for nested flow nodes.
     #[inline]
@@ -1717,6 +1730,13 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             return value.serialize(self);
         }
 
+        if self.state.in_flow > 0 {
+            self.begin_flow_variant(variant)?;
+            value.serialize(&mut *self)?;
+            self.out.write_char('}')?;
+            return Ok(());
+        }
+
         let was_inline_value = self.state.pending_layout.pending_space_after_colon;
         let anchor_broke_line = self.has_pending_node_properties();
         let after_dash_depth = self.state.after_dash_depth;
@@ -1821,6 +1841,7 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
                 flow: true,
                 first: true,
                 force_empty_marker: false,
+                close_flow_variant: false,
             })
         } else {
             // Block sequence. Decide indentation based on whether this is after a map key or after a list dash.
@@ -1923,6 +1944,7 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
                 flow: false,
                 first: true,
                 force_empty_marker: anchor_broke_line,
+                close_flow_variant: false,
             })
         }
     }
@@ -1958,6 +1980,13 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             return self.serialize_seq(Some(len));
         }
 
+        if self.state.in_flow > 0 {
+            self.begin_flow_variant(variant)?;
+            let mut seq = self.serialize_seq(Some(len))?;
+            seq.close_flow_variant = true;
+            return Ok(seq);
+        }
+
         let was_inline_value = self.state.pending_layout.pending_space_after_colon;
         let anchor_broke_line = self.has_pending_node_properties();
         let after_dash_depth = self.state.after_dash_depth;
@@ -1985,6 +2014,7 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
                 flow: false,
                 first: true,
                 force_empty_marker: false,
+                close_flow_variant: false,
             });
         }
         // Otherwise (top-level or sequence context).
@@ -2014,6 +2044,7 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             flow: false,
             first: true,
             force_empty_marker: false,
+            close_flow_variant: false,
         })
     }
 
@@ -2149,6 +2180,11 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
     ) -> Result<Self::SerializeStructVariant> {
         if self.pending_tag_selects_variant(variant)? {
             return Ok(StructVariantSer::payload(self.serialize_map(Some(len))?));
+        }
+
+        if self.state.in_flow > 0 {
+            self.begin_flow_variant(variant)?;
+            return Ok(StructVariantSer::flow(self.serialize_map(Some(len))?));
         }
 
         let was_inline_value = self.state.pending_layout.pending_space_after_colon;

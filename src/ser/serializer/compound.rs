@@ -44,6 +44,9 @@ pub struct SeqSer<'a, 'b, W: Write> {
     /// A block node property was already emitted, so an empty sequence must
     /// still emit `[]` even when the general empty-braces option is disabled.
     pub(super) force_empty_marker: bool,
+    /// The sequence is the payload of an enum variant opened as `{Variant: ` in flow
+    /// style, so the closing brace follows the closing bracket.
+    pub(super) close_flow_variant: bool,
 }
 
 impl<W: Write> SerializeTuple for SeqSer<'_, '_, W> {
@@ -114,6 +117,9 @@ impl<W: Write> SerializeSeq for SeqSer<'_, '_, W> {
     fn end(self) -> Result<()> {
         if self.flow {
             self.ser.out.write_str("]")?;
+            if self.close_flow_variant {
+                self.ser.out.write_str("}")?;
+            }
             if self.ser.state.in_flow == 0 {
                 self.ser.newline()?;
             }
@@ -786,6 +792,9 @@ enum StructVariantSerInner<'a, 'b, W: Write> {
     /// A YAML tag already selected the variant, so the fields are the root
     /// mapping payload rather than the value of another `Variant:` mapping.
     Payload(MapSer<'a, 'b, W>),
+    /// Inside a flow collection: `{Variant: ` has already been emitted, so the
+    /// fields form a flow mapping followed by one more closing brace.
+    Flow(MapSer<'a, 'b, W>),
 }
 
 impl<'a, 'b, W: Write> StructVariantSer<'a, 'b, W> {
@@ -802,6 +811,12 @@ impl<'a, 'b, W: Write> StructVariantSer<'a, 'b, W> {
     pub(super) fn payload(map: MapSer<'a, 'b, W>) -> Self {
         Self {
             inner: StructVariantSerInner::Payload(map),
+        }
+    }
+
+    pub(super) fn flow(map: MapSer<'a, 'b, W>) -> Self {
+        Self {
+            inner: StructVariantSerInner::Flow(map),
         }
     }
 }
@@ -845,7 +860,7 @@ impl<W: Write> SerializeStructVariant for StructVariantSer<'_, '_, W> {
                 }
                 result
             }
-            StructVariantSerInner::Payload(map) => {
+            StructVariantSerInner::Payload(map) | StructVariantSerInner::Flow(map) => {
                 SerializeStruct::serialize_field(map, key, value)
             }
         }
@@ -866,6 +881,10 @@ impl<W: Write> SerializeStructVariant for StructVariantSer<'_, '_, W> {
                 Ok(())
             }
             StructVariantSerInner::Payload(map) => SerializeStruct::end(map),
+            StructVariantSerInner::Flow(map) => {
+                map.ser.out.write_str("}}")?;
+                Ok(())
+            }
         }
     }
 }
