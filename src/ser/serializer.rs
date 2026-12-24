@@ -1886,11 +1886,12 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
                 }
             }
             self.write_anchor_for_complex_node()?;
+            if anchor_broke_line {
+                // Inlining now would drop the nested dashes to column 0, past the anchor.
+                self.state.pending_layout.pending_inline_map = false;
+            }
             if inline_first {
-                if anchor_broke_line {
-                    // Inlining now would drop the nested dashes to column 0, past the anchor.
-                    self.state.pending_layout.pending_inline_map = false;
-                } else {
+                if !anchor_broke_line {
                     // Collapsing onto the parent dash yields the preferred `- - 1` shape.
                     self.state.at_line_start = false;
                 }

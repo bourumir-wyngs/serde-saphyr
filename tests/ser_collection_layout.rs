@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
-use serde_saphyr::to_string;
+use serde::{Deserialize, Serialize};
+use serde_saphyr::{RcAnchor, from_str, to_string, to_string_with_options};
 
 #[test]
 fn block_seq_after_block_value_forces_newline() {
@@ -261,4 +261,104 @@ fn serialize_empty_map() {
     let m: BTreeMap<String, i32> = BTreeMap::new();
     let s = serde_saphyr::to_string(&m).unwrap();
     assert!(s.contains("{}"));
+}
+
+#[test]
+fn composite_keys_round_trip_with_every_indentation_step() {
+    type Map = BTreeMap<BTreeMap<String, i32>, BTreeMap<String, Vec<i32>>>;
+
+    let map: Map = BTreeMap::from([
+        (
+            BTreeMap::from([("a".to_owned(), 1), ("b".to_owned(), 2)]),
+            BTreeMap::from([("c".to_owned(), vec![3]), ("d".to_owned(), vec![4, 5])]),
+        ),
+        (BTreeMap::new(), BTreeMap::new()),
+    ]);
+    // In the list, the map opens right after the dash.
+    let list = vec![map.clone(), map.clone()];
+    for indent_step in [1, 2, 3, 4, 8] {
+        for compact_list_indent in [false, true] {
+            let options = serde_saphyr::ser_options! {
+                indent_step: indent_step,
+                compact_list_indent: compact_list_indent,
+            };
+            let yaml = to_string_with_options(&map, options.clone()).unwrap();
+            let decoded: Map = from_str(&yaml).unwrap_or_else(|error| panic!("{error}\n{yaml}"));
+            assert_eq!(decoded, map, "indent_step {indent_step}\n{yaml}");
+
+            let yaml = to_string_with_options(&list, options).unwrap();
+            let decoded: Vec<Map> =
+                from_str(&yaml).unwrap_or_else(|error| panic!("{error}\n{yaml}"));
+            assert_eq!(decoded, list, "indent_step {indent_step}\n{yaml}");
+        }
+    }
+}
+
+#[test]
+fn composite_key_after_scalar_entry_is_aligned_with_it() {
+    #[derive(Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+    #[serde(untagged)]
+    enum Key {
+        Name(String),
+        Pair(i32, i32),
+    }
+
+    let list = vec![BTreeMap::from([
+        (Key::Name("n".to_owned()), "x".to_owned()),
+        (Key::Pair(1, 2), "y".to_owned()),
+    ])];
+    let options = serde_saphyr::ser_options! { indent_step: 4 };
+    let yaml = to_string_with_options(&list, options).unwrap();
+    let decoded: Vec<BTreeMap<Key, String>> = from_str(&yaml).unwrap();
+    assert_eq!(decoded, list, "{yaml}");
+}
+
+#[test]
+fn long_scalar_key_in_list_item_round_trips_with_wide_indentation() {
+    let list = vec![BTreeMap::from([("a".to_owned(), 1), ("k".repeat(1100), 2)])];
+    let options = serde_saphyr::ser_options! { indent_step: 4 };
+    let yaml = to_string_with_options(&list, options).unwrap();
+    let decoded: Vec<BTreeMap<String, i32>> = from_str(&yaml).unwrap();
+    assert_eq!(decoded, list);
+}
+
+#[test]
+fn anchored_sequence_as_value_of_composite_key_round_trips() {
+    #[derive(Serialize)]
+    struct Doc {
+        map: BTreeMap<(i32, i32), RcAnchor<Vec<i32>>>,
+    }
+
+    let doc = Doc {
+        map: BTreeMap::from([((1, 2), RcAnchor::wrapping(vec![3, 4]))]),
+    };
+    let yaml = to_string(&doc).unwrap();
+    let decoded: BTreeMap<String, BTreeMap<(i32, i32), Vec<i32>>> =
+        from_str(&yaml).unwrap_or_else(|error| panic!("{error}\n{yaml}"));
+    assert_eq!(decoded["map"][&(1, 2)], [3, 4], "{yaml}");
+}
+
+#[test]
+fn anchored_indented_key_round_trips_with_every_indentation_step() {
+    struct AnchoredKey(&'static str);
+
+    impl Serialize for AnchoredKey {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_map([(RcAnchor::wrapping(self.0), 1)])
+        }
+    }
+
+    let text = "  a\nb\n";
+    for indent_step in [1, 2, 3, 4] {
+        let map = AnchoredKey(text);
+        let options = serde_saphyr::ser_options! { indent_step: indent_step };
+
+        let yaml = to_string_with_options(&map, options.clone()).unwrap();
+        let decoded: BTreeMap<String, i32> = from_str(&yaml).unwrap();
+        assert_eq!(decoded[text], 1, "{yaml}");
+
+        let yaml = to_string_with_options(&vec![map], options).unwrap();
+        let decoded: Vec<BTreeMap<String, i32>> = from_str(&yaml).unwrap();
+        assert_eq!(decoded[0][text], 1, "{yaml}");
+    }
 }

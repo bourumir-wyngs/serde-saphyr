@@ -8,7 +8,7 @@ use super::helpers::{BoolCapture, StrCapture, UsizeCapture, scalar_key_to_string
 use super::{AnchorId, YamlSerializer};
 #[cfg(feature = "comments")]
 use crate::ser::options::CommentPosition;
-use crate::ser::{Error, Result};
+use crate::ser::{Error, Result, checked_indentation};
 
 /// From the spec:
 ///
@@ -536,18 +536,40 @@ impl<'a, 'b, W: Write> MapSer<'a, 'b, W> {
         }
     }
 
-    /// Emit a scalar key inline as `key:`.
-    fn write_simple_key(&mut self, text: &str) -> Result<()> {
-        // Indent continuation lines. If this map started inline after a dash,
-        // align under the first key by adding two spaces instead of a full indent step.
+    /// Indent the line of a key or of an explicit `:` indicator.
+    ///
+    /// If this map started inline after a dash, align under the first key by adding
+    /// two spaces instead of a full indent step.
+    fn write_entry_indent(&mut self) -> Result<()> {
         if self.layout.align_after_dash() && self.ser.state.at_line_start {
             let base = self.depth.saturating_sub(1);
             self.ser.write_indent_spaces(base)?;
             self.ser.out.write_str("  ")?; // width of "- "
             self.ser.state.at_line_start = false;
+            Ok(())
         } else {
-            self.ser.write_indent(self.depth)?;
+            self.ser.write_indent(self.depth)
         }
+    }
+
+    /// Whether a block collection may start on the line of an explicit `? ` or `: `
+    /// indicator.
+    ///
+    /// Its first entry then sits two columns past the indicator, while its following lines
+    /// are placed by indentation level. The two agree only if the indicator itself is on a
+    /// level (it is not when aligned after a dash with `indent_step` other than 2), and
+    /// nested values stay deeper than their keys only if a level is at least two columns.
+    fn explicit_entry_can_be_compact(&self) -> bool {
+        match self.ser.settings.indent_step {
+            1 => false,
+            2 => true,
+            _ => !self.layout.align_after_dash(),
+        }
+    }
+
+    /// Emit a scalar key inline as `key:`.
+    fn write_simple_key(&mut self, text: &str) -> Result<()> {
+        self.write_entry_indent()?;
         self.ser.out.write_str(text)?;
         self.ser.out.write_str(":")?;
         self.ser.state.pending_layout.pending_space_after_colon = true;
@@ -560,7 +582,7 @@ impl<'a, 'b, W: Write> MapSer<'a, 'b, W> {
     /// `text`. Re-serializing via the value serializer would use value-position quoting and
     /// could drop trailing whitespace, which YAML treats as separation in plain style.
     fn write_explicit_scalar_key(&mut self, text: &str) -> Result<()> {
-        self.ser.write_indent(self.depth)?;
+        self.write_entry_indent()?;
         self.ser.out.write_str("? ")?;
         self.ser.out.write_str(text)?;
         self.ser.newline()?;
@@ -571,8 +593,9 @@ impl<'a, 'b, W: Write> MapSer<'a, 'b, W> {
     /// Emit a key using the explicit `? key` form; the value follows on a `: value` line.
     fn write_explicit_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<()> {
         self.ser.write_anchor_for_complex_node()?;
-        self.ser.write_indent(self.depth)?;
-        self.ser.out.write_str("? ")?;
+        self.write_entry_indent()?;
+        let compact = self.explicit_entry_can_be_compact();
+        self.ser.out.write_str(if compact { "? " } else { "?" })?;
         self.ser.state.at_line_start = false;
 
         let saved_depth = self.ser.state.depth;
@@ -581,7 +604,7 @@ impl<'a, 'b, W: Write> MapSer<'a, 'b, W> {
         let saved_inline_map_after_dash = self.ser.state.pending_layout.inline_map_after_dash;
         let saved_after_dash_depth = self.ser.state.after_dash_depth;
 
-        self.ser.state.pending_layout.pending_inline_map = true;
+        self.ser.state.pending_layout.pending_inline_map = compact;
         self.ser.state.depth = self.depth;
         // Provide a base depth for nested maps within this complex key so that
         // continuation lines indent one level deeper than the parent mapping.
@@ -590,8 +613,21 @@ impl<'a, 'b, W: Write> MapSer<'a, 'b, W> {
         // `? ` is laid out like a sequence dash `- `: a block collection key starts inline two
         // columns past the indicator, so it takes the after-dash path (`- - a`, `- a: 1`).
         self.ser.state.after_dash_depth = Some(self.depth);
+        if !compact {
+            // Lay the key out like the value of a `key:` entry at the indicator's column:
+            // scalars and empty collections stay on this line, block collections start on
+            // the following lines, one level deeper.
+            self.ser.state.pending_layout.pending_space_after_colon = true;
+            self.ser.state.after_dash_depth = None;
+            if self.layout.align_after_dash() {
+                let base = self.depth.saturating_sub(1);
+                self.ser.state.current_map_key_column =
+                    Some(checked_indentation(self.ser.settings.indent_step, base)? + 2);
+            }
+        }
         key.serialize(&mut *self.ser)?;
 
+        self.ser.state.pending_layout.pending_space_after_colon = false;
         self.ser.state.depth = saved_depth;
         self.ser.state.current_map_depth = saved_current_map_depth;
         self.ser.state.current_map_key_column = saved_key_column;
@@ -669,17 +705,11 @@ impl<W: Write> SerializeMap for MapSer<'_, '_, W> {
             let saved_pending_inline_map = self.ser.state.pending_layout.pending_inline_map;
             let saved_depth = self.ser.state.depth;
             if key_kind == Some(MapKeyKind::Complex) {
-                if self.layout.align_after_dash() && self.ser.state.at_line_start {
-                    let base = self.depth.saturating_sub(1);
-                    self.ser.write_indent_spaces(base)?;
-                    self.ser.out.write_str("  ")?;
-                    self.ser.state.at_line_start = false;
-                } else {
-                    self.ser.write_indent(self.depth)?;
-                }
+                self.write_entry_indent()?;
                 self.ser.out.write_str(":")?;
                 self.ser.state.pending_layout.pending_space_after_colon = true;
-                self.ser.state.pending_layout.pending_inline_map = true;
+                self.ser.state.pending_layout.pending_inline_map =
+                    self.explicit_entry_can_be_compact();
                 self.ser.state.at_line_start = false;
                 self.ser.state.depth = self.depth;
             }
