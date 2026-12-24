@@ -1007,8 +1007,12 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         }) = self.ev.peek()?
         {
             // Quoted and block scalars are strings unless an explicit type tag
-            // overrides their style. Application tags do not supply a scalar type.
-            let tag = if !style.is_plain() && tag.can_parse_into_string() {
+            // overrides their style. Opt-in coercion relaxes this only for
+            // untagged scalars, without changing type inference or explicit tags.
+            let tag = if !style.is_plain()
+                && tag.can_parse_into_string()
+                && !(self.cfg.coerce_quoted_scalars && *tag == SfTag::None)
+            {
                 SfTag::String
             } else {
                 *tag
@@ -1017,7 +1021,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             Self::validate_scalar_tag(tag, expected, ty, location)?;
         }
         // Validate the source before interpolation: Compose uses a synthetic `!`
-        // to keep expansions as strings for generic visitors, while plain source
+        // to keep expansions as strings for generic visitors, while eligible source
         // scalars can still fill explicitly requested numeric and boolean types.
         self.take_scalar_view()
     }

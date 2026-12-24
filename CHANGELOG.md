@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added `Options::coerce_quoted_scalars` (default: `false`) to allow untagged
+  quoted and block scalars in directly typed integer, float and boolean fields.
+  This restores compatibility for applications migrating from 2.x that receive
+  generated configuration such as Helm's `port: "8080"` and `enabled: "true"`.
+  [Scalo issue #952](https://github.com/hyperi-io/scalo-rs/issues/952) documents
+  the startup failures and its [Renovate restriction](https://github.com/hyperi-io/scalo-rs/blob/main/renovate.json)
+  preventing upgrades to 3.x. Explicit tags, untyped YAML inference and existing
+  numeric/boolean policies are unchanged. This does not coerce strings after
+  another deserializer (such as Figment) has buffered the values.
+
 - Added `Options::skip_null_documents`. Multi-document APIs still skip empty and
   null documents by default. Set it to `false` to preserve their positions and
   deserialize them into the requested type, for example as `None` for `Option<T>`.
