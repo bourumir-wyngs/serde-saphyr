@@ -410,6 +410,10 @@ fn owned_block_strings_round_trip_in_a_flow_mapping() {
         folded: FoldString("first\nsecond".to_owned()),
     });
     let yaml = to_string(&value).unwrap();
-    assert_eq!(yaml, "{literal: \"a, b\\n\\n\", folded: \"first\\nsecond\"}\n");
-    assert_eq!(serde_saphyr::from_str::<FlowMap<Text>>(&yaml).unwrap(), value);
+    assert_eq!(
+        yaml,
+        "{literal: \"a, b\\n\\n\", folded: \"first\\nsecond\"}\n"
+    );
+    let decoded: FlowMap<Text> = serde_saphyr::from_str(&yaml).unwrap();
+    assert_eq!(decoded, value);
 }

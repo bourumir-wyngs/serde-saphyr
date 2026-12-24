@@ -225,7 +225,11 @@ fn anchored_enum_variants_inside_flow_sequences_round_trip() {
     let decoded: Vec<Shape> = from_str(&yaml).unwrap();
     assert_eq!(
         decoded,
-        [Shape::Newtype(1), Shape::Tuple(2, 3), Shape::Struct { x: 4 }]
+        [
+            Shape::Newtype(1),
+            Shape::Tuple(2, 3),
+            Shape::Struct { x: 4 }
+        ]
     );
 }
 

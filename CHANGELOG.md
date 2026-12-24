@@ -72,6 +72,12 @@
 - Fixed a bug where a non-finite float in an ignored field could prevent a
   struct from deserializing under the default `Reject` policy. `RejectAlways`
   and `Strict` still reject non-finite floats in ignored fields.
+- Self-nesting transparent types that repeatedly wrap the same YAML node in
+  `RcAnchor`, `ArcAnchor`, `RcRecursive` or `ArcRecursive` now respect the
+  deserialization depth budget and return a depth error before the stack overflows.
+- Fixed deserialization of anchored, tagged enums such as `&a !V 42` when the
+  enum and its payload use the same strong anchor wrapper. A separate anchor
+  on the value in `&a {V: &b 42}` still identifies the inner value.
 
 ### YAML serialization
 
@@ -80,17 +86,19 @@
   of explicit mapping keys at custom indentation widths
   ([#341](https://github.com/bourumir-wyngs/serde-saphyr/pull/341)).
 - Enum variants with data now use braced mappings in flow collections, including
-  `[{New: 1}]` where `[New: 1]` was previously emitted. Long variant names in flow
-  collections use explicit keys when needed
+  `[{New: 1}]` where `[New: 1]` was previously emitted
   ([#339](https://github.com/bourumir-wyngs/serde-saphyr/pull/339)).
+  Variant and field names that exceed YAML's 1024-character implicit key limit
+  after quoting now use explicit keys in both block and flow style.
 - Literal and folded string wrappers use plain or quoted strings inside flow
   collections ([#340](https://github.com/bourumir-wyngs/serde-saphyr/pull/340)).
   `FlowSeq` and `FlowMap` no longer affect later fields when the wrapped value
   is absent, scalar, or already inside a flow collection
   ([#344](https://github.com/bourumir-wyngs/serde-saphyr/pull/344)).
 - Directly nested anchor wrappers share one YAML anchor. Generated anchor
-  numbers can change. Nested `RcAnchor` and `ArcAnchor` values now round-trip
-  when aliases use the same type. A cycle with no node to anchor returns a
+  numbers can change. Nested `RcAnchor`, `ArcAnchor`, `RcRecursive` and
+  `ArcRecursive` values now round-trip when aliases use the same type.
+  A cycle with no node to anchor returns a
   serialization error instead of emitting an undefined alias
   ([#342](https://github.com/bourumir-wyngs/serde-saphyr/pull/342)).
 - `SpaceAfter` no longer adds a newline to the contents of a literal block

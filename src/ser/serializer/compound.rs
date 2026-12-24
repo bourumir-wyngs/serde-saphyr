@@ -18,7 +18,7 @@ use crate::ser::{Error, Result, checked_column_after_dash};
 const SIMPLE_KEY_MAX_LEN: usize = 1024;
 
 #[inline]
-fn is_simple_key_text(text: &str) -> bool {
+pub(super) fn is_simple_key_text(text: &str) -> bool {
     // UTF-8 bytes are an upper bound on Unicode scalar count.
     text.len() <= SIMPLE_KEY_MAX_LEN || text.chars().count() <= SIMPLE_KEY_MAX_LEN
 }
@@ -565,6 +565,15 @@ impl<'a, 'b, W: Write> MapSer<'a, 'b, W> {
         }
     }
 
+    /// Keys of a map opened after `- ` are two columns past the dash.
+    fn aligned_key_column(&self) -> Result<Option<usize>> {
+        if !self.layout.align_after_dash() {
+            return Ok(None);
+        }
+        let base = self.depth.saturating_sub(1);
+        checked_column_after_dash(self.ser.settings.indent_step, base).map(Some)
+    }
+
     /// Whether a block collection may start on the line of an explicit `? ` or `: `
     /// indicator.
     ///
@@ -596,9 +605,7 @@ impl<'a, 'b, W: Write> MapSer<'a, 'b, W> {
     /// could drop trailing whitespace, which YAML treats as separation in plain style.
     fn write_explicit_scalar_key(&mut self, text: &str) -> Result<()> {
         self.write_entry_indent()?;
-        self.ser.out.write_str("? ")?;
-        self.ser.out.write_str(text)?;
-        self.ser.newline()?;
+        self.ser.write_explicit_key_line(text)?;
         self.pending_key = Some(MapKeyKind::Complex);
         Ok(())
     }
@@ -632,11 +639,7 @@ impl<'a, 'b, W: Write> MapSer<'a, 'b, W> {
             // the following lines, one level deeper.
             self.ser.state.pending_layout.pending_space_after_colon = true;
             self.ser.state.after_dash_depth = None;
-            if self.layout.align_after_dash() {
-                let base = self.depth.saturating_sub(1);
-                self.ser.state.current_map_key_column =
-                    Some(checked_column_after_dash(self.ser.settings.indent_step, base)?);
-            }
+            self.ser.state.current_map_key_column = self.aligned_key_column()?;
         }
         key.serialize(&mut *self.ser)?;
 
@@ -720,13 +723,7 @@ impl<W: Write> SerializeMap for MapSer<'_, '_, W> {
                 self.ser.state.depth = self.depth;
             }
             let prev_map_depth = self.ser.state.current_map_depth.replace(self.depth);
-            // Keys of a map opened after `- ` are two columns past the dash.
-            let key_column = if self.layout.align_after_dash() {
-                let base = self.depth.saturating_sub(1);
-                Some(checked_column_after_dash(self.ser.settings.indent_step, base)?)
-            } else {
-                None
-            };
+            let key_column = self.aligned_key_column()?;
             let prev_key_column =
                 std::mem::replace(&mut self.ser.state.current_map_key_column, key_column);
             let result = value.serialize(&mut *self.ser);
@@ -868,18 +865,14 @@ impl<W: Write> SerializeStructVariant for StructVariantSer<'_, '_, W> {
                 depth,
                 fields_written,
             } => {
-                let text = scalar_key_to_string(&key, ser.settings.yaml_12)?;
                 // As for map keys: layout state left by the previous field must not affect
                 // this one.
                 ser.state.after_dash_depth = None;
                 ser.state.pending_layout.pending_inline_map = false;
                 ser.state.last_value_was_block = false;
-                ser.write_indent(*depth)?;
-                ser.out.write_str(&text)?;
+                ser.write_block_key(key, *depth)?;
                 // Defer spacing/newline decision to the value serializer similarly to map entries.
-                ser.out.write_str(":")?;
                 ser.state.pending_layout.pending_space_after_colon = true;
-                ser.state.at_line_start = false;
                 // Ensure nested mappings/collections used as this field's value indent relative to this struct variant.
                 let prev_map_depth = ser.state.current_map_depth.replace(*depth);
                 // Fields are written on their own lines at `depth`.
