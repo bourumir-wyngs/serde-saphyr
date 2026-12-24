@@ -118,7 +118,13 @@ fn coercion_respects_existing_validation_policies() {
         lowercase_radix_prefixes_only: true,
         non_finite_float_policy: NonFiniteFloatPolicy::Strict,
     };
-    for yaml in ["\"65536\"", "\"-1\"", "\"1_000\"", "\"0XFF\"", "\"invalid\""] {
+    for yaml in [
+        "\"65536\"",
+        "\"-1\"",
+        "\"1_000\"",
+        "\"0XFF\"",
+        "\"invalid\"",
+    ] {
         assert!(
             from_str_with_options::<u16>(yaml, opts.clone()).is_err(),
             "{yaml}"

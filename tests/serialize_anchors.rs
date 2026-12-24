@@ -447,7 +447,7 @@ fn tagged_enum_payloads_share_the_enclosing_node() {
         let [a, b]: [RcAnchor<Payload>; 2] = from_str(&yaml).unwrap();
         assert!(Rc::ptr_eq(&a.0, &b.0), "{yaml}");
         let value = match a.0.as_ref() {
-            Payload::Scalar(n) => **n,
+            Payload::Scalar(n) => *n.0,
             Payload::Sequence(seq) => seq[0],
             Payload::Map(map) => map["n"],
         };
