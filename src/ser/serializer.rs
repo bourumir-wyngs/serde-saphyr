@@ -1689,11 +1689,16 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
         match name {
             NAME_FLOW_SEQ => {
                 self.state.pending_flow = Some(PendingFlow::AnySeq);
-                return value.serialize(self);
+                let result = value.serialize(&mut *self);
+                // The hint covers this value only, even if it was not a sequence.
+                self.state.pending_flow = None;
+                return result;
             }
             NAME_FLOW_MAP => {
                 self.state.pending_flow = Some(PendingFlow::AnyMap);
-                return value.serialize(self);
+                let result = value.serialize(&mut *self);
+                self.state.pending_flow = None;
+                return result;
             }
             NAME_LIT_STR => {
                 // Always use literal block style for LitStr/LitString wrappers.
