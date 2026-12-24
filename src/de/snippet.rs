@@ -336,495 +336,6 @@ pub(crate) fn crop_source_window(
     (cropped, rows.window_start_absolute_row)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::localizer::DefaultEnglishLocalizer;
-    use std::fmt;
-
-    #[test]
-    fn snippet_cursor_tracks_context_in_both_directions() {
-        let input = "\u{feff}α\r\nβ\r\n\u{feff}γ\nd\ne\nf\ng\nh";
-        let mut cursor = SnippetCursor::new(input);
-        assert_eq!(cursor.window(0), None);
-        assert_eq!(cursor.window(1), Some(("\u{feff}α\r\nβ\r\n\u{feff}γ\n", 1)));
-        assert_eq!(cursor.window(8), Some(("f\ng\nh", 6)));
-        // An alias can request its definition after the use site.
-        let (text, start_line) = cursor.window(5).unwrap();
-        assert_eq!((text, start_line), ("\u{feff}γ\nd\ne\nf\ng\n", 3));
-        let mapping = LineMapping::Offset { start_line };
-        let location = Location::new(5, 1);
-        assert_eq!(
-            crop_source_window(text, &location, mapping, 64),
-            (text.to_owned(), 3)
-        );
-        assert_eq!(
-            cursor.window(2),
-            Some(("\u{feff}α\r\nβ\r\n\u{feff}γ\nd\n", 1))
-        );
-        assert_eq!(cursor.window(20), None);
-    }
-
-    #[test]
-    fn snippet_cursor_limits_indexing_to_nearby_lines() {
-        for row in ["--- bad\n", "--- bad\r\n", "--- bad\r"] {
-            let input = row.repeat(256);
-            let mut cursor = SnippetCursor::new(&input);
-            let mut bytes = 0;
-            for line in 1..=256 {
-                let (window, first) = cursor.window(line).unwrap();
-                let start = line.saturating_sub(2).max(1);
-                assert_eq!(first, start);
-                assert_eq!(cursor.line, start);
-                assert_eq!(cursor.byte_offset, (start - 1) * row.len());
-                bytes += window.len();
-            }
-            // Each line occurs in at most five windows, including its own.
-            assert!(bytes <= 5 * input.len());
-        }
-    }
-
-    #[test]
-    fn snippet_cursor_counts_mixed_breaks_and_remembers_eof() {
-        let input = "a\r\nb\rc\nδ\r\r\ne\rf";
-        let mut cursor = SnippetCursor::new(input);
-        assert_eq!(cursor.window(7), Some(("\r\ne\rf", 5)));
-        assert_eq!(cursor.window(40), None);
-        assert_eq!(cursor.last_line, Some(7));
-        assert_eq!(cursor.line, 7);
-        assert_eq!(cursor.byte_offset, input.len() - 1);
-
-        // Looking back at a definition must not invalidate the known end of input.
-        assert_eq!(cursor.window(4), Some(("b\rc\nδ\r\r\ne\r", 2)));
-        assert_eq!(cursor.window(41), None);
-        assert_eq!(cursor.line, 2);
-        assert_eq!(cursor.byte_offset, "a\r\n".len());
-        assert_eq!(cursor.window(1), Some(("a\r\nb\rc\n", 1)));
-    }
-
-    #[test]
-    fn string_iterator_preserves_snippets_after_lone_cr() {
-        let input = "--- one\r--- two\r--- three\r--- four\r--- five\r--- 7";
-        let mut docs = crate::iter_from_str::<u8>(input);
-        for (i, expected) in input.split('\r').take(5).enumerate() {
-            let error = docs.next().unwrap().unwrap_err();
-            let line = i + 1;
-            assert_eq!(error.location().unwrap().line(), line as u64);
-            assert!(matches!(error, crate::Error::WithSnippet { regions, .. }
-                if regions[0].text.lines().nth(line - regions[0].start_line) == Some(expected)));
-        }
-        assert_eq!(docs.next().unwrap().unwrap(), 7);
-        assert!(docs.next().is_none());
-    }
-
-    #[test]
-    fn recovering_string_iterator_preserves_lines_with_and_without_snippets() {
-        let input = "--- bad\n--- \"\\q\"\n".repeat(128);
-        for enabled in [true, false] {
-            let opts = crate::options! { with_snippet: enabled };
-            let mut docs = crate::iter_from_str_with_options::<u8>(&input, opts);
-            for (index, expected) in input.lines().enumerate() {
-                let line = index + 1;
-                let error = docs.next().unwrap().unwrap_err();
-                assert_eq!(error.location().unwrap().line(), line as u64);
-                if let crate::Error::WithSnippet { regions, .. } = error {
-                    assert!(enabled);
-                    let region = &regions[0];
-                    let row = line - region.start_line;
-                    assert_eq!(region.text.lines().nth(row), Some(expected));
-                } else {
-                    assert!(!enabled);
-                }
-            }
-            assert!(docs.next().is_none());
-        }
-    }
-
-    struct SecondarySnippet<'a> {
-        text: &'a str,
-        location: Location,
-        start_line: usize,
-        msg: &'a str,
-    }
-
-    struct PrimarySnippet<'a> {
-        text: &'a str,
-        location: Location,
-        msg: &'a str,
-    }
-
-    impl fmt::Display for PrimarySnippet<'_> {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            Snippet::new(self.text, "<test>", 8).fmt_or_fallback(
-                f,
-                Level::ERROR,
-                &DefaultEnglishLocalizer,
-                self.msg,
-                &self.location,
-            )
-        }
-    }
-
-    impl fmt::Display for SecondarySnippet<'_> {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            Snippet::new(self.text, "<test>", 80)
-                .with_offset(self.start_line)
-                .fmt_anchor_definition(f, &DefaultEnglishLocalizer, &self.location, self.msg)
-        }
-    }
-
-    #[test]
-    fn crop_source_window_truncates_huge_error_line_on_the_right_only() {
-        let text = format!("key: {}\n", "A".repeat(10_000));
-        let loc = Location::new(1, 6);
-
-        let (cropped, start_line) = crop_source_window(&text, &loc, LineMapping::Identity, 20);
-        assert_eq!(start_line, 1);
-
-        // Should not retain the full blob.
-        assert!(cropped.len() < 512, "cropped len was {}", cropped.len());
-
-        let line = cropped.lines().next().unwrap();
-        assert!(line.starts_with("key: "));
-        assert!(
-            line.ends_with('…'),
-            "expected ellipsis at end, got: {line:?}"
-        );
-
-        // The original column must still map: col 6 points at the first 'A'.
-        let off = col_to_byte_offset_in_line(line, 6).expect("col 6 offset");
-        assert_eq!(&line[off..off + 1], "A");
-    }
-
-    #[test]
-    fn crop_source_window_crops_context_lines_on_both_sides() {
-        let text = format!(
-            "{}\nkey: {}\n{}\n",
-            "X".repeat(10_000),
-            "A".repeat(10_000),
-            "Y".repeat(10_000)
-        );
-        let loc = Location::new(2, 6);
-
-        let (cropped, _start_line) = crop_source_window(&text, &loc, LineMapping::Identity, 8);
-        let mut lines = cropped.lines();
-
-        let before = lines.next().unwrap();
-        let error = lines.next().unwrap();
-        let after = lines.next().unwrap();
-
-        // With an error near the start of the line (col 6), `left_col` resolves to 1,
-        // so context lines are expected to be right-truncated, not left-truncated.
-        assert!(
-            before.ends_with('…'),
-            "before line not right-truncated: {before:?}"
-        );
-        assert!(
-            after.ends_with('…'),
-            "after line not right-truncated: {after:?}"
-        );
-        assert!(
-            before.len() < 256,
-            "before line too large: {}",
-            before.len()
-        );
-        assert!(after.len() < 256, "after line too large: {}", after.len());
-
-        // Error line must keep its left prefix for column mapping.
-        assert!(error.starts_with("key: "));
-    }
-
-    #[test]
-    fn crop_source_window_does_not_keep_full_context_lines_when_window_starts_past_eol() {
-        let text = format!(
-            "{}\nkey: {}\n{}\n",
-            "X".repeat(8_000),
-            "A".repeat(20_000),
-            "Y".repeat(8_000)
-        );
-        let loc = Location::new(2, 15_000);
-
-        let (cropped, _start_line) = crop_source_window(&text, &loc, LineMapping::Identity, 64);
-        let mut lines = cropped.lines();
-
-        let before = lines.next().unwrap();
-        let _error = lines.next().unwrap();
-        let after = lines.next().unwrap();
-
-        assert_eq!(before, "…", "unexpected before line: {before:?}");
-        assert_eq!(after, "…", "unexpected after line: {after:?}");
-    }
-
-    #[test]
-    fn crop_source_window_sanitizes_normal_sized_windows() {
-        let text = "field: \x1B]0;malicious title\x07\n";
-        let loc = Location::new(1, 8);
-
-        let (cropped, start_line) = crop_source_window(text, &loc, LineMapping::Identity, 80);
-
-        assert_eq!(start_line, 1);
-        assert_eq!(cropped.len(), text.len());
-        assert!(!cropped.contains("\x1B]0;"));
-        assert!(!cropped.contains('\x07'));
-    }
-
-    #[test]
-    fn secondary_snippet_caret_aligns_with_two_digit_line_gutter() {
-        let mut text = String::new();
-        for line in 1..=12 {
-            if line == 10 {
-                text.push_str("key: value\n");
-            } else {
-                text.push_str("ctx\n");
-            }
-        }
-
-        let rendered = SecondarySnippet {
-            text: &text,
-            location: Location::new(10, 6),
-            start_line: 1,
-            msg: "defined here",
-        }
-        .to_string();
-
-        let source_line = rendered
-            .lines()
-            .find(|line| line.starts_with("10 | "))
-            .expect("line 10 should be rendered");
-        let caret_line = rendered
-            .lines()
-            .find(|line| line.contains('^'))
-            .expect("caret line should be rendered");
-
-        let value_index = source_line
-            .find('v')
-            .expect("source line should contain value");
-        let caret_index = caret_line
-            .find('^')
-            .expect("caret line should contain caret");
-        assert_eq!(
-            caret_index, value_index,
-            "caret should align with the referenced column:\n{rendered}"
-        );
-    }
-
-    #[test]
-    fn window_resolution_rejects_unmappable_rows_and_columns() {
-        assert_eq!(
-            resolve_window_rows(
-                "line\n",
-                &Location::new(4, 1),
-                LineMapping::Offset { start_line: 5 }
-            )
-            .err(),
-            Some(5)
-        );
-        assert_eq!(
-            resolve_window_rows("", &Location::new(1, 1), LineMapping::Identity).err(),
-            Some(1)
-        );
-        assert_eq!(
-            resolve_window_rows("line", &Location::new(2, 1), LineMapping::Identity).err(),
-            Some(1)
-        );
-        assert_eq!(
-            resolve_window_rows(
-                "line",
-                &Location::new(7, 1),
-                LineMapping::Offset { start_line: 5 }
-            )
-            .err(),
-            Some(5)
-        );
-        assert_eq!(
-            resolve_render_window("line", &Location::new(1, 99), LineMapping::Identity).err(),
-            Some(1)
-        );
-
-        let newline =
-            resolve_render_window("a\n", &Location::new(1, 2), LineMapping::Identity).unwrap();
-        assert_eq!(newline.local_start, newline.local_end);
-    }
-
-    #[test]
-    fn source_window_handles_disabled_cropping_and_invalid_locations() {
-        assert_eq!(
-            crop_source_window("", &Location::new(1, 1), LineMapping::Identity, 8),
-            (String::new(), 1)
-        );
-        assert_eq!(
-            crop_source_window("value", &Location::UNKNOWN, LineMapping::Identity, 8),
-            (String::new(), 1)
-        );
-        assert_eq!(
-            crop_source_window("value", &Location::new(9, 1), LineMapping::Identity, 8),
-            (String::new(), 1)
-        );
-        assert_eq!(
-            crop_source_window("value\n", &Location::new(1, 1), LineMapping::Identity, 0),
-            ("value\n".to_owned(), 1)
-        );
-    }
-
-    #[test]
-    fn render_fallbacks_and_secondary_eof_carets_are_stable() {
-        assert_eq!(
-            PrimarySnippet {
-                text: "value",
-                location: Location::UNKNOWN,
-                msg: "plain message",
-            }
-            .to_string(),
-            "plain message"
-        );
-        let fallback = PrimarySnippet {
-            text: "value",
-            location: Location::new(9, 1),
-            msg: "outside",
-        }
-        .to_string();
-        assert!(fallback.contains("outside"));
-        assert!(fallback.contains('9'));
-
-        assert_eq!(
-            SecondarySnippet {
-                text: "value",
-                location: Location::UNKNOWN,
-                start_line: 1,
-                msg: "defined here",
-            }
-            .to_string(),
-            "defined here"
-        );
-        for (location, expected) in [
-            (Location::new(9, 1), "defined here at line 9, column 1"),
-            (Location::new(1, 9), "defined here at line 1, column 9"),
-        ] {
-            let rendered = SecondarySnippet {
-                text: "value",
-                location,
-                start_line: 1,
-                msg: "defined here",
-            }
-            .to_string();
-            assert_eq!(rendered, expected);
-        }
-
-        let empty_label = SecondarySnippet {
-            text: "value\n",
-            location: Location::new(2, 1),
-            start_line: 1,
-            msg: "",
-        }
-        .to_string();
-        assert!(empty_label.lines().any(|line| line.ends_with('^')));
-
-        let labeled = SecondarySnippet {
-            text: "value\n",
-            location: Location::new(2, 1),
-            start_line: 1,
-            msg: "at eof",
-        }
-        .to_string();
-        assert!(labeled.ends_with("2 |\n  | ^ at eof\n  |"), "{labeled}");
-    }
-
-    #[test]
-    fn display_line_offsets_keep_primary_and_secondary_carets_on_the_original_text() {
-        struct OffsetSnippet {
-            location: Location,
-            secondary: bool,
-        }
-
-        impl fmt::Display for OffsetSnippet {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                let text = "first: 1\nsecond: nope\n";
-                if self.secondary {
-                    Snippet::new(text, "<test>", 80)
-                        .with_line_offset(9_999)
-                        .fmt_anchor_definition(
-                            f,
-                            &DefaultEnglishLocalizer,
-                            &self.location,
-                            "invalid number",
-                        )
-                } else {
-                    Snippet::new(text, "<test>", 80)
-                        .with_line_offset(9_999)
-                        .fmt_or_fallback(
-                            f,
-                            Level::ERROR,
-                            &DefaultEnglishLocalizer,
-                            "invalid number",
-                            &self.location,
-                        )
-                }
-            }
-        }
-
-        for secondary in [false, true] {
-            let shifted = OffsetSnippet {
-                location: Location::new(2, 9),
-                secondary,
-            }
-            .to_string();
-            assert!(shifted.contains("10000 | first: 1"), "{shifted}");
-            assert!(shifted.contains("10001 | second: nope"), "{shifted}");
-            assert!(shifted.contains("      |         ^"), "{shifted}");
-
-            let included = OffsetSnippet {
-                location: Location::new(2, 9).with_source_id(2),
-                secondary,
-            }
-            .to_string();
-            assert!(included.contains("2 | second: nope"), "{included}");
-            assert!(!included.contains("10001"), "{included}");
-        }
-    }
-
-    #[test]
-    fn terminal_cleanliness_covers_ascii_and_c1_controls() {
-        assert!(is_terminal_snippet_clean("clean\n\ttext"));
-        assert!(!is_terminal_snippet_clean("escape\u{1b}"));
-        assert!(!is_terminal_snippet_clean("c1\u{0085}"));
-        assert!(is_terminal_snippet_clean("unicode é"));
-
-        let sanitized = sanitize_terminal_snippet_preserve_len("a\u{0085}b".to_owned());
-        assert_eq!(sanitized.len(), "a\u{0085}b".len());
-        assert!(!sanitized.contains('\u{0085}'));
-    }
-
-    #[test]
-    fn crop_and_coordinate_helpers_cover_empty_crlf_and_eof_edges() {
-        for (text, location, radius, expected, span) in [
-            ("abc", Location::new(1, 1), 0, "abc", 0..1),
-            ("abc\r\n", Location::new(1, 4), 0, "abc\n", 3..3),
-            ("abc\rδ", Location::new(2, 1), 0, "abc\nδ", 4..6),
-            ("abc\r", Location::new(2, 1), 2, "abc\n", 4..4),
-            ("abc\n", Location::new(2, 1), 2, "abc\n", 4..4),
-        ] {
-            let window = resolve_render_window(text, &location, LineMapping::Identity).unwrap();
-            let cropped = crop_window_text(&window, radius, None);
-            assert_eq!(cropped.text, expected);
-            assert_eq!(cropped.primary, span);
-        }
-
-        assert_eq!(crop_line_by_cols("", 2, 3).0, "");
-        assert_eq!(col_to_byte_offset_in_line("abc", 0), None);
-        assert_eq!(col_to_byte_offset_in_line("abc", 9), None);
-        assert!(line_starts("").is_empty());
-        assert_eq!(line_col_to_byte_offset_with_starts("", &[], 1, 1), None);
-        assert_eq!(line_col_to_byte_offset_with_starts("a", &[0], 0, 1), None);
-        assert_eq!(line_col_to_byte_offset_with_starts("a", &[0], 2, 1), None);
-        assert_eq!(
-            line_col_to_byte_offset_with_starts("a\r\n", &[0, 3], 1, 2),
-            Some(1)
-        );
-        assert_eq!(next_char_boundary("a", 1), None);
-        assert_eq!(next_char_boundary("a", 0), Some(1));
-    }
-}
-
 /// Parameters controlling how to render a diagnostic snippet.
 ///
 /// Bundles together:
@@ -1498,5 +1009,494 @@ fn next_char_boundary(source: &str, start: usize) -> Option<usize> {
     match it.next() {
         Some((i, _)) => Some(start + i),
         None => Some(source.len()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::localizer::DefaultEnglishLocalizer;
+    use std::fmt;
+
+    #[test]
+    fn snippet_cursor_tracks_context_in_both_directions() {
+        let input = "\u{feff}α\r\nβ\r\n\u{feff}γ\nd\ne\nf\ng\nh";
+        let mut cursor = SnippetCursor::new(input);
+        assert_eq!(cursor.window(0), None);
+        assert_eq!(cursor.window(1), Some(("\u{feff}α\r\nβ\r\n\u{feff}γ\n", 1)));
+        assert_eq!(cursor.window(8), Some(("f\ng\nh", 6)));
+        // An alias can request its definition after the use site.
+        let (text, start_line) = cursor.window(5).unwrap();
+        assert_eq!((text, start_line), ("\u{feff}γ\nd\ne\nf\ng\n", 3));
+        let mapping = LineMapping::Offset { start_line };
+        let location = Location::new(5, 1);
+        assert_eq!(
+            crop_source_window(text, &location, mapping, 64),
+            (text.to_owned(), 3)
+        );
+        assert_eq!(
+            cursor.window(2),
+            Some(("\u{feff}α\r\nβ\r\n\u{feff}γ\nd\n", 1))
+        );
+        assert_eq!(cursor.window(20), None);
+    }
+
+    #[test]
+    fn snippet_cursor_limits_indexing_to_nearby_lines() {
+        for row in ["--- bad\n", "--- bad\r\n", "--- bad\r"] {
+            let input = row.repeat(256);
+            let mut cursor = SnippetCursor::new(&input);
+            let mut bytes = 0;
+            for line in 1..=256 {
+                let (window, first) = cursor.window(line).unwrap();
+                let start = line.saturating_sub(2).max(1);
+                assert_eq!(first, start);
+                assert_eq!(cursor.line, start);
+                assert_eq!(cursor.byte_offset, (start - 1) * row.len());
+                bytes += window.len();
+            }
+            // Each line occurs in at most five windows, including its own.
+            assert!(bytes <= 5 * input.len());
+        }
+    }
+
+    #[test]
+    fn snippet_cursor_counts_mixed_breaks_and_remembers_eof() {
+        let input = "a\r\nb\rc\nδ\r\r\ne\rf";
+        let mut cursor = SnippetCursor::new(input);
+        assert_eq!(cursor.window(7), Some(("\r\ne\rf", 5)));
+        assert_eq!(cursor.window(40), None);
+        assert_eq!(cursor.last_line, Some(7));
+        assert_eq!(cursor.line, 7);
+        assert_eq!(cursor.byte_offset, input.len() - 1);
+
+        // Looking back at a definition must not invalidate the known end of input.
+        assert_eq!(cursor.window(4), Some(("b\rc\nδ\r\r\ne\r", 2)));
+        assert_eq!(cursor.window(41), None);
+        assert_eq!(cursor.line, 2);
+        assert_eq!(cursor.byte_offset, "a\r\n".len());
+        assert_eq!(cursor.window(1), Some(("a\r\nb\rc\n", 1)));
+    }
+
+    #[test]
+    fn string_iterator_preserves_snippets_after_lone_cr() {
+        let input = "--- one\r--- two\r--- three\r--- four\r--- five\r--- 7";
+        let mut docs = crate::iter_from_str::<u8>(input);
+        for (i, expected) in input.split('\r').take(5).enumerate() {
+            let error = docs.next().unwrap().unwrap_err();
+            let line = i + 1;
+            assert_eq!(error.location().unwrap().line(), line as u64);
+            assert!(matches!(error, crate::Error::WithSnippet { regions, .. }
+                if regions[0].text.lines().nth(line - regions[0].start_line) == Some(expected)));
+        }
+        assert_eq!(docs.next().unwrap().unwrap(), 7);
+        assert!(docs.next().is_none());
+    }
+
+    #[test]
+    fn recovering_string_iterator_preserves_lines_with_and_without_snippets() {
+        let input = "--- bad\n--- \"\\q\"\n".repeat(128);
+        for enabled in [true, false] {
+            let opts = crate::options! { with_snippet: enabled };
+            let mut docs = crate::iter_from_str_with_options::<u8>(&input, opts);
+            for (index, expected) in input.lines().enumerate() {
+                let line = index + 1;
+                let error = docs.next().unwrap().unwrap_err();
+                assert_eq!(error.location().unwrap().line(), line as u64);
+                if let crate::Error::WithSnippet { regions, .. } = error {
+                    assert!(enabled);
+                    let region = &regions[0];
+                    let row = line - region.start_line;
+                    assert_eq!(region.text.lines().nth(row), Some(expected));
+                } else {
+                    assert!(!enabled);
+                }
+            }
+            assert!(docs.next().is_none());
+        }
+    }
+
+    struct SecondarySnippet<'a> {
+        text: &'a str,
+        location: Location,
+        start_line: usize,
+        msg: &'a str,
+    }
+
+    struct PrimarySnippet<'a> {
+        text: &'a str,
+        location: Location,
+        msg: &'a str,
+    }
+
+    impl fmt::Display for PrimarySnippet<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            Snippet::new(self.text, "<test>", 8).fmt_or_fallback(
+                f,
+                Level::ERROR,
+                &DefaultEnglishLocalizer,
+                self.msg,
+                &self.location,
+            )
+        }
+    }
+
+    impl fmt::Display for SecondarySnippet<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            Snippet::new(self.text, "<test>", 80)
+                .with_offset(self.start_line)
+                .fmt_anchor_definition(f, &DefaultEnglishLocalizer, &self.location, self.msg)
+        }
+    }
+
+    #[test]
+    fn crop_source_window_truncates_huge_error_line_on_the_right_only() {
+        let text = format!("key: {}\n", "A".repeat(10_000));
+        let loc = Location::new(1, 6);
+
+        let (cropped, start_line) = crop_source_window(&text, &loc, LineMapping::Identity, 20);
+        assert_eq!(start_line, 1);
+
+        // Should not retain the full blob.
+        assert!(cropped.len() < 512, "cropped len was {}", cropped.len());
+
+        let line = cropped.lines().next().unwrap();
+        assert!(line.starts_with("key: "));
+        assert!(
+            line.ends_with('…'),
+            "expected ellipsis at end, got: {line:?}"
+        );
+
+        // The original column must still map: col 6 points at the first 'A'.
+        let off = col_to_byte_offset_in_line(line, 6).expect("col 6 offset");
+        assert_eq!(&line[off..off + 1], "A");
+    }
+
+    #[test]
+    fn crop_source_window_crops_context_lines_on_both_sides() {
+        let text = format!(
+            "{}\nkey: {}\n{}\n",
+            "X".repeat(10_000),
+            "A".repeat(10_000),
+            "Y".repeat(10_000)
+        );
+        let loc = Location::new(2, 6);
+
+        let (cropped, _start_line) = crop_source_window(&text, &loc, LineMapping::Identity, 8);
+        let mut lines = cropped.lines();
+
+        let before = lines.next().unwrap();
+        let error = lines.next().unwrap();
+        let after = lines.next().unwrap();
+
+        // With an error near the start of the line (col 6), `left_col` resolves to 1,
+        // so context lines are expected to be right-truncated, not left-truncated.
+        assert!(
+            before.ends_with('…'),
+            "before line not right-truncated: {before:?}"
+        );
+        assert!(
+            after.ends_with('…'),
+            "after line not right-truncated: {after:?}"
+        );
+        assert!(
+            before.len() < 256,
+            "before line too large: {}",
+            before.len()
+        );
+        assert!(after.len() < 256, "after line too large: {}", after.len());
+
+        // Error line must keep its left prefix for column mapping.
+        assert!(error.starts_with("key: "));
+    }
+
+    #[test]
+    fn crop_source_window_does_not_keep_full_context_lines_when_window_starts_past_eol() {
+        let text = format!(
+            "{}\nkey: {}\n{}\n",
+            "X".repeat(8_000),
+            "A".repeat(20_000),
+            "Y".repeat(8_000)
+        );
+        let loc = Location::new(2, 15_000);
+
+        let (cropped, _start_line) = crop_source_window(&text, &loc, LineMapping::Identity, 64);
+        let mut lines = cropped.lines();
+
+        let before = lines.next().unwrap();
+        let _error = lines.next().unwrap();
+        let after = lines.next().unwrap();
+
+        assert_eq!(before, "…", "unexpected before line: {before:?}");
+        assert_eq!(after, "…", "unexpected after line: {after:?}");
+    }
+
+    #[test]
+    fn crop_source_window_sanitizes_normal_sized_windows() {
+        let text = "field: \x1B]0;malicious title\x07\n";
+        let loc = Location::new(1, 8);
+
+        let (cropped, start_line) = crop_source_window(text, &loc, LineMapping::Identity, 80);
+
+        assert_eq!(start_line, 1);
+        assert_eq!(cropped.len(), text.len());
+        assert!(!cropped.contains("\x1B]0;"));
+        assert!(!cropped.contains('\x07'));
+    }
+
+    #[test]
+    fn secondary_snippet_caret_aligns_with_two_digit_line_gutter() {
+        let mut text = String::new();
+        for line in 1..=12 {
+            if line == 10 {
+                text.push_str("key: value\n");
+            } else {
+                text.push_str("ctx\n");
+            }
+        }
+
+        let rendered = SecondarySnippet {
+            text: &text,
+            location: Location::new(10, 6),
+            start_line: 1,
+            msg: "defined here",
+        }
+        .to_string();
+
+        let source_line = rendered
+            .lines()
+            .find(|line| line.starts_with("10 | "))
+            .expect("line 10 should be rendered");
+        let caret_line = rendered
+            .lines()
+            .find(|line| line.contains('^'))
+            .expect("caret line should be rendered");
+
+        let value_index = source_line
+            .find('v')
+            .expect("source line should contain value");
+        let caret_index = caret_line
+            .find('^')
+            .expect("caret line should contain caret");
+        assert_eq!(
+            caret_index, value_index,
+            "caret should align with the referenced column:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn window_resolution_rejects_unmappable_rows_and_columns() {
+        assert_eq!(
+            resolve_window_rows(
+                "line\n",
+                &Location::new(4, 1),
+                LineMapping::Offset { start_line: 5 }
+            )
+            .err(),
+            Some(5)
+        );
+        assert_eq!(
+            resolve_window_rows("", &Location::new(1, 1), LineMapping::Identity).err(),
+            Some(1)
+        );
+        assert_eq!(
+            resolve_window_rows("line", &Location::new(2, 1), LineMapping::Identity).err(),
+            Some(1)
+        );
+        assert_eq!(
+            resolve_window_rows(
+                "line",
+                &Location::new(7, 1),
+                LineMapping::Offset { start_line: 5 }
+            )
+            .err(),
+            Some(5)
+        );
+        assert_eq!(
+            resolve_render_window("line", &Location::new(1, 99), LineMapping::Identity).err(),
+            Some(1)
+        );
+
+        let newline =
+            resolve_render_window("a\n", &Location::new(1, 2), LineMapping::Identity).unwrap();
+        assert_eq!(newline.local_start, newline.local_end);
+    }
+
+    #[test]
+    fn source_window_handles_disabled_cropping_and_invalid_locations() {
+        assert_eq!(
+            crop_source_window("", &Location::new(1, 1), LineMapping::Identity, 8),
+            (String::new(), 1)
+        );
+        assert_eq!(
+            crop_source_window("value", &Location::UNKNOWN, LineMapping::Identity, 8),
+            (String::new(), 1)
+        );
+        assert_eq!(
+            crop_source_window("value", &Location::new(9, 1), LineMapping::Identity, 8),
+            (String::new(), 1)
+        );
+        assert_eq!(
+            crop_source_window("value\n", &Location::new(1, 1), LineMapping::Identity, 0),
+            ("value\n".to_owned(), 1)
+        );
+    }
+
+    #[test]
+    fn render_fallbacks_and_secondary_eof_carets_are_stable() {
+        assert_eq!(
+            PrimarySnippet {
+                text: "value",
+                location: Location::UNKNOWN,
+                msg: "plain message",
+            }
+            .to_string(),
+            "plain message"
+        );
+        let fallback = PrimarySnippet {
+            text: "value",
+            location: Location::new(9, 1),
+            msg: "outside",
+        }
+        .to_string();
+        assert!(fallback.contains("outside"));
+        assert!(fallback.contains('9'));
+
+        assert_eq!(
+            SecondarySnippet {
+                text: "value",
+                location: Location::UNKNOWN,
+                start_line: 1,
+                msg: "defined here",
+            }
+            .to_string(),
+            "defined here"
+        );
+        for (location, expected) in [
+            (Location::new(9, 1), "defined here at line 9, column 1"),
+            (Location::new(1, 9), "defined here at line 1, column 9"),
+        ] {
+            let rendered = SecondarySnippet {
+                text: "value",
+                location,
+                start_line: 1,
+                msg: "defined here",
+            }
+            .to_string();
+            assert_eq!(rendered, expected);
+        }
+
+        let empty_label = SecondarySnippet {
+            text: "value\n",
+            location: Location::new(2, 1),
+            start_line: 1,
+            msg: "",
+        }
+        .to_string();
+        assert!(empty_label.lines().any(|line| line.ends_with('^')));
+
+        let labeled = SecondarySnippet {
+            text: "value\n",
+            location: Location::new(2, 1),
+            start_line: 1,
+            msg: "at eof",
+        }
+        .to_string();
+        assert!(labeled.ends_with("2 |\n  | ^ at eof\n  |"), "{labeled}");
+    }
+
+    #[test]
+    fn display_line_offsets_keep_primary_and_secondary_carets_on_the_original_text() {
+        struct OffsetSnippet {
+            location: Location,
+            secondary: bool,
+        }
+
+        impl fmt::Display for OffsetSnippet {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let text = "first: 1\nsecond: nope\n";
+                if self.secondary {
+                    Snippet::new(text, "<test>", 80)
+                        .with_line_offset(9_999)
+                        .fmt_anchor_definition(
+                            f,
+                            &DefaultEnglishLocalizer,
+                            &self.location,
+                            "invalid number",
+                        )
+                } else {
+                    Snippet::new(text, "<test>", 80)
+                        .with_line_offset(9_999)
+                        .fmt_or_fallback(
+                            f,
+                            Level::ERROR,
+                            &DefaultEnglishLocalizer,
+                            "invalid number",
+                            &self.location,
+                        )
+                }
+            }
+        }
+
+        for secondary in [false, true] {
+            let shifted = OffsetSnippet {
+                location: Location::new(2, 9),
+                secondary,
+            }
+            .to_string();
+            assert!(shifted.contains("10000 | first: 1"), "{shifted}");
+            assert!(shifted.contains("10001 | second: nope"), "{shifted}");
+            assert!(shifted.contains("      |         ^"), "{shifted}");
+
+            let included = OffsetSnippet {
+                location: Location::new(2, 9).with_source_id(2),
+                secondary,
+            }
+            .to_string();
+            assert!(included.contains("2 | second: nope"), "{included}");
+            assert!(!included.contains("10001"), "{included}");
+        }
+    }
+
+    #[test]
+    fn terminal_cleanliness_covers_ascii_and_c1_controls() {
+        assert!(is_terminal_snippet_clean("clean\n\ttext"));
+        assert!(!is_terminal_snippet_clean("escape\u{1b}"));
+        assert!(!is_terminal_snippet_clean("c1\u{0085}"));
+        assert!(is_terminal_snippet_clean("unicode é"));
+
+        let sanitized = sanitize_terminal_snippet_preserve_len("a\u{0085}b".to_owned());
+        assert_eq!(sanitized.len(), "a\u{0085}b".len());
+        assert!(!sanitized.contains('\u{0085}'));
+    }
+
+    #[test]
+    fn crop_and_coordinate_helpers_cover_empty_crlf_and_eof_edges() {
+        for (text, location, radius, expected, span) in [
+            ("abc", Location::new(1, 1), 0, "abc", 0..1),
+            ("abc\r\n", Location::new(1, 4), 0, "abc\n", 3..3),
+            ("abc\rδ", Location::new(2, 1), 0, "abc\nδ", 4..6),
+            ("abc\r", Location::new(2, 1), 2, "abc\n", 4..4),
+            ("abc\n", Location::new(2, 1), 2, "abc\n", 4..4),
+        ] {
+            let window = resolve_render_window(text, &location, LineMapping::Identity).unwrap();
+            let cropped = crop_window_text(&window, radius, None);
+            assert_eq!(cropped.text, expected);
+            assert_eq!(cropped.primary, span);
+        }
+
+        assert_eq!(crop_line_by_cols("", 2, 3).0, "");
+        assert_eq!(col_to_byte_offset_in_line("abc", 0), None);
+        assert_eq!(col_to_byte_offset_in_line("abc", 9), None);
+        assert!(line_starts("").is_empty());
+        assert_eq!(line_col_to_byte_offset_with_starts("", &[], 1, 1), None);
+        assert_eq!(line_col_to_byte_offset_with_starts("a", &[0], 0, 1), None);
+        assert_eq!(line_col_to_byte_offset_with_starts("a", &[0], 2, 1), None);
+        assert_eq!(
+            line_col_to_byte_offset_with_starts("a\r\n", &[0, 3], 1, 2),
+            Some(1)
+        );
+        assert_eq!(next_char_boundary("a", 1), None);
+        assert_eq!(next_char_boundary("a", 0), Some(1));
     }
 }
