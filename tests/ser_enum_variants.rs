@@ -259,3 +259,35 @@ fn serialize_newtype_variant() {
     let s2 = serde_saphyr::to_string(&Wrapper::Str("hi".into())).unwrap();
     assert!(s2.contains("Str"));
 }
+
+#[test]
+fn empty_collections_after_block_fields_in_struct_variants_round_trip() {
+    #[derive(Debug, Deserialize, PartialEq, Serialize)]
+    enum Task {
+        Run {
+            args: Vec<String>,
+            env: Vec<String>,
+            labels: BTreeMap<String, String>,
+            retries: u32,
+        },
+    }
+
+    let task = Task::Run {
+        args: vec!["build".to_owned()],
+        env: Vec::new(),
+        labels: BTreeMap::new(),
+        retries: 3,
+    };
+
+    // Same layout as for a plain struct: empty collections stay on the line of their key.
+    let yaml = to_string(&task).unwrap();
+    assert_eq!(
+        yaml,
+        "Run:\n  args:\n  - build\n  env: []\n  labels: {}\n  retries: 3\n"
+    );
+    assert_eq!(serde_saphyr::from_str::<Task>(&yaml).unwrap(), task);
+
+    let yaml = to_string(&vec![task]).unwrap();
+    let decoded: Vec<Task> = serde_saphyr::from_str(&yaml).unwrap();
+    assert_eq!(to_string(&decoded).unwrap(), yaml);
+}
