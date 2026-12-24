@@ -564,6 +564,8 @@ struct AnchorState {
     next_id: AnchorId,
     /// Anchor to prefix onto the next scalar or complex node.
     pending_id: Option<AnchorId>,
+    /// Pointer identities that share `pending_id`; meaningful only while it is set.
+    pending_ptrs: Vec<usize>,
     /// Optional custom anchor-name generator supplied by the caller.
     generator: Option<fn(usize) -> String>,
     /// Cached custom names, indexed by `id - 1`.
@@ -578,6 +580,7 @@ impl AnchorState {
             by_ptr: HashMap::with_hasher(BuildNoHashHasher::default()),
             next_id: 1,
             pending_id: None,
+            pending_ptrs: Vec::new(),
             generator,
             custom_names: None,
             resolved_tags: Vec::new(),
@@ -808,6 +811,33 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
                 Ok((id, true))
             }
         }
+    }
+
+    /// Like [`Self::alloc_anchor_for`], for a wrapper that may sit directly inside another
+    /// anchor wrapper whose anchor has not been written yet.
+    ///
+    /// Both then describe the same YAML node, which can carry only one anchor (or be one
+    /// alias), so both identities share one id.
+    fn alloc_nested_anchor_for(&mut self, ptr: usize) -> Result<(AnchorId, bool)> {
+        let Some(outer) = self.anchors.pending_id else {
+            let (id, fresh) = self.alloc_anchor_for(ptr)?;
+            if fresh {
+                self.anchors.pending_ptrs.clear();
+                self.anchors.pending_ptrs.push(ptr);
+            }
+            return Ok((id, fresh));
+        };
+        if let Some(&id) = self.anchors.by_ptr.get(&ptr) {
+            // The node is an alias: let the outer identities refer to the same anchor.
+            self.anchors.pending_id = None;
+            for outer_ptr in self.anchors.pending_ptrs.drain(..) {
+                self.anchors.by_ptr.insert(outer_ptr, id);
+            }
+            return Ok((id, false));
+        }
+        self.anchors.by_ptr.insert(ptr, outer);
+        self.anchors.pending_ptrs.push(ptr);
+        Ok((outer, true))
     }
 
     /// Resolve an anchor name for `id` and write it.
