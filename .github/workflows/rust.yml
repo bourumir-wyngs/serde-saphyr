@@ -21,9 +21,14 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-          rustup component add clippy
+          rustup component add clippy rustfmt
           rustc -V
           cargo -V
+
+      - name: Check formatting (crate and fuzz)
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
