@@ -4,7 +4,7 @@
 [![Miri](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/miri.yml/badge.svg)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/miri.yml)
 [![Panic safety is fuzz tested](https://img.shields.io/badge/panic%20safety-fuzz%20tested-brightgreen)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/ci.yml)
 [![Rust CI](https://img.shields.io/github/actions/workflow/status/bourumir-wyngs/serde-saphyr/rust.yml?branch=master&label=Rust%20CI)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/rust.yml)
-[![MSRV tests](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/msrv.yml/badge.svg?branch=master)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/msrv.yml)
+[![MSRV](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/msrv.yml/badge.svg?branch=master)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/msrv.yml)
 [![docs.rs](https://docs.rs/serde-saphyr/badge.svg)](https://docs.rs/serde-saphyr)
 [![Test coverage on Codecov](https://codecov.io/gh/bourumir-wyngs/serde-saphyr/graph/badge.svg)](https://codecov.io/gh/bourumir-wyngs/serde-saphyr)
 

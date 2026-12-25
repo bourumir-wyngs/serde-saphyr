@@ -1,4 +1,4 @@
-name: MSRV tests
+name: MSRV
 
 on:
   push:
