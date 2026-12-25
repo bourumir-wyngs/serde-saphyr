@@ -93,14 +93,9 @@ fn explicit_tags_and_generic_string_inference_are_unchanged() {
         from_str_with_options::<String>("\"8080\"", opts.clone()).unwrap(),
         "8080"
     );
-    assert_eq!(
-        from_str_with_options::<serde_json::Value>(
-            "[\"8080\", 'true', \"null\"]",
-            opts.clone()
-        )
-        .unwrap(),
-        serde_json::json!(["8080", "true", "null"])
-    );
+    let yaml = "[\"8080\", 'true', \"null\"]";
+    let value: serde_json::Value = from_str_with_options(yaml, opts.clone()).unwrap();
+    assert_eq!(value, serde_json::json!(["8080", "true", "null"]));
 
     #[derive(Debug, Deserialize, PartialEq)]
     #[serde(untagged)]
@@ -123,8 +118,17 @@ fn coercion_respects_existing_validation_policies() {
         lowercase_radix_prefixes_only: true,
         non_finite_float_policy: NonFiniteFloatPolicy::Strict,
     };
-    for yaml in ["\"65536\"", "\"-1\"", "\"1_000\"", "\"0XFF\"", "\"invalid\""] {
-        assert!(from_str_with_options::<u16>(yaml, opts.clone()).is_err(), "{yaml}");
+    for yaml in [
+        "\"65536\"",
+        "\"-1\"",
+        "\"1_000\"",
+        "\"0XFF\"",
+        "\"invalid\"",
+    ] {
+        assert!(
+            from_str_with_options::<u16>(yaml, opts.clone()).is_err(),
+            "{yaml}"
+        );
     }
     assert!(from_str_with_options::<bool>("\"yes\"", opts.clone()).is_err());
     assert!(from_str_with_options::<f64>("\".inf\"", opts.clone()).is_err());

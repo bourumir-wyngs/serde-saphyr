@@ -408,3 +408,22 @@ kings:
 
     Ok(())
 }
+
+#[test]
+fn nested_recursive_anchors_share_the_outer_allocation_on_readback() {
+    type Local = RcRecursive<RcRecursive<String>>;
+    type Shared = ArcRecursive<ArcRecursive<String>>;
+
+    let local: Local = RcRecursive::wrapping(RcRecursive::wrapping("local".to_owned()));
+    let shared: Shared = ArcRecursive::wrapping(ArcRecursive::wrapping("shared".to_owned()));
+    let yaml = serde_saphyr::to_string(&(&local, &local, &shared, &shared)).unwrap();
+    assert_eq!(yaml, "- &a1 local\n- *a1\n- &a2 shared\n- *a2\n");
+
+    let (a, b, c, d): (Local, Local, Shared, Shared) = serde_saphyr::from_str(&yaml).unwrap();
+    assert_eq!(a.borrow().borrow().as_str(), "local");
+    let outer = c.lock().unwrap();
+    let inner = outer.as_ref().unwrap().lock().unwrap();
+    assert_eq!(inner.as_deref(), Some("shared"));
+    assert!(Rc::ptr_eq(&a.0, &b.0));
+    assert!(Arc::ptr_eq(&c.0, &d.0));
+}

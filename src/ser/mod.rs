@@ -58,6 +58,14 @@ fn checked_indentation(indent_step: usize, depth: usize) -> Result<usize> {
         .ok_or_else(|| Error::custom("serializer indentation exceeds usize"))
 }
 
+/// A key following an inline `- ` starts two columns past the dash.
+#[inline]
+fn checked_column_after_dash(indent_step: usize, depth: usize) -> Result<usize> {
+    checked_indentation(indent_step, depth)?
+        .checked_add(2)
+        .ok_or_else(|| Error::custom("serializer indentation exceeds usize"))
+}
+
 #[inline]
 fn checked_depth_add(depth: usize, additional_levels: usize) -> Result<usize> {
     depth
@@ -82,11 +90,18 @@ const NAME_NULLABLE_TILDE: &str = "__yaml_nullable_tilde";
 
 #[cfg(test)]
 mod tests {
-    use super::{checked_depth_add, checked_indentation};
+    use super::{checked_column_after_dash, checked_depth_add, checked_indentation};
 
     #[test]
     fn indentation_arithmetic_is_checked() {
         assert_eq!(checked_indentation(64, 2).unwrap(), 128);
+        assert_eq!(checked_column_after_dash(4, 2).unwrap(), 10);
+        assert_eq!(
+            checked_column_after_dash(1, usize::MAX - 2).unwrap(),
+            usize::MAX
+        );
+        assert!(checked_column_after_dash(1, usize::MAX - 1).is_err());
+        assert!(checked_column_after_dash(2, usize::MAX).is_err());
         assert_eq!(
             checked_indentation(2, usize::MAX).unwrap_err().to_string(),
             "serializer indentation exceeds usize"

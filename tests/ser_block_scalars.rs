@@ -396,3 +396,24 @@ fn block_string_wrappers_inside_flow_collections_are_not_block_scalars() {
     let map = FlowMap(std::collections::BTreeMap::from([("k", LitStr("v"))]));
     assert_eq!(to_string(&map).unwrap(), "{k: v}\n");
 }
+
+#[test]
+fn owned_block_strings_round_trip_in_a_flow_mapping() {
+    #[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+    struct Text {
+        literal: LitString,
+        folded: FoldString,
+    }
+
+    let value = FlowMap(Text {
+        literal: LitString("a, b\n\n".to_owned()),
+        folded: FoldString("first\nsecond".to_owned()),
+    });
+    let yaml = to_string(&value).unwrap();
+    assert_eq!(
+        yaml,
+        "{literal: \"a, b\\n\\n\", folded: \"first\\nsecond\"}\n"
+    );
+    let decoded: FlowMap<Text> = serde_saphyr::from_str(&yaml).unwrap();
+    assert_eq!(decoded, value);
+}

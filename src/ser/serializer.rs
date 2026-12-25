@@ -29,7 +29,8 @@ use super::quoting::{
 use super::{
     Error, NAME_DOUBLE_QUOTED, NAME_FLOW_MAP, NAME_FLOW_SEQ, NAME_NULLABLE_TILDE,
     NAME_SINGLE_QUOTED, NAME_SPACE_AFTER, NAME_TUPLE_ANCHOR, NAME_TUPLE_TAGGED, NAME_TUPLE_WEAK,
-    Result, checked_depth_add, checked_indentation, wrapping, zmij_format,
+    Result, checked_column_after_dash, checked_depth_add, checked_indentation, wrapping,
+    zmij_format,
 };
 
 // ------------------------------------------------------------
@@ -832,6 +833,14 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
             return Ok((id, fresh));
         };
         if let Some(&id) = self.anchors.by_ptr.get(&ptr) {
+            // A transparent cycle has no node on which to emit the first anchor.
+            // After a collection header is written, pending_id is already clear
+            // and a back-reference to that collection is a valid alias.
+            if id == outer {
+                return Err(Error::custom(
+                    "anchor refers to itself before its definition",
+                ));
+            }
             // The node is an alias: let the outer identities refer to the same anchor.
             self.anchors.pending_id = None;
             for outer_ptr in self.anchors.pending_ptrs.drain(..) {
@@ -939,15 +948,45 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
         Ok(())
     }
 
-    /// Write a scalar in mapping-key position.
-    ///
-    /// Externally tagged enum variants are emitted as YAML mapping keys
-    /// (`Variant: ...`), so they need the same ambiguity checks as regular
-    /// map and struct keys.
-    fn write_key_scalar(&mut self, s: &str) -> Result<()> {
-        let text = scalar_key_to_string(&s, self.settings.yaml_12)?;
-        self.out.write_str(&text)?;
+    /// Write an explicit scalar key, leaving the matching `:` to the caller.
+    fn write_explicit_key_line(&mut self, text: &str) -> Result<()> {
+        self.out.write_str("? ")?;
+        self.out.write_str(text)?;
+        self.newline()
+    }
+
+    /// Write a block variant or field name and the `:` introducing its value.
+    /// `depth` is the indentation level when starting on a fresh line.
+    fn write_block_key(&mut self, name: &str, depth: usize) -> Result<()> {
+        let text = scalar_key_to_string(name, self.settings.yaml_12)?;
+        let inline_dash = if self.state.at_line_start {
+            self.write_indent(depth)?;
+            None
+        } else {
+            self.state.after_dash_depth
+        };
+        if compound::is_simple_key_text(&text) {
+            self.out.write_str(&text)?;
+        } else {
+            self.write_explicit_key_line(&text)?;
+            // Align `:` with `?`. The inline prefix `- ` always occupies two
+            // columns, regardless of the configured indentation step.
+            self.write_indent(inline_dash.unwrap_or(depth))?;
+            if inline_dash.is_some() {
+                self.out.write_str("  ")?;
+            }
+        }
+        self.out.write_char(':')?;
         Ok(())
+    }
+
+    /// A variant following `- &anchor` starts one level below the dash.
+    fn write_variant_key(&mut self, variant: &str, anchor_broke_line: bool) -> Result<()> {
+        let depth = match (anchor_broke_line, self.state.after_dash_depth) {
+            (true, Some(dash)) => checked_depth_add(dash, 1)?,
+            _ => self.state.depth,
+        };
+        self.write_block_key(variant, depth)
     }
 
     /// Write a double-quoted string with necessary escapes.
@@ -1212,14 +1251,13 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
     /// Open an externally tagged enum variant with data inside a flow collection.
     ///
     /// Writes `{Variant: `. The caller emits the payload in flow style and closes the brace.
-    /// The braces are required: a bare `Variant: payload` pair is only allowed as an entry of a flow sequence.
+    /// A bare pair would only work in a flow sequence without node properties.
     fn begin_flow_variant(&mut self, variant: &str) -> Result<()> {
         self.write_space_if_pending()?;
         self.write_scalar_prefix_if_anchor()?;
         self.out.write_char('{')?;
-        self.write_key_scalar(variant)?;
-        self.out.write_str(": ")?;
-        Ok(())
+        let text = scalar_key_to_string(variant, self.settings.yaml_12)?;
+        compound::write_flow_key(self.out, &text)
     }
 
     /// Temporarily mark that we are inside a flow container while running `f`.
@@ -1784,7 +1822,6 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
 
         let was_inline_value = self.state.pending_layout.pending_space_after_colon;
         let anchor_broke_line = self.has_pending_node_properties();
-        let after_dash_depth = self.state.after_dash_depth;
         self.write_anchor_for_complex_node()?;
 
         // If we are the value of a mapping key, YAML forbids "key: Variant: value" inline.
@@ -1801,13 +1838,8 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             // not the serializer's current depth (which may still be the outer level).
             let base = self.state.current_map_depth.unwrap_or(self.state.depth);
             let variant_depth = checked_depth_add(base, 1)?;
-            self.write_indent(variant_depth)?;
-            self.write_key_scalar(variant)?;
-            // Write ':' without trailing space, then mark that a space may be needed
-            // if the following value is a scalar.
-            self.out.write_str(":")?;
+            self.write_block_key(variant, variant_depth)?;
             self.state.pending_layout.pending_space_after_colon = true;
-            self.state.at_line_start = false;
             // Do not let any inline-after-dash hint leak into the variant's inner value.
             // After `Variant:`, the next node is in value position and must choose its own layout.
             self.state.pending_layout.pending_inline_map = false;
@@ -1823,22 +1855,8 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             return res;
         }
         // Otherwise (top-level or sequence context).
-        if self.state.at_line_start {
-            let depth = if anchor_broke_line {
-                match after_dash_depth {
-                    Some(depth) => checked_depth_add(depth, 1)?,
-                    None => self.state.depth,
-                }
-            } else {
-                self.state.depth
-            };
-            self.write_indent(depth)?;
-        }
-        self.write_key_scalar(variant)?;
-        // Write ':' without a space and defer spacing/newline to the value serializer.
-        self.out.write_str(":")?;
+        self.write_variant_key(variant, anchor_broke_line)?;
         self.state.pending_layout.pending_space_after_colon = true;
-        self.state.at_line_start = false;
         // Do not let SeqSer's "inline first key after dash" hint leak into the variant's inner value.
         // Without this, a struct/map value can start as `Variant: a: 1`.
         self.state.pending_layout.pending_inline_map = false;
@@ -1853,7 +1871,7 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             let key_column = if anchor_broke_line {
                 None
             } else {
-                Some(checked_indentation(self.settings.indent_step, d)? + 2)
+                Some(checked_column_after_dash(self.settings.indent_step, d)?)
             };
             let prev_key_column =
                 std::mem::replace(&mut self.state.current_map_key_column, key_column);
@@ -2035,7 +2053,6 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
 
         let was_inline_value = self.state.pending_layout.pending_space_after_colon;
         let anchor_broke_line = self.has_pending_node_properties();
-        let after_dash_depth = self.state.after_dash_depth;
         self.write_anchor_for_complex_node()?;
 
         // If we are the value of a mapping key, YAML forbids keeping a nested mapping
@@ -2048,10 +2065,8 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             }
             let base =
                 checked_depth_add(self.state.current_map_depth.unwrap_or(self.state.depth), 1)?;
-            self.write_indent(base)?;
-            self.write_key_scalar(variant)?;
-            self.out.write_str(":\n")?;
-            self.state.at_line_start = true;
+            self.write_block_key(variant, base)?;
+            self.newline()?;
             self.state.pending_layout.pending_inline_map = false;
             let depth_next = checked_depth_add(base, 1)?;
             return Ok(SeqSer {
@@ -2064,20 +2079,8 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             });
         }
         // Otherwise (top-level or sequence context).
-        if self.state.at_line_start {
-            let depth = if anchor_broke_line {
-                match after_dash_depth {
-                    Some(depth) => checked_depth_add(depth, 1)?,
-                    None => self.state.depth,
-                }
-            } else {
-                self.state.depth
-            };
-            self.write_indent(depth)?;
-        }
-        self.write_key_scalar(variant)?;
-        self.out.write_str(":\n")?;
-        self.state.at_line_start = true;
+        self.write_variant_key(variant, anchor_broke_line)?;
+        self.newline()?;
         let mut depth_next = checked_depth_add(self.state.depth, 1)?;
         if let Some(d) = self.state.after_dash_depth.take() {
             depth_next =
@@ -2235,7 +2238,6 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
 
         let was_inline_value = self.state.pending_layout.pending_space_after_colon;
         let anchor_broke_line = self.has_pending_node_properties();
-        let after_dash_depth = self.state.after_dash_depth;
         self.write_anchor_for_complex_node()?;
 
         // If we are the value of a mapping key, YAML forbids keeping a nested mapping
@@ -2250,10 +2252,8 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             // Indent the variant name one level under the parent mapping.
             let base =
                 checked_depth_add(self.state.current_map_depth.unwrap_or(self.state.depth), 1)?;
-            self.write_indent(base)?;
-            self.write_key_scalar(variant)?;
-            self.out.write_str(":\n")?;
-            self.state.at_line_start = true;
+            self.write_block_key(variant, base)?;
+            self.newline()?;
             // A complex key stages an inline hint for its value; clear it before the fields.
             self.state.pending_layout.pending_inline_map = false;
             // Fields indent one more level under the variant label.
@@ -2261,20 +2261,8 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             return Ok(StructVariantSer::external(self, depth_next));
         }
         // Otherwise (top-level or sequence context), emit the variant name at current depth.
-        if self.state.at_line_start {
-            let depth = if anchor_broke_line {
-                match after_dash_depth {
-                    Some(depth) => checked_depth_add(depth, 1)?,
-                    None => self.state.depth,
-                }
-            } else {
-                self.state.depth
-            };
-            self.write_indent(depth)?;
-        }
-        self.write_key_scalar(variant)?;
-        self.out.write_str(":\n")?;
-        self.state.at_line_start = true;
+        self.write_variant_key(variant, anchor_broke_line)?;
+        self.newline()?;
         // Default indentation for fields under a plain variant line.
         let mut depth_next = checked_depth_add(self.state.depth, 1)?;
         // Fields must be deeper than the variant label, including the "- " prefix.

@@ -276,7 +276,7 @@ fn composite_keys_round_trip_with_every_indentation_step() {
     ]);
     // In the list, the map opens right after the dash.
     let list = vec![map.clone(), map.clone()];
-    for indent_step in [1, 2, 3, 4, 8] {
+    for indent_step in 1..=64 {
         for compact_list_indent in [false, true] {
             let options = serde_saphyr::ser_options! {
                 indent_step: indent_step,
@@ -349,7 +349,7 @@ fn anchored_indented_key_round_trips_with_every_indentation_step() {
     }
 
     let text = "  a\nb\n";
-    for indent_step in [1, 2, 3, 4] {
+    for indent_step in 1..=64 {
         let map = AnchoredKey(text);
         let options = serde_saphyr::ser_options! { indent_step: indent_step };
 

@@ -223,5 +223,33 @@ fn anchored_enum_variants_inside_flow_sequences_round_trip() {
         "[&a1 {Newtype: 1}, &a2 {Tuple: [2, 3]}, &a3 {Struct: {x: 4}}]\n"
     );
     let decoded: Vec<Shape> = from_str(&yaml).unwrap();
-    assert_eq!(decoded[2], Shape::Struct { x: 4 });
+    assert_eq!(
+        decoded,
+        [
+            Shape::Newtype(1),
+            Shape::Tuple(2, 3),
+            Shape::Struct { x: 4 }
+        ]
+    );
+}
+
+#[test]
+fn flow_variant_names_obey_the_implicit_key_limit() {
+    struct Named(&'static str);
+
+    impl Serialize for Named {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_newtype_variant("Named", 0, self.0, &7u8)
+        }
+    }
+
+    let short = std::str::from_utf8(&[b'k'; 1024]).unwrap();
+    let long = std::str::from_utf8(&[b'k'; 1025]).unwrap();
+    let yaml = to_string(&FlowSeq([Named(short), Named(long)])).unwrap();
+    assert_eq!(yaml, format!("[{{{short}: 7}}, {{? {long} : 7}}]\n"));
+    let decoded: Vec<BTreeMap<String, u8>> = from_str(&yaml).unwrap();
+    assert_eq!(
+        decoded,
+        [short, long].map(|name| BTreeMap::from([(name.to_owned(), 7)]))
+    );
 }

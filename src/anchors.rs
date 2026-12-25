@@ -33,6 +33,16 @@
 //!
 //! For a complete working example of recursive anchors, see `examples/recursive_yaml.rs`.
 //!
+//! ## Directly nested anchors
+//!
+//! Transparent wrappers such as `RcAnchor<RcAnchor<String>>` or
+//! `ArcRecursive<ArcRecursive<String>>` describe one YAML node. The outermost
+//! wrapper of each kind owns the anchor during deserialization. A YAML tag on
+//! that node does not introduce a separate identity for the enum payload.
+//! An alias read with the same type shares the outer allocation and therefore also
+//! its contents. Reading the same anchor as two different `RcAnchor<T>` types (or
+//! two different `ArcAnchor<T>` types) remains an error.
+//!
 //! ## Limitation: `#[serde(flatten)]` buffering and strong-anchor identity
 //!
 //! Serde may buffer flattened content through internal content deserializers that do not

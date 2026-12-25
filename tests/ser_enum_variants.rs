@@ -287,7 +287,83 @@ fn empty_collections_after_block_fields_in_struct_variants_round_trip() {
     );
     assert_eq!(serde_saphyr::from_str::<Task>(&yaml).unwrap(), task);
 
-    let yaml = to_string(&vec![task]).unwrap();
+    let tasks = vec![
+        task,
+        Task::Run {
+            args: Vec::new(),
+            env: vec!["debug".to_owned()],
+            labels: BTreeMap::new(),
+            retries: 1,
+        },
+    ];
+    let yaml = to_string(&tasks).unwrap();
+    assert!(yaml.contains("- debug\n    labels: {}\n"), "{yaml}");
     let decoded: Vec<Task> = serde_saphyr::from_str(&yaml).unwrap();
+    assert_eq!(decoded, tasks);
     assert_eq!(to_string(&decoded).unwrap(), yaml);
+}
+
+#[test]
+fn block_variant_and_field_names_obey_the_rendered_key_limit() {
+    use serde::ser::{SerializeStructVariant, SerializeTupleVariant};
+    use serde_json::Value;
+    use serde_saphyr::{RcAnchor, from_str};
+
+    enum Named {
+        Newtype(&'static str),
+        Tuple(&'static str),
+        Struct(&'static str, &'static str),
+    }
+
+    impl Serialize for Named {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            match *self {
+                Self::Newtype(name) => s.serialize_newtype_variant("Named", 0, name, &7u8),
+                Self::Tuple(name) => {
+                    let mut tuple = s.serialize_tuple_variant("Named", 1, name, 2)?;
+                    tuple.serialize_field(&1u8)?;
+                    tuple.serialize_field(&2u8)?;
+                    tuple.end()
+                }
+                Self::Struct(name, key) => {
+                    let mut fields = s.serialize_struct_variant("Named", 2, name, 2)?;
+                    fields.serialize_field(key, &3u8)?;
+                    fields.serialize_field("next", &4u8)?;
+                    fields.end()
+                }
+            }
+        }
+    }
+
+    let short = std::str::from_utf8(&[b'k'; 1024]).unwrap();
+    let long = std::str::from_utf8(&[b'k'; 1025]).unwrap();
+    // The quotes push this field name over the limit.
+    let quoted = std::str::from_utf8(&[b':'; 1023]).unwrap();
+    let yaml = to_string(&Named::Newtype(short)).unwrap();
+    assert_eq!(yaml, format!("{short}: 7\n"));
+    let yaml = to_string(&Named::Newtype(long)).unwrap();
+    assert_eq!(yaml, format!("? {long}\n: 7\n"));
+    assert_eq!(from_str::<Value>(&yaml).unwrap()[long], 7);
+
+    let nested = BTreeMap::from([("item", Named::Tuple(long))]);
+    let yaml = to_string(&nested).unwrap();
+    assert_eq!(yaml, format!("item:\n  ? {long}\n  :\n    - 1\n    - 2\n"));
+    let expected = serde_json::to_value(nested).unwrap();
+    assert_eq!(from_str::<Value>(&yaml).unwrap(), expected);
+
+    for indent_step in [1, 2, 4] {
+        let options = serde_saphyr::ser_options! { indent_step: indent_step };
+        let items = [Named::Struct(long, quoted)];
+        let yaml = to_string_with_options(&items, options.clone()).unwrap();
+        assert!(yaml.starts_with(&format!("- ? {long}\n  :\n")));
+        assert!(yaml.contains(&format!("? \"{quoted}\"\n")));
+        let expected = serde_json::to_value(&items).unwrap();
+        assert_eq!(from_str::<Value>(&yaml).unwrap(), expected);
+
+        let anchored = items.map(RcAnchor::wrapping);
+        let yaml = to_string_with_options(&anchored, options).unwrap();
+        let pad = " ".repeat(indent_step);
+        assert!(yaml.starts_with(&format!("- &a1\n{pad}? {long}\n{pad}:\n")));
+        assert_eq!(from_str::<Value>(&yaml).unwrap(), expected);
+    }
 }
