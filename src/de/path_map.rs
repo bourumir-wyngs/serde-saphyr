@@ -619,7 +619,7 @@ impl PathMap {
         matches: impl Fn(&PathSegment, &PathSegment) -> bool,
     ) -> Option<(Locations, &str)> {
         let mut found = None;
-        let mut stack = smallvec::SmallVec::<[_; 4]>::new();
+        let mut stack = smallvec::SmallVec::<_, 4>::new();
         stack.push(self.nodes[ROOT].children.iter());
         while let Some(children) = stack.last_mut() {
             let Some((segment, &child)) = children.next() else {
