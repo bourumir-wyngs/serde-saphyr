@@ -1,0 +1,52 @@
+name: MSRV tests
+
+on:
+  push:
+    branches: ["master"]
+  pull_request:
+    branches: ["master"]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  msrv:
+    name: Test declared MSRV
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # Select the exact minimum patch before computing the Rust cache key.
+      - name: Install minimum Rust toolchain from Cargo.toml
+        run: |
+          msrv=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["rust-version"])')
+          if [[ "$msrv" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            msrv="$msrv.0"
+          fi
+          rustup toolchain install "$msrv" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
+          rustc +"$msrv" -V
+          cargo +"$msrv" -V
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Prefetch dependencies
+        run: cargo fetch --locked
+
+      - name: Run full test suite
+        run: |
+          cargo test --locked --offline --doc --all-features
+          cargo test --locked --offline
+          cargo test --locked --offline --features miette
+          cargo test --locked --offline --features garde,validator,miette,figment,robotics
+          cargo test --locked --offline --no-default-features --features serialize,deserialize
+          cargo test --locked --offline --no-default-features --features deserialize,granit-parser/comments --test without_comments
+          cargo test --locked --offline --no-default-features --features include,granit-parser/comments --test without_comments
+          cargo test --locked --offline --features huge_documents
+          cargo test --locked --offline --all-features
