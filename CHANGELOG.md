@@ -106,7 +106,7 @@
   trailing line breaks (`|+`).
 
 ### Dependencies
-  - Updated to smallvec 2.0
+  - Updated to smallvec 2.0, Rust 1.100
 
 ## 3.1.0
 
