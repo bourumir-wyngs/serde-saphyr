@@ -16,15 +16,10 @@ concurrency:
 
 jobs:
   yaml-compatibility:
-    # Temporarily disabled; remove this condition to re-enable the integration tests.
-    if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
 
     env:
-      # Keep the consumer fixed so failures track changes in serde-saphyr.
-      # NUSHELL_REV: d7cb4e589ea53bd1a0bb29dd78d63b76fcb59862
-      NUSHELL_REV: main
       CARGO_BUILD_JOBS: "2"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -41,39 +36,39 @@ jobs:
           path: serde-saphyr
           persist-credentials: false
 
-      - name: Checkout pinned Nushell
+      - name: Checkout Nushell main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: nushell/nushell
-          ref: ${{ env.NUSHELL_REV }}
+          ref: main
           path: nushell
           persist-credentials: false
 
-      - name: Adapt Nushell's blank-line formatting expectation
+      - name: Use local serde-saphyr
         run: |
-          # serde-saphyr #249 removes structural indentation from empty scalar lines.
-          # Keep the exact-output test enabled while Nushell expects the old formatting.
+          git rev-parse HEAD
           python3 - <<'PY'
+          import re
+          import tomllib
           from pathlib import Path
 
-          path = Path("crates/nu-command/tests/format_conversions/yaml.rs")
+          path = Path("Cargo.toml")
           source = path.read_text()
-          marker = "fn convert_multiline_string_uses_chomping_indicators() -> Result {"
-          if source.count(marker) != 1:
-              raise SystemExit("Nushell's chomping test changed; review the #249 adaptation")
-          start = source.index(marker)
-          end = source.index("\n}\n", start) + 2
-          test = source[start:end]
-          old = r'.expect_value_eq("string: |+\n  Hello\n  world\n  \n")'
-          new = r'.expect_value_eq("string: |+\n  Hello\n  world\n\n")'
-          counts = (test.count(old), test.count(new))
-          if counts == (1, 0):
-              path.write_text(source[:start] + test.replace(old, new, 1) + source[end:])
-              print("Adapted Nushell's expected blank line for serde-saphyr #249")
-          elif counts == (0, 1):
-              print("Nushell already expects unindented blank lines")
-          else:
-              raise SystemExit("Nushell's chomping fixture changed; review the #249 adaptation")
+
+          # Use this checkout even when Nushell has locked an older release.
+          updated, count = re.subn(
+              r'^serde-saphyr[ \t]*=[ \t]*"[^"\n]+"[ \t]*$',
+              'serde-saphyr = { path = "../serde-saphyr" }',
+              source,
+              flags=re.MULTILINE,
+          )
+          if count != 1:
+              raise SystemExit("Expected one Nushell serde-saphyr workspace dependency")
+
+          dependency = tomllib.loads(updated)["workspace"]["dependencies"]["serde-saphyr"]
+          if dependency != {"path": "../serde-saphyr"}:
+              raise SystemExit("Failed to replace Nushell workspace dependency")
+          path.write_text(updated)
           PY
 
       - name: Install Nushell's Rust toolchain
@@ -87,38 +82,14 @@ jobs:
         with:
           workspaces: nushell -> target
 
-      - name: Test Nushell against this serde-saphyr checkout
+      - name: Verify local serde-saphyr dependency
         run: |
           set -o pipefail
+          cargo tree --color never -p nu-heavy-utils --depth 1 --edges normal |
+            grep -F "($GITHUB_WORKSPACE/serde-saphyr)"
 
-          test_downstream() {
-            local library_path="$GITHUB_WORKSPACE/serde-saphyr"
-            local patch="patch.crates-io.serde-saphyr.path=\"$library_path\""
-            local version
+      - name: Test Nushell YAML parsing and serialization
+        run: cargo test --locked -p nu-heavy-utils --lib 'yaml::'
 
-            version=$(python3 -c 'import tomllib; print(tomllib.load(open("../serde-saphyr/Cargo.toml", "rb"))["package"]["version"])')
-            # Align the consumer's requirement with the version under test: a
-            # crates.io patch cannot satisfy an older major-version requirement.
-            sed -i -E \
-              "s/^(serde-saphyr[[:space:]]*=[[:space:]]*)\"[^\"]*\"/\1\"=$version\"/" \
-              Cargo.toml
-
-            cargo --config "$patch" update \
-              -p serde-saphyr --precise "$version"
-
-            cargo --config "$patch" tree \
-              --color never \
-              -p nu-heavy-utils --depth 1 --edges normal |
-              grep -F -- \
-                "serde-saphyr v$version ($library_path)"
-
-            # Parser, serializer, tagged values and roundtrip tests.
-            cargo --config "$patch" test \
-              -p nu-heavy-utils --lib 'yaml::'
-
-            # Tests exercising YAML through Nushell commands.
-            cargo --config "$patch" test \
-              -p nu-command --test tests 'format_conversions::yaml::'
-          }
-
-          test_downstream
+      - name: Test Nushell YAML commands
+        run: cargo test --locked -p nu-command --test tests 'format_conversions::yaml::'
