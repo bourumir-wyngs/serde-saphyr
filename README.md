@@ -4,7 +4,7 @@
 [![Miri](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/miri.yml/badge.svg)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/miri.yml)
 [![Panic safety is fuzz tested](https://img.shields.io/badge/panic%20safety-fuzz%20tested-brightgreen)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/ci.yml)
 [![Rust CI](https://img.shields.io/github/actions/workflow/status/bourumir-wyngs/serde-saphyr/rust.yml?branch=master&label=Rust%20CI)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/rust.yml)
-[![MSRV](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/msrv.yml/badge.svg?branch=master)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/msrv.yml)
+[![MSRV](https://img.shields.io/crates/msrv/serde-saphyr?label=MSRV)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/msrv.yml)
 [![docs.rs](https://docs.rs/serde-saphyr/badge.svg)](https://docs.rs/serde-saphyr)
 [![Test coverage on Codecov](https://codecov.io/gh/bourumir-wyngs/serde-saphyr/graph/badge.svg)](https://codecov.io/gh/bourumir-wyngs/serde-saphyr)
 
@@ -15,7 +15,6 @@
 
 [![Socket](https://socket.dev/api/badge/cargo/package/serde-saphyr)](https://socket.dev/cargo/package/serde-saphyr)
 [![Dependency status on deps.rs](https://deps.rs/crate/serde-saphyr/latest/status.svg)](https://deps.rs/crate/serde-saphyr/latest)
-[![Minimum supported Rust version on crates.io](https://img.shields.io/crates/msrv/serde-saphyr?label=MSRV)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/msrv.yml)
 [![Published version on crates.io](https://img.shields.io/crates/v/serde-saphyr.svg?label=crates.io)](https://crates.io/crates/serde-saphyr)
 [![Total downloads on crates.io](https://img.shields.io/crates/d/serde-saphyr.svg?label=downloads)](https://crates.io/crates/serde-saphyr)
 
