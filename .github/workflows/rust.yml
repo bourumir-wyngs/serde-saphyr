@@ -117,16 +117,16 @@ jobs:
           cargo test --locked --offline --features huge_documents
 
   msrv:
-    name: MSRV (Rust 1.89)
+    name: MSRV (Rust 1.100)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       # Pick toolchain BEFORE rust-cache (cache key includes rustc version).
-      - name: Install Rust 1.89
+      - name: Install Rust 1.100
         run: |
-          rustup toolchain install 1.89.0 --profile minimal
-          rustup default 1.89.0
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
           rustc -V
           cargo -V
 

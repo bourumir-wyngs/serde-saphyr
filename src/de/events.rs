@@ -9,7 +9,7 @@ use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
 use granit_parser::ScalarStyle;
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
 use super::error::Error;
 #[cfg(feature = "properties")]
@@ -339,8 +339,8 @@ pub(crate) enum NodeOrigin {
 /// that buffering an ordinary container does not erase any aliases nested inside it.
 #[derive(Debug, Default)]
 pub(super) struct RecordedEvents<'a> {
-    events: SmallVec<[Ev<'a>; 1]>,
-    origins: SmallVec<[(usize, NodeOrigin); 1]>,
+    events: SmallVec<Ev<'a>, 1>,
+    origins: SmallVec<(usize, NodeOrigin), 1>,
 }
 
 impl<'a> RecordedEvents<'a> {
@@ -350,11 +350,11 @@ impl<'a> RecordedEvents<'a> {
 
     pub(super) fn from_event(event: Ev<'a>, origin: NodeOrigin) -> Self {
         Self {
-            events: smallvec![event],
+            events: SmallVec::from([event]),
             origins: if origin == NodeOrigin::Direct {
                 SmallVec::new()
             } else {
-                smallvec![(0, origin)]
+                SmallVec::from([(0, origin)])
             },
         }
     }
@@ -391,7 +391,7 @@ impl<'a> RecordedEvents<'a> {
 impl<'a> From<Vec<Ev<'a>>> for RecordedEvents<'a> {
     fn from(events: Vec<Ev<'a>>) -> Self {
         Self {
-            events: SmallVec::from_vec(events),
+            events: SmallVec::from(events),
             origins: SmallVec::new(),
         }
     }

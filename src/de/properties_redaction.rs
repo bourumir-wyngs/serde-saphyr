@@ -44,7 +44,7 @@ pub(crate) struct ScalarRedactionCtx {
 #[derive(Default)]
 struct InterpRedactionScope {
     // First-seen order breaks ties when different placeholders expand to the same value.
-    pairs: smallvec::SmallVec<[Rc<ScalarRedactionCtx>; 1]>,
+    pairs: smallvec::SmallVec<Rc<ScalarRedactionCtx>, 1>,
     // Scalar scopes commonly see just one pair. Index only the pairs after it.
     subsequent: HashSet<Rc<ScalarRedactionCtx>>,
 }
