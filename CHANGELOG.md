@@ -1,109 +1,109 @@
 # Changelog
 
-## Unreleased
+## 3.2.0
 
-- Added `Options::coerce_quoted_scalars` (default: `false`) to allow untagged
-  quoted and block scalars in directly typed integer, float and boolean fields.
-  This restores compatibility for applications migrating from 2.x that receive
-  generated configuration such as Helm's `port: "8080"` and `enabled: "true"`.
-  [Scalo issue #952](https://github.com/hyperi-io/scalo-rs/issues/952) documents
-  the startup failures and its [Renovate restriction](https://github.com/hyperi-io/scalo-rs/blob/main/renovate.json)
-  preventing upgrades to 3.x. Explicit tags, untyped YAML inference and existing
-  numeric/boolean policies are unchanged. This does not coerce strings after
-  another deserializer (such as Figment) has buffered the values.
+### Deserialization
 
-- Added `Options::skip_null_documents`. Multi-document APIs still skip empty and
-  null documents by default. Set it to `false` to preserve their positions and
+- Set `Options::coerce_quoted_scalars` to `true` to accept untagged quoted and
+  block scalars in directly typed integer, float, and boolean fields. This lets
+  applications migrating from 2.x read generated settings such as `port: "8080"`
+  and `enabled: "true"`. The option defaults to `false`. It respects explicit
+  tags and existing numeric and boolean policies. Untyped values and strings
+  already buffered by another deserializer such as Figment retain their types.
+- The default `Reject` policy now accepts non-finite floats in ignored fields.
+  `RejectAlways` and `Strict` continue to reject them.
+- `Commented<T>` preserves empty `#` lines in captured comments. On sequence
+  items, it keeps comments on the dash and before the value in source order.
+
+### Document streams and includes
+
+- Added `iter_from_str` and `iter_from_str_with_options` to read one YAML
+  document at a time while borrowing from the input string.
+- Multi-document APIs skip empty and null documents by default. Set
+  `Options::skip_null_documents` to `false` to preserve their positions and
   deserialize them into the requested type, for example as `None` for `Option<T>`.
-- Added `iter_from_str` and `iter_from_str_with_options` to deserialize YAML
-  documents one at a time while borrowing from the original string.
 - Made `Options::validate()` public so callers can check settings before
   constructing a document iterator.
-- Fixed document iterators losing later documents after an alias error or
-  an indentation error on a mapping key. An alias that never starts replay
-  no longer causes a later `<<` value to count as a merge key.
-- Fixed `!include` losing a document, sequence element, or mapping value when
-  the included file contained only comments. Empty and comment-only inputs now
-  produce one null for both text and reader sources. The reader byte limit
-  now counts the original blank input instead of a replacement `~`.
-- String and reader snippets now count LF, CRLF, and lone CR line breaks
-  consistently, including when the reader buffer splits a CRLF pair.
-  Reader snippets use decoded text so UTF-16LE and UTF-16BE diagnostics
-  show the correct source line and caret.
-  String iterators reuse their position to avoid rescanning the entire
-  input for each error.
-- Added `Options::budget_scope` for multi-document strings and byte slices.
-  `EnforcingPolicy::PerDocument` resets structural limits for each document
-  and ignores `max_documents`. `PerDocumentCounting` resets the same limits
-  and enforces `max_documents` across the stream, including skipped documents.
-  Reader iterators also accept `PerDocumentCounting`. Defaults are unchanged.
-  With `serde_derived_types`, older YAML and JSON settings without `budget_scope`
-  default to `all_content`. Previously stored `Options` in positional binary
-  formats such as bincode may need migration.
+- Document iterators can resume after an alias error or an indentation error
+  on a mapping key. An alias that fails before replay starts no longer causes
+  a later `<<` value to be treated as a merge key.
+- Empty and comment-only inputs produce one null for both text and reader
+  sources. An `!include` containing only comments now preserves the document,
+  sequence item, or mapping value it supplies. The reader byte limit counts
+  the original blank input.
 
-- Added `Deserializer::with_path_map` and `deserialize_with_path_map` for
-  one-pass deserialization with YAML locations. Enable `path_map` directly or
-  through `garde` or `validator`. Use `PathMap::contains_exact` and
-  `locations_exact` to query recorded paths. `key_locations_exact` locates
-  mapping keys separately from their values. `locations_exact_or_ancestor`
-  finds the nearest recorded path without trying alternate spellings.
-- Start a path with a mapping key using `PathKey::from("servers")`. Like
-  `join_key`, it accepts any `Into<String>` key. `PathKey::new()` still selects the root.
-- Path maps now record explicitly tagged scalar keys, including `!!timestamp`,
-  `!!int` and `!!binary`.
-- Path recording now follows `Spanned<T>`, externally tagged enum payloads
-  and local tags buffered by Serde for untagged enums.
-- Path maps now store each parent key once per mapping. This reduces memory
-  use for nested collections, including when validating with `garde` or `validator`.
+### Resource limits
+
+- Added `Options::budget_scope` for multi-document strings and byte slices,
+  which share one budget by default. `EnforcingPolicy::PerDocument` resets
+  structural limits for each document and ignores `max_documents`.
+  `PerDocumentCounting` also resets structural limits but enforces
+  `max_documents` across the stream, including skipped documents. Reader
+  iterators default to `PerDocument` and also accept `PerDocumentCounting`.
+- With `serde_derived_types`, older YAML and JSON settings that omit
+  `budget_scope` default to `all_content`. Previously stored `Options` in
+  positional binary formats such as bincode may need migration.
+- Raised the default `Budget::max_nodes` from 250,000 to 1,000,000 for large,
+  shallow datasets. Set `max_nodes: 250_000` to keep the previous cap. The
+  default event limit is 1,000,000.
+- `Budget::max_buffered_comment_events` now uses the `granit-parser` default,
+  raising the limit from 32 to 1,024.
+- Node and event budget errors now report the observed count and configured
+  limit. Developer messages also identify the corresponding `Budget` field.
+
+### Path maps and diagnostics
+
+- Added `Deserializer::with_path_map` and `deserialize_with_path_map` to
+  record YAML source locations during deserialization. Enable the `path_map`
+  feature directly or through `garde` or `validator`.
+- Use `PathMap::contains_exact` to check whether a path was recorded,
+  `locations_exact` to locate its value, and `key_locations_exact` to locate
+  its mapping key. `locations_exact_or_ancestor` falls back to the nearest
+  recorded ancestor using exact path spelling.
+- Use `PathKey::from("servers")` to start a path at a mapping key. Like
+  `join_key`, it accepts any `Into<String>` key. `PathKey::new()` selects
+  the root.
+- Path maps now record explicitly tagged scalar keys such as `!!timestamp`,
+  `!!int`, and `!!binary`. They also track `Spanned<T>`, externally tagged
+  enum payloads, and local tags buffered by Serde for untagged enums.
+- Path maps store each parent key once per mapping, reducing memory use for
+  nested collections and validation with `garde` or `validator`.
 - Validation diagnostics now locate root values, including scalars and
   sequences. Garde errors inside enum variants point to the failing field
   or sequence item in both tag and mapping forms.
-- `Commented<T>` now keeps sequence item comments in source order, including
-  empty `#` lines between a comment on the dash and the value.
-- Preserve blank lines in comments
-- Raised the default `Budget::max_nodes` from 250,000 to 1,000,000 so that
-  large, shallow datasets can load with the default budget. The event limit
-  remains 1,000,000. Set `max_nodes: 250_000` to keep the previous cap.
-- Node and event budget errors now show the observed count and configured
-  limit. Developer messages also name the corresponding `Budget` field.
-- `Budget::max_buffered_comment_events` now defaults to the limit from
-  `granit-parser`. Due optimizations in granit-parser, the limit has
-   been raised from 32 to 1024.
-- Fixed a bug where a non-finite float in an ignored field could prevent a
-  struct from deserializing under the default `Reject` policy. `RejectAlways`
-  and `Strict` still reject non-finite floats in ignored fields.
+- String and reader snippets count LF, CRLF, and lone CR line breaks
+  consistently, even when a CRLF pair spans reader buffers. Reader snippets
+  use decoded UTF-16LE and UTF-16BE text to place the caret on the correct
+  line. String iterators resume from their previous position when locating
+  the next error.
+
+### Anchors and aliases
+
+- Directly nested `RcAnchor`, `ArcAnchor`, `RcRecursive`, and `ArcRecursive`
+  wrappers share one YAML anchor and round-trip when aliases use the same
+  type. Generated anchor numbers can change. A cycle with no node to anchor
+  returns a serialization error.
+- Anchored, tagged enums such as `&a !V 42` now deserialize when the enum and
+  its payload use the same strong anchor wrapper. In `&a {V: &b 42}`, the
+  separate anchor on the payload identifies the inner value.
 - Self-nesting transparent types that repeatedly wrap the same YAML node in
-  `RcAnchor`, `ArcAnchor`, `RcRecursive` or `ArcRecursive` now respect the
-  deserialization depth budget and return a depth error before the stack overflows.
-- Fixed deserialization of anchored, tagged enums such as `&a !V 42` when the
-  enum and its payload use the same strong anchor wrapper. A separate anchor
-  on the value in `&a {V: &b 42}` still identifies the inner value.
+  one of these four wrappers now return a deserialization depth error before
+  the stack overflows.
 
 ### YAML serialization
 
-- Fixed empty collections following block values in enum struct variants
-  ([#338](https://github.com/bourumir-wyngs/serde-saphyr/pull/338)) and alignment
-  of explicit mapping keys at custom indentation widths
-  ([#341](https://github.com/bourumir-wyngs/serde-saphyr/pull/341)).
-- Enum variants with data now use braced mappings in flow collections, including
-  `[{New: 1}]` where `[New: 1]` was previously emitted
-  ([#339](https://github.com/bourumir-wyngs/serde-saphyr/pull/339)).
-  Variant and field names that exceed YAML's 1024-character implicit key limit
-  after quoting now use explicit keys in both block and flow style.
-- Literal and folded string wrappers use plain or quoted strings inside flow
-  collections ([#340](https://github.com/bourumir-wyngs/serde-saphyr/pull/340)).
-  `FlowSeq` and `FlowMap` no longer affect later fields when the wrapped value
-  is absent, scalar, or already inside a flow collection
-  ([#344](https://github.com/bourumir-wyngs/serde-saphyr/pull/344)).
-- Directly nested anchor wrappers share one YAML anchor. Generated anchor
-  numbers can change. Nested `RcAnchor`, `ArcAnchor`, `RcRecursive` and
-  `ArcRecursive` values now round-trip when aliases use the same type.
-  A cycle with no node to anchor returns a
-  serialization error instead of emitting an undefined alias
-  ([#342](https://github.com/bourumir-wyngs/serde-saphyr/pull/342)).
-- `SpaceAfter` no longer adds a newline to the contents of a literal block
-  scalar that keeps trailing line breaks (`|+`)
-  ([#343](https://github.com/bourumir-wyngs/serde-saphyr/pull/343)).
+- Enum struct variants now round-trip when an empty collection follows a
+  block value. Explicit mapping keys align correctly at custom indentation
+  widths.
+- Enum variants with data now use braced mappings in flow collections, for
+  example `[{New: 1}]`. Variant and field names that exceed YAML's
+  1,024-character implicit key limit after quoting use explicit keys in both
+  block and flow style.
+- Literal and folded string wrappers emit plain or quoted strings inside flow
+  collections. When a `FlowSeq` or `FlowMap` value is absent, scalar, or
+  already in a flow collection, later fields now keep their own formatting.
+- `SpaceAfter` preserves the contents of literal block scalars that keep
+  trailing line breaks (`|+`).
 
 ## 3.1.0
 
