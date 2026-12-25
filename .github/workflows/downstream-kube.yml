@@ -1,0 +1,98 @@
+name: Kube integration
+
+on:
+  push:
+    branches: ["master"]
+  pull_request:
+    branches: ["master"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: downstream-kube-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  yaml-compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUSTUP_TOOLCHAIN: stable
+
+    defaults:
+      run:
+        shell: bash
+        working-directory: kube
+
+    steps:
+      - name: Checkout serde-saphyr under test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: serde-saphyr
+          persist-credentials: false
+
+      # Follow upstream development rather than a fixed revision.
+      - name: Checkout kube main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kube-rs/kube
+          ref: main
+          path: kube
+          persist-credentials: false
+
+      - name: Use local serde-saphyr
+        run: |
+          git rev-parse HEAD
+          python3 - <<'PY'
+          import re
+          import tomllib
+          from pathlib import Path
+
+          path = Path("Cargo.toml")
+          source = path.read_text()
+
+          # Replace the workspace requirement even if kube still uses an older
+          # major version (see kube-rs/kube#2198).
+          updated, count = re.subn(
+              r'^serde-saphyr[ \t]*=[ \t]*"[^"\n]+"[ \t]*$',
+              'serde-saphyr = { path = "../serde-saphyr" }',
+              source,
+              flags=re.MULTILINE,
+          )
+          if count != 1:
+              raise SystemExit("Expected one kube serde-saphyr workspace dependency")
+
+          dependency = tomllib.loads(updated)["workspace"]["dependencies"]["serde-saphyr"]
+          if dependency != {"path": "../serde-saphyr"}:
+              raise SystemExit("Failed to replace kube workspace dependency")
+          path.write_text(updated)
+          PY
+
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: kube -> target
+
+      - name: Verify local serde-saphyr dependency
+        run: |
+          set -o pipefail
+          cargo tree --color never -p kube-client --depth 1 --edges normal |
+            grep -F "($GITHUB_WORKSPACE/serde-saphyr)"
+
+      # Use kube's own CI commands, excluding tests requiring a live cluster.
+      - name: Run kube library tests
+        run: |
+          cargo test --workspace --lib --all-features \
+            --exclude kube-examples --exclude e2e
+
+      - name: Run kube example tests
+        run: cargo test -p kube-examples --examples --all-features
