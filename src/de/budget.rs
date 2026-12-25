@@ -581,7 +581,7 @@ pub(crate) struct BudgetEnforcer {
     report: BudgetReport,
     depth: usize,
     defined_anchors: HashSet<usize>,
-    containers: SmallVec<ContainerState, 64>,
+    containers: SmallVec<[ContainerState; 64]>,
     /// A raw alias has been charged but has not yet supplied its mapping key or value.
     pending_alias: bool,
     scope: EnforcingPolicy,

@@ -864,7 +864,7 @@ fn main() {
 To choose a different collection, use
 [`serde_saphyr::from_str_multiple`](https://docs.rs/serde-saphyr/latest/serde_saphyr/fn.from_str_multiple.html).
 It supports any collection implementing `Default + Extend<T>`, such as `Vec<T>`, `VecDeque<T>`,
-`BTreeSet<T>`, or custom storage like [`SmallVec<T, N>`](https://docs.rs/smallvec/latest/smallvec/struct.SmallVec.html).
+`BTreeSet<T>`, or custom storage like [`SmallVec<T>`](https://docs.rs/smallvec/latest/smallvec/struct.SmallVec.html).
 Documents are added in input order, but sets may change the order or discard duplicates. Explicit
 type arguments specify both the document and collection types. Specifying the document type also
 resolves ambiguity when the collection implements `Extend` for multiple item types:

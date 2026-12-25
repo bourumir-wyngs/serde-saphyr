@@ -335,7 +335,7 @@ pub(super) fn capture_value_events<'a>(
 
     with_deferred_recursive_aliases(ev, |ev| {
         let mut events = RecordedEvents::new();
-        let mut stack = smallvec::SmallVec::<Next, 8>::new();
+        let mut stack = smallvec::SmallVec::<[Next; 8]>::new();
         loop {
             // Filling lookahead can enter or leave an alias replay frame.
             let _ = ev.peek()?;
