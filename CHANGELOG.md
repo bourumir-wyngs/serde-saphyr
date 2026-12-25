@@ -105,6 +105,9 @@
 - `SpaceAfter` preserves the contents of literal block scalars that keep
   trailing line breaks (`|+`).
 
+### Dependencies
+  - Updated to smallvec 2.0, Rust 1.100
+
 ## 3.1.0
 
 ### Streaming error recovery
