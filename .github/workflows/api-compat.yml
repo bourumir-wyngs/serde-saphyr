@@ -6,45 +6,19 @@ on:
   pull_request:
     branches: ["master"]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
-
-env:
-  BASELINE_REF: "3.0.0"
 
 jobs:
   semver:
     name: cargo-semver-checks
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          fetch-tags: true
+      - uses: actions/checkout@v5
 
-      - name: Locate API baseline
-        id: baseline
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          if git rev-parse --quiet --verify "${BASELINE_REF}^{commit}" >/dev/null; then
-            echo "skip=false" >> "${GITHUB_OUTPUT}"
-            echo "rev=${BASELINE_REF}" >> "${GITHUB_OUTPUT}"
-            echo "Using API baseline ${BASELINE_REF}."
-          else
-            echo "skip=true" >> "${GITHUB_OUTPUT}"
-            echo "Baseline ${BASELINE_REF} does not exist yet; skipping API compatibility check."
-          fi
-
-      - name: Install Rust
-        if: steps.baseline.outputs.skip == 'false'
-        uses: dtolnay/rust-toolchain@stable
-
+      # Let cargo-semver-checks select the latest eligible stable release
+      # on crates.io, including the current version if already published.
       - name: Check public API compatibility
-        if: steps.baseline.outputs.skip == 'false'
         uses: obi1kenobi/cargo-semver-checks-action@v2
-        with:
-          baseline-rev: ${{ steps.baseline.outputs.rev }}

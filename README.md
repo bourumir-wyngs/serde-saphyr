@@ -2,20 +2,21 @@
 
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](https://github.com/rust-secure-code/safety-dance/)
 [![Miri](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/miri.yml/badge.svg)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/miri.yml)
-[![panic-free](https://img.shields.io/badge/panic--free-%E2%9C%94%EF%B8%8F-brightgreen)](https://effective-rust.com/panic.html)
-[![GitHub Workflow Status](https://img.shields.io/github/actions/workflow/status/bourumir-wyngs/serde-saphyr/rust.yml)](https://github.com/bourumir-wyngs/serde-saphyr/actions)
+[![Panic safety is fuzz tested](https://img.shields.io/badge/panic%20safety-fuzz%20tested-brightgreen)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/ci.yml)
+[![Rust CI](https://img.shields.io/github/actions/workflow/status/bourumir-wyngs/serde-saphyr/rust.yml?branch=master&label=Rust%20CI)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/rust.yml)
+[![MSRV](https://img.shields.io/crates/msrv/serde-saphyr?label=MSRV)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/msrv.yml)
 [![docs.rs](https://docs.rs/serde-saphyr/badge.svg)](https://docs.rs/serde-saphyr)
-[![codecov](https://codecov.io/gh/bourumir-wyngs/serde-saphyr/graph/badge.svg)](https://codecov.io/gh/bourumir-wyngs/serde-saphyr)
+[![Test coverage on Codecov](https://codecov.io/gh/bourumir-wyngs/serde-saphyr/graph/badge.svg)](https://codecov.io/gh/bourumir-wyngs/serde-saphyr)
 
 [![Fuzz & Audit](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/ci.yml/badge.svg)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/ci.yml)
-[![crates.io](https://img.shields.io/crates/l/serde-saphyr.svg)](https://crates.io/crates/serde-saphyr)
-[![API compatibility](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/api-compat.yml/badge.svg)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/api-compat.yml)
+[![License](https://img.shields.io/crates/l/serde-saphyr.svg?label=license)](https://crates.io/crates/serde-saphyr)
+[![API compatibility with the latest eligible crates.io release](https://img.shields.io/github/actions/workflow/status/bourumir-wyngs/serde-saphyr/api-compat.yml?branch=master&label=API%20vs%20crates.io)](https://github.com/bourumir-wyngs/serde-saphyr/actions/workflows/api-compat.yml)
 [![CodSpeed](https://img.shields.io/endpoint?url=https://codspeed.io/badge.json)](https://app.codspeed.io/bourumir-wyngs/serde-saphyr?utm_source=badge)
 
 [![Socket](https://socket.dev/api/badge/cargo/package/serde-saphyr)](https://socket.dev/cargo/package/serde-saphyr)
-[![dependency status](https://deps.rs/crate/serde-saphyr/latest/status.svg)](https://deps.rs/crate/serde-saphyr/latest)
-[![crates.io](https://img.shields.io/crates/v/serde-saphyr.svg)](https://crates.io/crates/serde-saphyr)
-[![crates.io](https://img.shields.io/crates/d/serde-saphyr.svg)](https://crates.io/crates/serde-saphyr)
+[![Dependency status on deps.rs](https://deps.rs/crate/serde-saphyr/latest/status.svg)](https://deps.rs/crate/serde-saphyr/latest)
+[![Published version on crates.io](https://img.shields.io/crates/v/serde-saphyr.svg?label=crates.io)](https://crates.io/crates/serde-saphyr)
+[![Total downloads on crates.io](https://img.shields.io/crates/d/serde-saphyr.svg?label=downloads)](https://crates.io/crates/serde-saphyr)
 
 **serde-saphyr** is a strongly typed YAML deserializer built on top of [`granit-parser`](https://crates.io/crates/granit-parser).
 

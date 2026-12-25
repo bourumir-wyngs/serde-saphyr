@@ -1,0 +1,59 @@
+name: MSRV
+
+on:
+  push:
+    branches: ["master"]
+  pull_request:
+    branches: ["master"]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Keep this independent of Cargo.toml so a manifest edit cannot silently raise the MSRV.
+  RUSTUP_TOOLCHAIN: "1.89.0"
+
+jobs:
+  msrv:
+    name: Test declared MSRV
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check the declared MSRV against project policy
+        run: |
+          msrv=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["rust-version"])')
+          if [[ "$msrv" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            msrv="$msrv.0"
+          fi
+          if [[ "$msrv" != "$RUSTUP_TOOLCHAIN" ]]; then
+            echo "::error file=Cargo.toml::Declared MSRV $msrv differs from $RUSTUP_TOOLCHAIN. For an intentional change, update both Cargo.toml and msrv.yml."
+            exit 1
+          fi
+
+      - name: Install minimum Rust toolchain
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc -V
+          cargo -V
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Prefetch dependencies
+        run: cargo fetch --locked
+
+      - name: Run full test suite
+        run: |
+          cargo test --locked --offline --doc --all-features
+          cargo test --locked --offline
+          cargo test --locked --offline --features miette
+          cargo test --locked --offline --features garde,validator,miette,figment,robotics
+          cargo test --locked --offline --no-default-features --features serialize,deserialize
+          cargo test --locked --offline --no-default-features --features deserialize,granit-parser/comments --test without_comments
+          cargo test --locked --offline --no-default-features --features include,granit-parser/comments --test without_comments
+          cargo test --locked --offline --features huge_documents
+          cargo test --locked --offline --all-features
