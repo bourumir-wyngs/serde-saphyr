@@ -13,6 +13,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Keep this independent of Cargo.toml so a manifest edit cannot silently raise the MSRV.
+  RUSTUP_TOOLCHAIN: "1.89.0"
 
 jobs:
   msrv:
@@ -21,17 +23,22 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # Select the exact minimum patch before computing the Rust cache key.
-      - name: Install minimum Rust toolchain from Cargo.toml
+      - name: Check the declared MSRV against project policy
         run: |
           msrv=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["rust-version"])')
           if [[ "$msrv" =~ ^[0-9]+\.[0-9]+$ ]]; then
             msrv="$msrv.0"
           fi
-          rustup toolchain install "$msrv" --profile minimal
-          echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
-          rustc +"$msrv" -V
-          cargo +"$msrv" -V
+          if [[ "$msrv" != "$RUSTUP_TOOLCHAIN" ]]; then
+            echo "::error file=Cargo.toml::Declared MSRV $msrv differs from $RUSTUP_TOOLCHAIN. For an intentional change, update both Cargo.toml and msrv.yml."
+            exit 1
+          fi
+
+      - name: Install minimum Rust toolchain
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc -V
+          cargo -V
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
