@@ -149,6 +149,14 @@ pub trait Localizer {
         Cow::Borrowed("deserialization callback failed")
     }
 
+    /// Message for an explicit YAML tag rejected by policy.
+    ///
+    /// `tag` retains the original handle and may contain decoded control
+    /// characters. The renderer escapes them after localization.
+    fn tag_not_allowed(&self, tag: &str) -> Cow<'static, str> {
+        Cow::Owned(format!("YAML tag `{tag}` is not allowed by this policy"))
+    }
+
     /// Suffix for alias-related errors when a distinct defined-location is available.
     ///
     /// Default wording matches the crate's historical English output:

@@ -65,6 +65,51 @@ pub enum DuplicateKeyPolicy {
     PassThrough,
 }
 
+/// Which explicit YAML tags the deserializer accepts.
+///
+/// This applies to every node, including mapping keys and ignored values.
+/// Implicit scalar resolution and the separate checks on
+/// [struct field names](Options::reject_tagged_field_names) are unchanged.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde_derived_types",
+    derive(serde::Serialize, serde::Deserialize)
+)]
+#[cfg_attr(feature = "serde_derived_types", serde(rename_all = "snake_case"))]
+pub enum TagPolicy {
+    /// Use [`Self::Accept`] unless the legacy [`Options::reject_unsupported_tags`]
+    /// flag is true, in which case use [`Self::RejectUnsupported`].
+    #[default]
+    Default,
+    /// Preserve application tags for tagged enums and ignore them where possible.
+    /// Recognized tags still have to match the node kind.
+    Accept,
+    /// Reject unrecognized tags, including custom enum selectors.
+    /// YAML 1.1 `!!merge` and `!!value` are supported only on the scalar keys
+    /// `<<` and `=` respectively. Robotics tags require enabled angle conversions
+    /// and `!include` requires a configured resolver.
+    RejectUnsupported,
+    /// Reject the standard `!!binary` tag in all its spellings, while allowing
+    /// application tags such as the distinct local `!binary`.
+    RejectBinary,
+    /// Combine [`Self::RejectUnsupported`] and [`Self::RejectBinary`].
+    RejectUnsupportedAndBinary,
+    /// Reject every explicit tag, including `!`, `!!str` and `!include`,
+    /// before any include resolver is called.
+    Reject,
+}
+
+impl TagPolicy {
+    /// Only these modes need the mapping context for key-only tags.
+    pub(crate) const fn checks_support(self) -> bool {
+        matches!(
+            self,
+            Self::RejectUnsupported | Self::RejectUnsupportedAndBinary
+        )
+    }
+}
+
 /// Handling of non-finite floats and floating-point underflow during deserialization.
 ///
 /// By default, non-finite floats are rejected in `deserialize_any` (including Serde's
@@ -536,21 +581,9 @@ stays at zero."
     /// field exactly as provided, without quoting).
     pub no_schema: bool,
 
-    /// Reject explicitly specified YAML tags that `serde-saphyr` does not recognize.
-    ///
-    /// This includes application-specific local and global tags. YAML 1.1 `!!merge`
-    /// and `!!value` tags are accepted only on their exact scalar mapping keys, `<<`
-    /// and `=` respectively. Known scalar, sequence, and mapping tags are accepted
-    /// only on matching node kinds. These shape checks are independent of this option.
-    /// Local robotics tags may instead select typed enum variants; their deferred
-    /// collection-shape checks do not run on discarded values, which have no target type.
-    /// Strict mode rejects `!degrees`, `!radians`, and `!time` as unknown tags
-    /// when [`Self::angle_conversions`] is false.
-    /// The `!include` tag requires the `include` crate feature
-    /// and a configured include resolver.
-    ///
-    /// Default: false (preserve unsupported tags for compatibility with tagged enums
-    /// and otherwise ignore them where possible).
+    /// **Deprecated.** Use [`TagPolicy::RejectUnsupported`] instead of `true`.
+    /// The default `false` leaves [`Self::tag_policy`] unrestricted. A value of
+    /// `true` requires a policy that rejects unsupported tags.
     #[cfg_attr(feature = "serde_derived_types", serde(default))]
     pub reject_unsupported_tags: bool,
 
@@ -594,7 +627,7 @@ stays at zero."
     /// when their values would otherwise be discarded.
     /// Ordinary map keys, including string, numeric, and enum keys, and tags on
     /// values retain their existing behavior. Unlike
-    /// [`Self::reject_unsupported_tags`], it does not reject application tags
+    /// [`TagPolicy::RejectUnsupported`], it does not reject application tags
     /// throughout the document.
     /// Tags consumed by enabled preprocessing, such as `!include`, retain that
     /// behavior before this check.
@@ -818,6 +851,18 @@ stays at zero."
     /// values and Serde's buffering for untagged enums and flattened fields.
     #[cfg_attr(feature = "serde_derived_types", serde(default))]
     pub coerce_quoted_scalars: bool,
+
+    /// Policy for explicit YAML tags. The effective default is [`TagPolicy::Accept`].
+    ///
+    /// [`TagPolicy::Reject`] and the binary restrictions report
+    /// [`crate::Error::TagNotAllowed`] at the tag itself, even when
+    /// [`Self::ignore_binary_tag_for_string`] is enabled. Unknown application
+    /// tags in strict modes still produce [`crate::Error::UnsupportedTag`].
+    ///
+    /// With [`Self::reject_unsupported_tags`] set to `true`, [`TagPolicy::Accept`]
+    /// and [`TagPolicy::RejectBinary`] produce [`crate::Error::InvalidOptions`].
+    #[cfg_attr(feature = "serde_derived_types", serde(default))]
+    pub tag_policy: TagPolicy,
 }
 
 #[cfg(feature = "include")]
@@ -835,6 +880,14 @@ pub type BudgetReportCallback =
     Rc<std::cell::RefCell<dyn FnMut(crate::budget::BudgetReport) + 'static>>;
 
 impl Options {
+    pub(crate) fn effective_tag_policy(&self) -> TagPolicy {
+        match self.tag_policy {
+            TagPolicy::Default if self.reject_unsupported_tags => TagPolicy::RejectUnsupported,
+            TagPolicy::Default => TagPolicy::Accept,
+            policy => policy,
+        }
+    }
+
     pub(crate) fn parser_options(&self) -> granit_parser::Options {
         let default_budget = Budget::default();
         let budget = self.budget.as_ref().unwrap_or(&default_budget);
@@ -857,7 +910,8 @@ impl Options {
     /// # Errors
     ///
     /// Returns [`Error::InvalidOptions`](crate::Error::InvalidOptions) for
-    /// `RequireIndent::Divisible(0)`, or if `emit_comments` or `angle_conversions`
+    /// conflicting [tag settings](Self::tag_policy), `RequireIndent::Divisible(0)`,
+    /// or if `emit_comments` or `angle_conversions`
     /// is enabled without the corresponding `comments` or `robotics` feature.
     ///
     /// ```rust
@@ -870,6 +924,13 @@ impl Options {
     /// # Ok::<(), serde_saphyr::Error>(())
     /// ```
     pub fn validate(&self) -> Result<(), crate::Error> {
+        if self.reject_unsupported_tags
+            && matches!(self.tag_policy, TagPolicy::Accept | TagPolicy::RejectBinary)
+        {
+            return Err(crate::de_error::Error::invalid_options(
+                "reject_unsupported_tags: true conflicts with tag_policy: Accept or RejectBinary",
+            ));
+        }
         #[cfg(not(feature = "comments"))]
         if self.emit_comments {
             return Err(crate::de_error::Error::invalid_options(
@@ -1097,6 +1158,7 @@ impl Default for Options {
             budget_scope: EnforcingPolicy::default(),
             skip_null_documents: default_skip_null_documents(),
             coerce_quoted_scalars: false,
+            tag_policy: TagPolicy::default(),
         }
     }
 }
@@ -1152,6 +1214,7 @@ impl std::fmt::Debug for Options {
             .field("angle_conversions", &self.angle_conversions)
             .field("no_schema", &self.no_schema)
             .field("local_tags_as_maps", &self.local_tags_as_maps)
+            .field("tag_policy", &self.tag_policy)
             .field("reject_unsupported_tags", &self.reject_unsupported_tags)
             .field("reject_tagged_field_names", &self.reject_tagged_field_names)
             .field("non_finite_float_policy", &self.non_finite_float_policy)
@@ -1241,6 +1304,8 @@ mod tests {
         assert!(!opts.angle_conversions);
         assert!(!opts.no_schema);
         assert!(!opts.reject_unsupported_tags);
+        assert_eq!(opts.tag_policy, TagPolicy::Default);
+        assert_eq!(opts.effective_tag_policy(), TagPolicy::Accept);
         assert!(!opts.local_tags_as_maps);
         assert!(opts.reject_tagged_field_names);
         assert_eq!(
@@ -1285,6 +1350,7 @@ mod tests {
         fields.shift_remove("budget_scope");
         fields.shift_remove("skip_null_documents");
         fields.shift_remove("coerce_quoted_scalars");
+        fields.shift_remove("tag_policy");
 
         let sequence = serde_json::Value::Array(fields.values().cloned().collect());
         let restored: Options = serde_json::from_value(sequence).unwrap();
@@ -1368,6 +1434,7 @@ mod tests {
         fields.shift_remove("budget_scope");
         fields.shift_remove("skip_null_documents");
         fields.shift_remove("coerce_quoted_scalars");
+        fields.shift_remove("tag_policy");
 
         let sequence = serde_json::Value::Array(fields.values().cloned().collect());
         let restored: Options = serde_json::from_value(sequence).unwrap();
@@ -1390,6 +1457,7 @@ mod tests {
         let fields = json.as_object_mut().unwrap();
         fields.shift_remove("skip_null_documents");
         fields.shift_remove("coerce_quoted_scalars");
+        fields.shift_remove("tag_policy");
         let sequence = serde_json::Value::Array(fields.values().cloned().collect());
         for legacy in [json, sequence] {
             let restored: Options = serde_json::from_value(legacy).unwrap();
@@ -1412,6 +1480,7 @@ mod tests {
 
             let fields = json.as_object_mut().unwrap();
             fields.shift_remove("coerce_quoted_scalars");
+            fields.shift_remove("tag_policy");
             let sequence = serde_json::Value::Array(fields.values().cloned().collect());
             for legacy in [json, sequence] {
                 let restored: Options = serde_json::from_value(legacy).unwrap();
@@ -1475,6 +1544,42 @@ mod tests {
 
     #[cfg(feature = "serde_derived_types")]
     #[test]
+    fn tag_policy_round_trips_and_defaults_for_older_options() {
+        for (policy, name) in [
+            (TagPolicy::Default, "default"),
+            (TagPolicy::Accept, "accept"),
+            (TagPolicy::RejectUnsupported, "reject_unsupported"),
+            (TagPolicy::RejectBinary, "reject_binary"),
+            (
+                TagPolicy::RejectUnsupportedAndBinary,
+                "reject_unsupported_and_binary",
+            ),
+            (TagPolicy::Reject, "reject"),
+        ] {
+            let opts = crate::options! { tag_policy: policy };
+            let json = serde_json::to_value(opts).unwrap();
+            assert_eq!(json["tag_policy"], name);
+            let restored: Options = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.tag_policy, policy);
+        }
+
+        let mut json = serde_json::to_value(Options::default()).unwrap();
+        json["reject_unsupported_tags"] = true.into();
+        let fields = json.as_object_mut().unwrap();
+        fields.shift_remove("tag_policy");
+        let sequence = serde_json::Value::Array(fields.values().cloned().collect());
+        for legacy in [json, sequence] {
+            let restored: Options = serde_json::from_value(legacy).unwrap();
+            assert_eq!(restored.tag_policy, TagPolicy::Default);
+            assert_eq!(
+                restored.effective_tag_policy(),
+                TagPolicy::RejectUnsupported
+            );
+        }
+    }
+
+    #[cfg(feature = "serde_derived_types")]
+    #[test]
     fn non_finite_float_policy_serde_uses_snake_case() {
         for (policy, name) in [
             (NonFiniteFloatPolicy::Default, "default"),
@@ -1508,6 +1613,7 @@ mod tests {
         assert!(debug_str.contains("block_scalar_indent_at_least_one: false"));
         assert!(debug_str.contains("bom_inside_document_as_content: false"));
         assert!(debug_str.contains("reject_unsupported_tags: false"));
+        assert!(debug_str.contains("tag_policy: Default"));
         assert!(debug_str.contains("reject_tagged_field_names: true"));
         assert!(debug_str.contains("non_finite_float_policy: Default"));
         assert!(debug_str.contains("reject_non_finite_typeless_float: true"));

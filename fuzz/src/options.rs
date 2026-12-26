@@ -8,6 +8,7 @@
 use serde_saphyr::budget::EnforcingPolicy;
 use serde_saphyr::{
     Budget, DuplicateKeyPolicy, MergeKeyPolicy, NonFiniteFloatPolicy, Options, RequireIndent,
+    TagPolicy,
 };
 
 /// Number of leading input bytes consumed by [`deserializer_options`].
@@ -84,7 +85,15 @@ pub fn deserializer_options(data: &[u8]) -> Options {
     };
 
     serde_saphyr::options! {
-        reject_unsupported_tags: syntax & 0x01 != 0,
+        // Keep the original strictness bit for seeds with a digit in the limits byte.
+        tag_policy: match (limits >> 6, syntax & 0x01 != 0) {
+            (0, false) => TagPolicy::Default,
+            (1, false) => TagPolicy::Accept,
+            (0 | 1, true) => TagPolicy::RejectUnsupported,
+            (2, false) => TagPolicy::RejectBinary,
+            (2, true) => TagPolicy::RejectUnsupportedAndBinary,
+            _ => TagPolicy::Reject,
+        },
         no_schema: syntax & 0x02 != 0,
         strict_booleans: syntax & 0x04 != 0,
         strict_indentation: syntax & 0x08 != 0,

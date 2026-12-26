@@ -3,9 +3,9 @@
 use rstest::rstest;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use serde_saphyr::{Tagged, from_str, from_str_with_options, options};
+use serde_saphyr::{TagPolicy, Tagged, from_str, from_str_with_options, options};
 
-/// `yaml` is the input, `expected` its generic value, and `strict` selects tag rejection.
+/// `yaml` is the input, `expected` its generic value, and `policy` controls tag rejection.
 /// Returns normally when the bare tag retains its standard non-specific meaning.
 #[rstest]
 #[case("! 123", json!("123"))]
@@ -20,10 +20,9 @@ use serde_saphyr::{Tagged, from_str, from_str_with_options, options};
 fn bare_tag_resolves_by_node_kind(
     #[case] yaml: &str,
     #[case] expected: Value,
-    #[values(false, true)] strict: bool,
+    #[values(TagPolicy::Accept, TagPolicy::RejectUnsupported)] policy: TagPolicy,
 ) {
-    let value: Value =
-        from_str_with_options(yaml, options! { reject_unsupported_tags: strict }).unwrap();
+    let value: Value = from_str_with_options(yaml, options! { tag_policy: policy }).unwrap();
     assert_eq!(value, expected);
 }
 

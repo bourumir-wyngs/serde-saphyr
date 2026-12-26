@@ -90,7 +90,7 @@ pub use self::error::Error;
 #[cfg(feature = "properties")]
 pub use self::options::PropertySyntax;
 pub use self::options::{
-    AliasLimits, DuplicateKeyPolicy, MergeKeyPolicy, NonFiniteFloatPolicy, Options,
+    AliasLimits, DuplicateKeyPolicy, MergeKeyPolicy, NonFiniteFloatPolicy, Options, TagPolicy,
 };
 pub use crate::location::Location;
 

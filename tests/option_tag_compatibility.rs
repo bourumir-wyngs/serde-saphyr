@@ -2,7 +2,9 @@
 
 use rstest::rstest;
 use serde::Deserialize;
-use serde_saphyr::{Error, NullableTilde, Tagged, from_str, from_str_with_options, options};
+use serde_saphyr::{
+    Error, NullableTilde, TagPolicy, Tagged, from_str, from_str_with_options, options,
+};
 
 #[derive(Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "serialize", derive(serde::Serialize))]
@@ -171,7 +173,7 @@ fn wrappers_preserve_present_enum_values(#[case] yaml: &str) {
 
 #[test]
 fn strict_tag_rejection_is_unchanged() {
-    let opts = options! { reject_unsupported_tags: true };
+    let opts = options! { tag_policy: TagPolicy::RejectUnsupported };
     let error = from_str_with_options::<Option<Choice>>("!timestamp", opts).unwrap_err();
     assert!(matches!(
         error.without_snippet(),

@@ -5,7 +5,7 @@ use std::io::{self, Cursor, Read};
 
 use libfuzzer_sys::fuzz_target;
 use serde::de::IgnoredAny;
-use serde_saphyr::{DuplicateKeyPolicy, Options};
+use serde_saphyr::{DuplicateKeyPolicy, Options, TagPolicy};
 
 fn options(selector: u8) -> Options {
     serde_saphyr::options! {
@@ -14,7 +14,11 @@ fn options(selector: u8) -> Options {
             1 => DuplicateKeyPolicy::FirstWins,
             _ => DuplicateKeyPolicy::LastWins,
         },
-        reject_unsupported_tags: selector & 8 != 0,
+        tag_policy: if selector & 8 != 0 {
+            TagPolicy::RejectUnsupported
+        } else {
+            TagPolicy::Accept
+        },
         no_schema: selector & 16 != 0,
         legacy_octal_numbers: selector & 32 != 0,
         budget: serde_saphyr::budget! {

@@ -101,7 +101,7 @@ fn missing_robotics_feature_fails_before_reading_input() {
     let enabled = true;
     let options = serde_saphyr::options! { angle_conversions: enabled };
     let mut strict = options.clone();
-    strict.reject_unsupported_tags = true;
+    strict.tag_policy = serde_saphyr::TagPolicy::RejectUnsupported;
     check(from_str_with_options::<Value>("!custom 1", strict).unwrap_err());
     for yaml in ["", "plain", "[", "!degrees 90", "!custom 1"] {
         check(from_str_with_options::<Value>(yaml, options.clone()).unwrap_err());

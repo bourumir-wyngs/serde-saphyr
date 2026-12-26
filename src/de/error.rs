@@ -1363,6 +1363,13 @@ pub enum Error {
         errors: Vec<Error>,
     },
 
+    /// The configured [`crate::TagPolicy`] forbids this explicit YAML tag.
+    TagNotAllowed {
+        /// The tag with its original handle and any percent escapes decoded.
+        tag: String,
+        location: Location,
+    },
+
     /// An explicitly specified YAML tag is not supported by this crate.
     UnsupportedTag {
         tag: String,
@@ -1806,6 +1813,7 @@ impl Error {
             | Error::Unexpected { location, .. }
             | Error::MergeValueNotMapOrSeqOfMaps { location }
             | Error::MergeKeyNotAllowed { location }
+            | Error::TagNotAllowed { location, .. }
             | Error::UnsupportedTag { location, .. }
             | Error::RoboticsTagDisabled { location, .. }
             | Error::TaggedStructFieldName { location, .. }
@@ -1928,6 +1936,7 @@ impl Error {
             | Error::Unexpected { location, .. }
             | Error::MergeValueNotMapOrSeqOfMaps { location }
             | Error::MergeKeyNotAllowed { location }
+            | Error::TagNotAllowed { location, .. }
             | Error::UnsupportedTag { location, .. }
             | Error::RoboticsTagDisabled { location, .. }
             | Error::TaggedStructFieldName { location, .. }

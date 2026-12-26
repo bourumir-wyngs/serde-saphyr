@@ -39,7 +39,9 @@ fn explicit_scalar_tags_dispatch_to_json_types(#[case] scalar: &str, #[case] exp
 #[case::named_integer("%TAG !number! tag:yaml.org,2002:\n--- !number!int '0x2a'", json!(42))]
 #[case::named_float("%TAG !number! tag:yaml.org,2002:\n--- !number!float '42'", json!(42.0))]
 fn explicit_numeric_tags_resolve_handles(#[case] yaml: &str, #[case] expected: Value) {
-    let options = serde_saphyr::options! { reject_unsupported_tags: true };
+    let options = serde_saphyr::options! {
+        tag_policy: serde_saphyr::TagPolicy::RejectUnsupported,
+    };
     let value: Value = serde_saphyr::from_str_with_options(yaml, options).unwrap();
     assert_eq!(value, expected);
 }
