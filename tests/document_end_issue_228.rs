@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use serde_saphyr::{Error, Options};
+use serde_saphyr::{Error, Options, Span};
 
 type Map = BTreeMap<String, i32>;
 
@@ -110,6 +110,11 @@ fn malformed_content_after_explicit_document_end_is_reported(#[case] input: &str
     let expected = serde_saphyr::from_str_multiple::<Map, Vec<Map>>(input)
         .expect_err("the multi-document entry point reports the parser error");
     let expected = expected.without_snippet();
+    let reference = expected.location().expect("parser error location");
+    let span = reference.span();
+    // These inputs are ASCII, so byte and character positions coincide.
+    assert_eq!(span.byte_offset(), Some(span.offset()));
+    assert_eq!(span.byte_len(), Some(span.len()));
     for (entry_point, result) in single_document_results(input) {
         let err = match result {
             Ok(value) => panic!("{entry_point}({input:?}) returned Ok({value:?})"),
@@ -125,11 +130,18 @@ fn malformed_content_after_explicit_document_end_is_reported(#[case] input: &str
             expected.to_string(),
             "{entry_point}({input:?})"
         );
+        let location = err.location().expect(entry_point);
+        let expected_span = if entry_point.contains("reader") {
+            Span::new(span.offset(), span.len())
+        } else {
+            span
+        };
         assert_eq!(
-            err.location(),
-            expected.location(),
+            (location.line(), location.column(), location.source_id()),
+            (reference.line(), reference.column(), reference.source_id()),
             "{entry_point}({input:?})"
         );
+        assert_eq!(location.span(), expected_span, "{entry_point}({input:?})");
     }
 }
 
