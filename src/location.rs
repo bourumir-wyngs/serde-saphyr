@@ -2,7 +2,7 @@
 
 pub use crate::span::Span;
 #[cfg(feature = "deserialize")]
-use granit_parser::Span as ParserSpan;
+use granit_parser::{Marker, Span as ParserSpan};
 use serde_core::de::{self, IgnoredAny, MapAccess, Visitor};
 
 /// Row/column location within the source YAML document (1-indexed, character-based).
@@ -247,23 +247,33 @@ impl Location {
     }
 }
 
-/// Convert a `granit_parser::Span` to a 1-indexed [`Location`].
-///
-/// Called by:
-/// - The live events adapter for each raw parser event.
-///
-/// The resulting [`Location::span`] carries character offsets/lengths (not bytes),
-/// matching what the parser reports.
+/// Convert a parser event to a 1-based location with optional UTF-8 byte coordinates.
 #[cfg(feature = "deserialize")]
 pub(crate) fn location_from_span(span: &ParserSpan) -> Location {
-    let start = &span.start;
-    let end = &span.end;
+    let byte_len = span.byte_range().map(|range| range.len());
+    location_from_marker(&span.start, span.len(), byte_len)
+}
 
-    let mut out = Span::new(start.index() as u64, span.len() as u64);
+/// Scanner errors have a start marker only. Highlight one character when present
+/// and use an empty span at EOF. Reader markers carry only character coordinates.
+#[cfg(feature = "deserialize")]
+pub(crate) fn location_from_scan_mark(mark: &Marker, source: Option<&str>) -> Location {
+    let Some(offset) = mark.byte_offset() else {
+        return location_from_marker(mark, 1, None);
+    };
+    let tail = source.and_then(|s| s.get(offset..));
+    match tail.and_then(|s| s.chars().next()) {
+        Some(ch) => location_from_marker(mark, 1, Some(ch.len_utf8())),
+        None => location_from_marker(mark, 0, Some(0)),
+    }
+}
 
-    if let (Some(start_byte), Some(end_byte)) = (start.byte_offset(), end.byte_offset()) {
-        let byte_len = end_byte.saturating_sub(start_byte);
+/// Build a location from the start marker, character count and optional byte count.
+#[cfg(feature = "deserialize")]
+fn location_from_marker(start: &Marker, len: usize, byte_len: Option<usize>) -> Location {
+    let mut out = Span::new(start.index() as u64, len as u64);
 
+    if let (Some(start_byte), Some(byte_len)) = (start.byte_offset(), byte_len) {
         #[cfg(not(feature = "huge_documents"))]
         {
             // If byte offsets exceed 4 GiB on non-huge builds, mark byte info as unavailable.

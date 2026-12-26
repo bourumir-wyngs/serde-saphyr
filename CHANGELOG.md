@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Deserialization
+
+- Preserve UTF-8 byte offsets on scanner errors from strings and byte slices.
+  This lets diagnostics highlight the offending character, including in cases
+  like [Bevy #27069](https://github.com/bevyengine/bevy/pull/27069), where
+  an unquoted backtick in a title left CI reporting only the file name.
+
 ## 3.2.0
 
 ### Deserialization
