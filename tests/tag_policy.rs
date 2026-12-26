@@ -106,7 +106,7 @@ fn reject_binary_prevents_decoding_a_configuration_name() {
     let error = from_str_with_options::<Config>(yaml, opts).unwrap_err();
     assert!(matches!(
         error.without_snippet(),
-        Error::TagNotAllowed { location } if location.column() == 7
+        Error::TagNotAllowed { tag, location } if tag == "!!binary" && location.column() == 7
     ));
 }
 
@@ -173,13 +173,55 @@ fn reject_allows_untagged_nodes_aliases_and_literal_text() {
 }
 
 #[test]
+fn rejected_tags_keep_their_handles_without_snippets() {
+    use serde_saphyr::{DefaultMessageFormatter, Localizer, UserMessageFormatter};
+    use std::borrow::Cow;
+
+    struct German;
+    impl Localizer for German {
+        fn tag_not_allowed(&self, tag: &str) -> Cow<'static, str> {
+            Cow::Owned(format!("Tag `{tag}` ist nicht erlaubt"))
+        }
+    }
+
+    let yaml = "%TAG !y! tag:yaml.org,2002:\n--- !y!binary SGk=";
+    let opts = options! { tag_policy: TagPolicy::RejectBinary, with_snippet: false };
+    let error = from_str_with_options::<String>(yaml, opts).unwrap_err();
+    assert!(matches!(
+        &error,
+        Error::TagNotAllowed { tag, .. } if tag == "!y!binary"
+    ));
+    let message = error.to_string();
+    assert!(message.contains("YAML tag `!y!binary`"));
+    assert!(!message.contains("SGk="));
+
+    for rendered in [
+        error.render_with_formatter(&DefaultMessageFormatter.with_localizer(&German)),
+        error.render_with_formatter(&UserMessageFormatter.with_localizer(&German)),
+    ] {
+        assert!(rendered.contains("Tag `!y!binary` ist nicht erlaubt"));
+    }
+}
+
+#[test]
+fn rejected_tag_control_characters_are_escaped_when_rendered() {
+    let opts = options! { tag_policy: TagPolicy::Reject, with_snippet: false };
+    let error = from_str_with_options::<String>("!bad%0Aname value", opts).unwrap_err();
+    assert!(matches!(
+        &error,
+        Error::TagNotAllowed { tag, .. } if tag == "!bad\nname"
+    ));
+    assert!(error.to_string().contains(r"!bad\nname"));
+}
+
+#[test]
 fn rejection_points_to_the_tag_after_an_anchor() {
     let yaml = "é: &a !!str value";
     let error = from_str_with_options::<Value>(yaml, policy(TagPolicy::Reject)).unwrap_err();
-    assert!(error.without_snippet().to_string().contains("YAML tag"));
-    let Error::TagNotAllowed { location } = error.without_snippet() else {
+    let Error::TagNotAllowed { tag, location } = error.without_snippet() else {
         panic!("{error:?}");
     };
+    assert_eq!(tag, "!!str");
     assert_eq!((location.line(), location.column()), (1, 7));
     assert_eq!(location.span().offset(), 6);
     assert_eq!(location.span().byte_offset(), Some(7));
@@ -190,11 +232,11 @@ fn rejection_points_to_the_tag_after_an_anchor() {
 #[test]
 fn both_iterators_recover_after_tagged_collections_and_explicit_nulls() {
     fn check(mut docs: impl Iterator<Item = Result<Value, Error>>) {
-        for line in [1, 2] {
+        for (line, expected) in [(1, "!!seq"), (2, "!!null")] {
             let error = docs.next().unwrap().unwrap_err();
             assert!(matches!(
                 error.without_snippet(),
-                Error::TagNotAllowed { location } if location.line() == line
+                Error::TagNotAllowed { tag, location } if tag == expected && location.line() == line
             ));
         }
         assert_eq!(docs.next().unwrap().unwrap(), "ok");
@@ -205,6 +247,36 @@ fn both_iterators_recover_after_tagged_collections_and_explicit_nulls() {
     check(iter_from_str_with_options(yaml, policy(TagPolicy::Reject)));
     let mut reader = yaml.as_bytes();
     check(read_with_options(&mut reader, policy(TagPolicy::Reject)));
+}
+
+#[cfg(feature = "include")]
+#[test]
+fn rejected_binary_points_to_the_included_source() {
+    use serde_saphyr::{InputSource, ResolvedInclude, from_reader_with_options};
+
+    let root = "config: !include child.yaml\n";
+    let opts = policy(TagPolicy::RejectBinary).with_include_resolver(|request| {
+        assert_eq!(request.spec, "child.yaml");
+        Ok(ResolvedInclude::new(
+            request.spec,
+            "child.yaml",
+            InputSource::from_string("id: 1\nname: !!binary SGk=\n".to_owned()),
+        ))
+    });
+
+    for error in [
+        from_str_with_options::<Value>(root, opts.clone()).unwrap_err(),
+        from_reader_with_options::<_, Value>(root.as_bytes(), opts).unwrap_err(),
+    ] {
+        let Error::TagNotAllowed { tag, location } = error.without_snippet() else {
+            panic!("{error:?}");
+        };
+        assert_eq!(tag, "!!binary");
+        // The root is source 1 and its first include is source 2.
+        assert_eq!(location.source_id(), 2);
+        assert_eq!((location.line(), location.column()), (2, 7));
+        assert_eq!(location.span().len(), 8);
+    }
 }
 
 #[cfg(feature = "include")]

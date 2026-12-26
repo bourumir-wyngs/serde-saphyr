@@ -1444,8 +1444,10 @@ assert!(matches!(err.without_snippet(), Error::TagNotAllowed { .. }));
 
 The binary restrictions also cover `!<tag:yaml.org,2002:binary>` and equivalent
 `%TAG` handles. They take effect before `ignore_binary_tag_for_string`.
-`Error::TagNotAllowed` points to the forbidden tag. The two policies that check
-support still report `Error::UnsupportedTag` for unknown application tags.
+`Error::TagNotAllowed { tag, location }` identifies the forbidden tag even with
+snippets disabled. The tag retains the original handle with percent escapes
+decoded. The two policies that check support still report `Error::UnsupportedTag`
+for unknown application tags.
 
 Replace the deprecated `reject_unsupported_tags: true` with
 `tag_policy: TagPolicy::RejectUnsupported`. Keeping the flag set to `true` alongside

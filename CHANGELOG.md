@@ -8,10 +8,10 @@
   only `!!binary` (`RejectBinary`), unsupported tags (`RejectUnsupported`), or
   both (`RejectUnsupportedAndBinary`). This covers the configuration use case in
   [NemoClaw #12472](https://github.com/NVIDIA/NemoClaw/issues/12472#issuecomment-5888416784).
-  `Error::TagNotAllowed` points to the forbidden tag before binary decoding or
-  include resolution. The default behavior is unchanged. The legacy flag
-  `reject_unsupported_tags` is deprecated in the documentation and remains
-  supported. Conflicting settings return `Error::InvalidOptions`.
+  `Error::TagNotAllowed` reports the tag and its location before binary
+  decoding or include resolution. The default behavior is unchanged. The
+  legacy flag `reject_unsupported_tags` is deprecated in the documentation
+  and remains supported. Conflicting settings return `Error::InvalidOptions`.
 - Preserve UTF-8 byte offsets on scanner errors from strings and byte slices.
   This lets diagnostics highlight the offending character, including in cases
   like [Bevy #27069](https://github.com/bevyengine/bevy/pull/27069), where

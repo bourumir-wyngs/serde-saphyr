@@ -682,9 +682,12 @@ impl<'a> LiveEvents<'a> {
     /// Resolve the parser's `tag` before include expansion or node-kind checks.
     /// Return its meaning or point to the forbidden tag token within `span`.
     fn checked_tag(&self, tag: &Option<Cow<Tag>>, span: &Span) -> Result<SfTag, Error> {
+        let Some(explicit) = tag.as_deref() else {
+            return Ok(SfTag::None);
+        };
         let kind = SfTag::from_optional_cow(tag, self.angle_conversions);
         let forbidden = match self.tag_policy {
-            TagPolicy::Reject => tag.is_some(),
+            TagPolicy::Reject => true,
             TagPolicy::RejectBinary | TagPolicy::RejectUnsupportedAndBinary => {
                 kind == SfTag::Binary
             }
@@ -694,7 +697,10 @@ impl<'a> LiveEvents<'a> {
             let tag_span = span.tag_span();
             let location = location_from_span(tag_span.as_ref().unwrap_or(span))
                 .with_source_id(self.parser.current_source_id());
-            return Err(Error::TagNotAllowed { location });
+            return Err(Error::TagNotAllowed {
+                tag: explicit.original(),
+                location,
+            });
         }
         Ok(kind)
     }
