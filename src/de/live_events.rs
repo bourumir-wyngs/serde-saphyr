@@ -1921,12 +1921,14 @@ impl LiveEvents<'_> {
     }
 
     fn located_scan_error(&self, error: ScanError) -> Error {
-        let error = Error::from_scan_error(error);
-        if let Some(location) = error.location() {
-            error.with_location(location.with_source_id(self.parser.current_source_id()))
-        } else {
-            error
-        }
+        let source_id = self.parser.current_source_id();
+        #[cfg(feature = "include")]
+        let source = self
+            .recorded_source(source_id)
+            .and_then(|record| record.text.as_deref());
+        #[cfg(not(feature = "include"))]
+        let source = self.input;
+        Error::from_scan_error(error, source_id, source)
     }
 
     /// Granit checks for a second included document only after the included node.

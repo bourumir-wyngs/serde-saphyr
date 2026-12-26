@@ -2,7 +2,7 @@ use crate::Location;
 use crate::budget::BudgetBreach;
 use crate::input_source::IncludeResolveError;
 use crate::localizer::{DEFAULT_ENGLISH_LOCALIZER, ExternalMessageSource, Localizer};
-use crate::location::Locations;
+use crate::location::{Locations, location_from_scan_mark};
 use crate::parse_scalars::{NumericSyntax, maybe_not_string};
 #[cfg(feature = "garde")]
 use crate::path_map::path_key_from_garde;
@@ -2003,13 +2003,11 @@ impl Error {
         }
     }
 
-    /// Map a `granit_parser::ScanError` into our error type with location.
-    ///
-    /// Called by:
-    /// - The live events adapter when the underlying parser fails.
+    /// Convert `err` to a deserialization error in `source_id`. When available,
+    /// `source` is the text for that source, used to measure the marked character.
     #[cold]
     #[inline(never)]
-    pub(crate) fn from_scan_error(err: ScanError) -> Self {
+    pub(crate) fn from_scan_error(err: ScanError, source_id: u32, source: Option<&str>) -> Self {
         let err = match err.try_into_input_io_error() {
             Ok(error) => {
                 let cause = match error.try_into_io_error() {
@@ -2026,9 +2024,7 @@ impl Error {
             Err(err) => err,
         };
 
-        let mark = err.marker();
-        let location = Location::new(mark.line(), mark.col() + 1)
-            .with_span(crate::Span::new(mark.index() as u64, 1));
+        let location = location_from_scan_mark(err.marker(), source).with_source_id(source_id);
 
         match err.kind() {
             ErrorKind::InputDecoding { message } => {
@@ -3181,7 +3177,7 @@ mod tests {
         let scan_error = granit_parser::Parser::new_from_fallible_iter(input)
             .find_map(Result::err)
             .expect("the source error should be reported");
-        let error = Error::from_scan_error(scan_error);
+        let error = Error::from_scan_error(scan_error, 0, None);
 
         match error {
             Error::IOError { cause } => {
@@ -3197,7 +3193,7 @@ mod tests {
     #[case::multiple_documents("multiple documents not supported here")]
     fn custom_scan_error_messages_are_not_reclassified_as_builtin_kinds(#[case] message: &str) {
         let scan_error = ScanError::new(granit_parser::Marker::new(0, 1, 0), message);
-        let mapped = Error::from_scan_error(scan_error);
+        let mapped = Error::from_scan_error(scan_error, 0, None);
 
         assert!(matches!(
             mapped,

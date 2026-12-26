@@ -1,5 +1,65 @@
-#![cfg(all(feature = "serialize", feature = "deserialize"))]
+#![cfg(feature = "deserialize")]
+
 use serde_saphyr::Spanned;
+use std::collections::BTreeMap;
+
+#[rstest::rstest]
+#[case::bevy("")]
+#[case::unicode("# Zürich\n")]
+#[case::bom_and_unicode("\u{FEFF}# Zürich\n")]
+fn scan_error_points_to_the_backtick(#[case] prefix: &str) {
+    let yaml = format!("{prefix}title: `broken`\n");
+    let err = serde_saphyr::from_str::<BTreeMap<String, String>>(&yaml).unwrap_err();
+    let location = err.location().unwrap();
+    let span = location.span();
+
+    assert_eq!(location.line(), if prefix.is_empty() { 1 } else { 2 });
+    assert_eq!(location.column(), 8);
+    assert_eq!(span.offset(), prefix.chars().count() as u64 + 7);
+    assert_eq!(span.len(), 1);
+    assert_eq!(span.byte_offset(), Some(prefix.len() as u64 + 7));
+    assert_eq!(span.byte_len(), Some(1));
+}
+
+#[test]
+fn scan_error_covers_a_whole_utf8_character_without_snippets() {
+    let yaml = "... €";
+    let err = serde_saphyr::from_slice_with_options::<String>(
+        yaml.as_bytes(),
+        serde_saphyr::options! { with_snippet: false },
+    )
+    .unwrap_err();
+    let span = err.location().unwrap().span();
+
+    assert_eq!((span.offset(), span.len()), (4, 1));
+    assert_eq!(span.byte_offset(), Some(4));
+    assert_eq!(span.byte_len(), Some(3));
+}
+
+#[test]
+fn scan_error_at_eof_has_an_empty_byte_range() {
+    let yaml = "%YAML 1.2\n";
+    let err = serde_saphyr::from_str::<String>(yaml).unwrap_err();
+    let span = err.location().unwrap().span();
+
+    assert_eq!(span.offset(), yaml.chars().count() as u64);
+    assert!(span.is_empty());
+    assert_eq!(span.byte_offset(), Some(yaml.len() as u64));
+    assert_eq!(span.byte_len(), Some(0));
+}
+
+#[test]
+fn reader_scan_error_keeps_character_coordinates_only() {
+    let bytes = "# Zürich\ntitle: `broken`".as_bytes();
+    let err = serde_saphyr::from_reader::<_, BTreeMap<String, String>>(bytes).unwrap_err();
+    let location = err.location().unwrap();
+    let span = location.span();
+
+    assert_eq!((location.line(), location.column()), (2, 8));
+    assert_eq!((span.offset(), span.len()), (16, 1));
+    assert_eq!(span.byte_offset(), None);
+    assert_eq!(span.byte_len(), None);
+}
 
 #[test]
 fn test_byte_offset() {
