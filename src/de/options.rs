@@ -103,7 +103,10 @@ pub enum TagPolicy {
 impl TagPolicy {
     /// Only these modes need the mapping context for key-only tags.
     pub(crate) const fn checks_support(self) -> bool {
-        matches!(self, Self::RejectUnsupported | Self::RejectUnsupportedAndBinary)
+        matches!(
+            self,
+            Self::RejectUnsupported | Self::RejectUnsupportedAndBinary
+        )
     }
 }
 
@@ -578,10 +581,9 @@ stays at zero."
     /// field exactly as provided, without quoting).
     pub no_schema: bool,
 
-    /// Legacy switch for [`TagPolicy::RejectUnsupported`]. The default `false`
-    /// leaves [`Self::tag_policy`] unrestricted. A value of `true` requires a
-    /// policy that rejects unsupported tags.
-    #[deprecated(note = "use tag_policy: TagPolicy::RejectUnsupported instead of true")]
+    /// **Deprecated.** Use [`TagPolicy::RejectUnsupported`] instead of `true`.
+    /// The default `false` leaves [`Self::tag_policy`] unrestricted. A value of
+    /// `true` requires a policy that rejects unsupported tags.
     #[cfg_attr(feature = "serde_derived_types", serde(default))]
     pub reject_unsupported_tags: bool,
 
@@ -878,7 +880,6 @@ pub type BudgetReportCallback =
     Rc<std::cell::RefCell<dyn FnMut(crate::budget::BudgetReport) + 'static>>;
 
 impl Options {
-    #[allow(deprecated)]
     pub(crate) fn effective_tag_policy(&self) -> TagPolicy {
         match self.tag_policy {
             TagPolicy::Default if self.reject_unsupported_tags => TagPolicy::RejectUnsupported,
@@ -922,7 +923,6 @@ impl Options {
     /// assert_eq!(docs.next().unwrap()?, "first");
     /// # Ok::<(), serde_saphyr::Error>(())
     /// ```
-    #[allow(deprecated)]
     pub fn validate(&self) -> Result<(), crate::Error> {
         if self.reject_unsupported_tags
             && matches!(self.tag_policy, TagPolicy::Accept | TagPolicy::RejectBinary)
@@ -1279,7 +1279,6 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    #[allow(deprecated)]
     fn test_options_default() {
         let opts = Options::default();
         assert!(opts.budget.is_some());
@@ -1572,7 +1571,10 @@ mod tests {
         for legacy in [json, sequence] {
             let restored: Options = serde_json::from_value(legacy).unwrap();
             assert_eq!(restored.tag_policy, TagPolicy::Default);
-            assert_eq!(restored.effective_tag_policy(), TagPolicy::RejectUnsupported);
+            assert_eq!(
+                restored.effective_tag_policy(),
+                TagPolicy::RejectUnsupported
+            );
         }
     }
 

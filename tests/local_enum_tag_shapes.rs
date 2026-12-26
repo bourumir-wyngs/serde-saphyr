@@ -4,7 +4,9 @@ use rstest::rstest;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
-use serde_saphyr::{DuplicateKeyPolicy, Error, TagPolicy, from_str, from_str_with_options, options};
+use serde_saphyr::{
+    DuplicateKeyPolicy, Error, TagPolicy, from_str, from_str_with_options, options,
+};
 use std::collections::BTreeMap;
 
 macro_rules! enums_with_tag_names {

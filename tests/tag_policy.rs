@@ -13,7 +13,6 @@ fn policy(tag_policy: TagPolicy) -> Options {
 }
 
 #[test]
-#[allow(deprecated)]
 fn legacy_flag_requires_a_policy_that_rejects_unsupported_tags() {
     for mode in [
         TagPolicy::Default,
@@ -26,9 +25,15 @@ fn legacy_flag_requires_a_policy_that_rejects_unsupported_tags() {
         opts.validate().unwrap();
         let error = from_str_with_options::<String>("!custom x", opts.clone()).unwrap_err();
         if mode == TagPolicy::Reject {
-            assert!(matches!(error.without_snippet(), Error::TagNotAllowed { .. }));
+            assert!(matches!(
+                error.without_snippet(),
+                Error::TagNotAllowed { .. }
+            ));
         } else {
-            assert!(matches!(error.without_snippet(), Error::UnsupportedTag { .. }));
+            assert!(matches!(
+                error.without_snippet(),
+                Error::UnsupportedTag { .. }
+            ));
         }
         let result = from_str_with_options::<String>("!!binary SGk=", opts);
         assert_eq!(
@@ -85,6 +90,27 @@ fn unsupported_and_binary_tags_are_independent() {
 }
 
 #[test]
+fn reject_binary_prevents_decoding_a_configuration_name() {
+    #[derive(Debug, Deserialize)]
+    struct Config {
+        name: String,
+    }
+
+    // NVIDIA/NemoClaw#12472
+    let yaml = "name: !!binary ZXhwbG9yZS10MTA=";
+    let strict = policy(TagPolicy::RejectUnsupported);
+    let config = from_str_with_options::<Config>(yaml, strict).unwrap();
+    assert_eq!(config.name, "explore-t10");
+
+    let opts = policy(TagPolicy::RejectUnsupportedAndBinary);
+    let error = from_str_with_options::<Config>(yaml, opts).unwrap_err();
+    assert!(matches!(
+        error.without_snippet(),
+        Error::TagNotAllowed { location } if location.column() == 7
+    ));
+}
+
+#[test]
 fn binary_policies_use_the_resolved_tag_before_decoding() {
     for mode in [
         TagPolicy::RejectBinary,
@@ -107,7 +133,10 @@ fn binary_policies_use_the_resolved_tag_before_decoding() {
         let mut opts = policy(mode);
         opts.ignore_binary_tag_for_string = true;
         let error = from_str_with_options::<String>("!!binary SGk=", opts).unwrap_err();
-        assert!(matches!(error.without_snippet(), Error::TagNotAllowed { .. }));
+        assert!(matches!(
+            error.without_snippet(),
+            Error::TagNotAllowed { .. }
+        ));
     }
     let yaml = "%TAG !! !\n--- !!binary SGk=";
     let value = from_str_with_options::<String>(yaml, policy(TagPolicy::RejectBinary)).unwrap();
@@ -184,5 +213,8 @@ fn reject_precedes_include_resolution() {
     let options = policy(TagPolicy::Reject)
         .with_include_resolver(|_| panic!("a rejected tag must not load the file"));
     let error = from_str_with_options::<String>("!include child.yaml", options).unwrap_err();
-    assert!(matches!(error.without_snippet(), Error::TagNotAllowed { .. }));
+    assert!(matches!(
+        error.without_snippet(),
+        Error::TagNotAllowed { .. }
+    ));
 }
