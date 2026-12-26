@@ -2,7 +2,7 @@
 
 use rstest::rstest;
 use serde::{Deserialize, de::DeserializeOwned};
-use serde_saphyr::{Error, Options, options};
+use serde_saphyr::{Error, Options, TagPolicy, options};
 use std::io::Cursor;
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -80,7 +80,7 @@ fn retained_documents_preserve_present_optional_values() {
 #[test]
 fn retained_custom_tags_still_obey_strict_tag_rejection() {
     let yaml = "--- !now\n";
-    let options = options! { reject_unsupported_tags: true };
+    let options = options! { tag_policy: TagPolicy::RejectUnsupported };
     let mut reader = Cursor::new(yaml.as_bytes());
     let results = [
         serde_saphyr::from_multiple_with_options::<Command>(yaml, options.clone()),

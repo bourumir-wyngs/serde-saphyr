@@ -27,7 +27,7 @@ pub use self::ser::{Error as SerializeError, error as ser_error, options::Serial
 pub use self::{
     de::{
         Budget, DuplicateKeyPolicy, Error, Error as DeserializeError, MergeKeyPolicy,
-        NonFiniteFloatPolicy, Options, budget, localizer, options,
+        NonFiniteFloatPolicy, Options, TagPolicy, budget, localizer, options,
     },
     de_error::{
         CroppedRegion, MessageFormatter, RenderOptions, SnippetMode, TransformReason,

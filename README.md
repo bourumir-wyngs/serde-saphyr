@@ -345,7 +345,7 @@ The old spellings remain valid application tags; they are not invalid YAML.
 They no longer request the corresponding built-in conversion or node-shape check.
 By default they follow the same policy as other application tags: they can select
 enum variants, are captured by `Tagged<T>`, and are otherwise ignored where possible.
-With `reject_unsupported_tags: true`, these newly unsupported aliases are rejected,
+With `TagPolicy::RejectUnsupported`, these newly unsupported aliases are rejected,
 including when used as enum selectors. Strict mode already rejects unknown custom
 enum tags; this change adds the former aliases to that category.
 
@@ -767,7 +767,7 @@ handles or verbatim syntax still compare equally.
 
 Discarded duplicate values have no requested Rust type. Their robotics extension
 tags may have been enum selectors, so deferred robotics shape checks do not run on them.
-Global tag checks and `reject_unsupported_tags` still apply while reading the input.
+Global tag checks and `tag_policy` still apply while reading the input.
 
 Buffered “last wins” entries use the same replay mechanism as struct fields: trailing comments and comments nested inside buffered values are not preserved, and nested `Spanned::referenced` locations use the buffered value's reference location. The default error policy and “first wins” do not require this additional buffering.
 
@@ -1097,7 +1097,7 @@ and non-finite numbers when reading into `Value`.
 
 ```rust
 use serde_json::{Value, json};
-use serde_saphyr::{Error, MergeKeyPolicy, from_str_with_options, options};
+use serde_saphyr::{Error, MergeKeyPolicy, TagPolicy, from_str_with_options, options};
 
 fn parse_for_json(yaml: &str) -> Result<Value, Error> {
     let options = options! {
@@ -1105,7 +1105,7 @@ fn parse_for_json(yaml: &str) -> Result<Value, Error> {
         leading_zero_numbers_as_strings: true,
         no_schema: true,
         merge_keys: MergeKeyPolicy::Error,
-        reject_unsupported_tags: true,
+        tag_policy: TagPolicy::RejectUnsupported,
         ignore_binary_tag_for_string: true,
     };
     from_str_with_options(yaml, options)
@@ -1315,7 +1315,7 @@ to accept these as regular mapping keys, or `MergeKeyPolicy::Error` to reject th
 
 The YAML 1.1 `!!value` tag is recognized but intentionally has no special default-value
 behavior. Its scalar content is deserialized normally, and a tagged `=` key in an ordinary map
-remains an ordinary `"="` key. With `reject_unsupported_tags: true`, this tag is accepted only on that
+remains an ordinary `"="` key. With `TagPolicy::RejectUnsupported`, this tag is accepted only on that
 exact scalar mapping key. The same strict-mode context check limits `!!merge` to a scalar `<<`
 mapping key.
 
@@ -1418,13 +1418,43 @@ whose payload is absent.
 Serde's generic buffering, including untagged enums, does not provide a variant list
 for that precedence rule. Include expansion and strict tag eligibility still apply.
 
-By default, unknown application-specific YAML tags remain available for tagged-enum handling and
-are otherwise ignored where possible. Set `reject_unsupported_tags: true` in `Options` to reject any
-explicit tag that serde-saphyr does not recognize. This strict mode also rejects custom tags used to
-select enum variants. YAML 1.1 `!!merge` and `!!value` tags remain accepted only on their exact
-scalar mapping keys, `<<` and `=` respectively; using either tag on a value, a collection, or any
-other scalar is rejected in strict mode. Standard scalar, sequence, and mapping tags
-are accepted only on matching node kinds, even when `reject_unsupported_tags` is false.
+#### Restricting explicit tags
+
+Use `Options::tag_policy` to restrict explicit tags anywhere in a document,
+including mapping keys and ignored fields. For example, a configuration format
+can forbid all explicit tags while retaining ordinary YAML scalar inference.
+
+```rust
+use serde_saphyr::{Error, TagPolicy, from_str_with_options, options};
+
+let opts = options! { tag_policy: TagPolicy::Reject };
+assert_eq!(from_str_with_options::<u16>("8080", opts.clone()).unwrap(), 8080);
+let err = from_str_with_options::<u16>("!!int 8080", opts).unwrap_err();
+assert!(matches!(err.without_snippet(), Error::TagNotAllowed { .. }));
+```
+
+| `TagPolicy` | Effect |
+| --- | --- |
+| `Default` | Use `Accept` unless the legacy `reject_unsupported_tags` flag is true, which selects `RejectUnsupported`. |
+| `Accept` | Preserve application tags for tagged enums and otherwise ignore them where possible. |
+| `RejectUnsupported` | Reject unrecognized tags, including custom enum selectors. |
+| `RejectBinary` | Reject standard `!!binary` while allowing application tags such as `!binary`. |
+| `RejectUnsupportedAndBinary` | Reject both unsupported tags and `!!binary`. |
+| `Reject` | Reject every explicit tag, including `!`, `!!str`, and `!include`, before include resolution. |
+
+The binary restrictions also cover `!<tag:yaml.org,2002:binary>` and equivalent
+`%TAG` handles. They take effect before `ignore_binary_tag_for_string`.
+`Error::TagNotAllowed` points to the forbidden tag. The two policies that check
+support still report `Error::UnsupportedTag` for unknown application tags.
+
+Replace the deprecated `reject_unsupported_tags: true` with
+`tag_policy: TagPolicy::RejectUnsupported`. Keeping the flag set to `true` alongside
+`Accept` or `RejectBinary` causes `Error::InvalidOptions`. The default `false`
+leaves the choice of policy unrestricted.
+
+In strict support checks, YAML 1.1 `!!merge` and `!!value` are accepted only on
+their exact scalar mapping keys, `<<` and `=` respectively. Standard scalar,
+sequence, and mapping tags always require matching node kinds.
 With the `robotics` feature and `angle_conversions: true`, shape checks for
 `!degrees`, `!radians`, and `!time` wait until a non-enum consumer is known.
 Otherwise these local names follow the usual unknown-tag policy. With
@@ -1432,7 +1462,7 @@ Otherwise these local names follow the usual unknown-tag policy. With
 
 Likewise, in strict mode, `!include` is accepted only when the `include` crate feature is enabled
 and an include resolver is configured. Tag capture does not bypass normal YAML tag semantics or
-the `reject_unsupported_tags` option.
+the `tag_policy` option.
 
 Tagged enums written as `!!EnumName VARIANT` are also supported, but only for single-level scalar variants. Use mapping-based representations (`EnumName: RED`) if you need to embed enums within other enums.
 

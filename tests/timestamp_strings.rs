@@ -1,7 +1,7 @@
 #![cfg(feature = "deserialize")]
 
 use serde::Deserialize;
-use serde_saphyr::{from_reader_with_options, from_str, options};
+use serde_saphyr::{TagPolicy, from_reader_with_options, from_str, options};
 
 #[test]
 fn timestamp_date_is_text_for_string_targets() {
@@ -19,7 +19,7 @@ struct Record {
 #[test]
 fn optional_timestamp_preserves_fraction_and_offset() {
     let yaml = "at: !<tag:yaml.org,2002:timestamp> '2026-12-10T12:30:00.1200+01:00'";
-    let options = options! { reject_unsupported_tags: true };
+    let options = options! { tag_policy: TagPolicy::RejectUnsupported };
     let record: Record = from_reader_with_options(yaml.as_bytes(), options).unwrap();
     assert_eq!(record.at.as_deref(), Some("2026-12-10T12:30:00.1200+01:00"));
 }

@@ -36,7 +36,7 @@ use crate::de_error::budget_error;
 use crate::include::create_parser_from_reader_input;
 use crate::include::{BaseParser, create_parser_from_str};
 use crate::location::location_from_span;
-use crate::options::BudgetReportCallback;
+use crate::options::{BudgetReportCallback, TagPolicy};
 use crate::tags::{SfTag, TagNodeKind};
 #[cfg(feature = "comments")]
 use granit_parser::Placement;
@@ -406,8 +406,8 @@ pub(crate) struct LiveEvents<'a> {
     /// Invalid options are reported through the same stream error channel as parse errors.
     pending_error: Option<Error>,
 
-    /// Whether explicitly tagged nodes whose tags are unknown to this crate are rejected.
-    reject_unsupported_tags: bool,
+    /// Policy for explicit tags, with the legacy setting resolved once per stream.
+    tag_policy: TagPolicy,
 
     /// Retain scalar tag spellings for struct field-name diagnostics.
     preserve_original_tags: bool,
@@ -482,7 +482,7 @@ impl<'a> LiveEvents<'a> {
         let alias_limits = options.alias_limits;
         let merge_keys = options.merge_keys;
         let pending_error = options.validate().err();
-        let reject_unsupported_tags = options.reject_unsupported_tags;
+        let tag_policy = options.effective_tag_policy();
         let preserve_original_tags = options.reject_tagged_field_names;
         let angle_conversions = options.angle_conversions;
         let require_indent = options.require_indent;
@@ -553,7 +553,7 @@ impl<'a> LiveEvents<'a> {
             per_anchor_expansions: Vec::new(),
 
             pending_error,
-            reject_unsupported_tags,
+            tag_policy,
             preserve_original_tags,
             angle_conversions,
             tag_context: SmallVec::new(),
@@ -585,7 +585,7 @@ impl<'a> LiveEvents<'a> {
         let alias_limits = options.alias_limits;
         let merge_keys = options.merge_keys;
         let pending_error = options.validate().err();
-        let reject_unsupported_tags = options.reject_unsupported_tags;
+        let tag_policy = options.effective_tag_policy();
         let preserve_original_tags = options.reject_tagged_field_names;
         let angle_conversions = options.angle_conversions;
         let require_indent = options.require_indent;
@@ -653,7 +653,7 @@ impl<'a> LiveEvents<'a> {
             per_anchor_expansions: Vec::new(),
 
             pending_error,
-            reject_unsupported_tags,
+            tag_policy,
             preserve_original_tags,
             angle_conversions,
             tag_context: SmallVec::new(),
@@ -679,6 +679,26 @@ impl<'a> LiveEvents<'a> {
         }
     }
 
+    /// Resolve the parser's `tag` before include expansion or node-kind checks.
+    /// Return its meaning or point to the forbidden tag token within `span`.
+    fn checked_tag(&self, tag: &Option<Cow<Tag>>, span: &Span) -> Result<SfTag, Error> {
+        let kind = SfTag::from_optional_cow(tag, self.angle_conversions);
+        let forbidden = match self.tag_policy {
+            TagPolicy::Reject => tag.is_some(),
+            TagPolicy::RejectBinary | TagPolicy::RejectUnsupportedAndBinary => {
+                kind == SfTag::Binary
+            }
+            TagPolicy::Default | TagPolicy::Accept | TagPolicy::RejectUnsupported => false,
+        };
+        if forbidden {
+            let tag_span = span.tag_span();
+            let location = location_from_span(tag_span.as_ref().unwrap_or(span))
+                .with_source_id(self.parser.current_source_id());
+            return Err(Error::TagNotAllowed { location });
+        }
+        Ok(kind)
+    }
+
     /// Enforce the configured strict policy after node-kind validation or deferral.
     ///
     /// # Parameters
@@ -699,7 +719,7 @@ impl<'a> LiveEvents<'a> {
         position: NodePosition,
         location: Location,
     ) -> Result<(), Error> {
-        if !self.reject_unsupported_tags {
+        if !self.tag_policy.checks_support() {
             return Ok(());
         }
 
@@ -792,7 +812,7 @@ impl<'a> LiveEvents<'a> {
         validate_tag_kind(tag_kind, TagNodeKind::Scalar, &tag, location)?;
         let position = self.next_node_position();
         self.ensure_supported_tag(tag_kind, tag, Some(value), position, location)?;
-        if self.reject_unsupported_tags {
+        if self.tag_policy.checks_support() {
             self.finish_tagged_node(position);
         }
         Ok(())
@@ -827,7 +847,7 @@ impl<'a> LiveEvents<'a> {
             validate_tag_kind(tag_kind, node_kind, &tag, location)?;
         }
         self.ensure_supported_tag(tag_kind, tag, None, parent_position, location)?;
-        if !self.reject_unsupported_tags {
+        if !self.tag_policy.checks_support() {
             return Ok(());
         }
         self.tag_context.push(if is_mapping {
@@ -842,7 +862,7 @@ impl<'a> LiveEvents<'a> {
     }
 
     fn finish_tagged_container(&mut self, is_mapping: bool) {
-        if !self.reject_unsupported_tags {
+        if !self.tag_policy.checks_support() {
             return;
         }
 
@@ -1129,7 +1149,7 @@ impl<'a> LiveEvents<'a> {
                     #[cfg(feature = "include")]
                     let mut anchor_id = anchor_id;
 
-                    let tag_s = SfTag::from_optional_cow(&tag, self.angle_conversions);
+                    let tag_s = self.checked_tag(&tag, &span)?;
 
                     #[cfg(feature = "include")]
                     if tag_s == SfTag::Include && self.parser.has_resolver() {
@@ -1201,7 +1221,7 @@ impl<'a> LiveEvents<'a> {
                 Event::SequenceStart { anchor_id, tag, .. } => {
                     #[cfg(feature = "include")]
                     let mut anchor_id = anchor_id;
-                    let tag_s = SfTag::from_optional_cow(&tag, self.angle_conversions);
+                    let tag_s = self.checked_tag(&tag, &span)?;
                     let raw_tag = tag.as_ref().map(|t| Cow::Owned(t.to_string()));
                     self.validate_container_tag(
                         tag_s,
@@ -1276,7 +1296,7 @@ impl<'a> LiveEvents<'a> {
                 }
 
                 Event::MappingStart { anchor_id, tag, .. } => {
-                    let tag_s = SfTag::from_optional_cow(&tag, self.angle_conversions);
+                    let tag_s = self.checked_tag(&tag, &span)?;
                     let raw_tag = tag.as_ref().map(|t| Cow::Owned(t.to_string()));
                     self.validate_container_tag(
                         tag_s,

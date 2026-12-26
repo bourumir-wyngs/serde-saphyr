@@ -136,6 +136,7 @@ fn default_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) 
         Error::MergeKeyNotAllowed { .. } => {
             Cow::Borrowed("YAML merge keys are not allowed by configured policy")
         }
+        Error::TagNotAllowed { .. } => formatter.localizer().tag_not_allowed(),
         Error::UnsupportedTag { tag, .. } => Cow::Owned(format!("unsupported tag `{tag}`")),
         Error::RoboticsTagDisabled { tag, .. } => {
             let required = if cfg!(feature = "robotics") {

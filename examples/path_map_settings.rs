@@ -9,7 +9,9 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use serde_path_to_error::Segment;
-use serde_saphyr::{Location, options, path_map::PathKey, with_deserializer_from_str_with_options};
+use serde_saphyr::{
+    Location, TagPolicy, options, path_map::PathKey, with_deserializer_from_str_with_options,
+};
 use std::collections::BTreeMap;
 
 type Values = BTreeMap<String, Value>;
@@ -56,7 +58,7 @@ fn main() {
 fn load(yaml: &str, mut values: Values) -> Result<Settings, String> {
     // Deserialize only the user file here. Defaults must not appear in the
     // path map: they have no source location in that file.
-    let opts = options! { strict_booleans: true, reject_unsupported_tags: true };
+    let opts = options! { strict_booleans: true, tag_policy: TagPolicy::RejectUnsupported };
     let (overrides, paths) = with_deserializer_from_str_with_options(yaml, opts, |de| {
         de.deserialize_with_path_map::<Option<Values>>()
     })

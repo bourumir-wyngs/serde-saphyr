@@ -78,7 +78,9 @@ fn options_deserialization_defaults_new_fields() {
 
     let restored: serde_saphyr::Options = serde_json::from_value(json).unwrap();
     assert_eq!(restored.emit_comments, cfg!(feature = "comments"));
-    assert!(!restored.reject_unsupported_tags);
+    #[allow(deprecated)]
+    let legacy_rejection = restored.reject_unsupported_tags;
+    assert!(!legacy_rejection);
     assert_eq!(
         restored.non_finite_float_policy,
         NonFiniteFloatPolicy::Default

@@ -217,7 +217,7 @@ pub struct Commented<T>(pub T, pub String);
 ///
 /// With the `comments` feature, `Tagged<Commented<T>>` and
 /// `Commented<Tagged<T>>` are both supported. Tag capture remains subject to the
-/// deserializer's normal tag semantics and `reject_unsupported_tags` option.
+/// deserializer's normal tag semantics and `tag_policy` option.
 ///
 /// # Clashing tags
 ///

@@ -3,19 +3,20 @@
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_saphyr::{
-    Error, UserMessageFormatter, from_reader_with_options, from_str, from_str_with_options, options,
+    Error, TagPolicy, UserMessageFormatter, from_reader_with_options, from_str,
+    from_str_with_options, options,
 };
 use std::collections::BTreeMap;
 use std::io::Cursor;
 
 fn strict_options() -> serde_saphyr::Options {
-    options! { reject_unsupported_tags: true }
+    options! { tag_policy: TagPolicy::RejectUnsupported }
 }
 
 #[cfg(feature = "robotics")]
 fn strict_robotics_options() -> serde_saphyr::Options {
     options! {
-        reject_unsupported_tags: true,
+        tag_policy: TagPolicy::RejectUnsupported,
         angle_conversions: true,
     }
 }

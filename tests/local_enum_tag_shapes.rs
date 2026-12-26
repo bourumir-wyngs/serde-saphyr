@@ -4,7 +4,7 @@ use rstest::rstest;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
-use serde_saphyr::{DuplicateKeyPolicy, Error, from_str, from_str_with_options, options};
+use serde_saphyr::{DuplicateKeyPolicy, Error, TagPolicy, from_str, from_str_with_options, options};
 use std::collections::BTreeMap;
 
 macro_rules! enums_with_tag_names {
@@ -59,7 +59,7 @@ fn local_enum_tags_accept_every_payload_shape(
     #[case] sequence: fn(Vec<u8>) -> Sequence,
     #[case] mapping: fn(BTreeMap<String, u8>) -> Mapping,
 ) {
-    let opts = options! { reject_unsupported_tags: false };
+    let opts = options! { tag_policy: TagPolicy::Accept };
     assert_eq!(
         from_str_with_options::<Unit>(&format!("!{tag}"), opts.clone()).unwrap(),
         unit,
@@ -223,7 +223,7 @@ fn local_tags_as_maps_with_angle_conversions() {
 
 #[test]
 fn local_tags_as_maps_respects_strict_mode() {
-    let opts = options! { local_tags_as_maps: true, reject_unsupported_tags: true };
+    let opts = options! { local_tags_as_maps: true, tag_policy: TagPolicy::RejectUnsupported };
     let error = from_str_with_options::<Value>("!Add 5", opts).unwrap_err();
     assert!(matches!(
         error.without_snippet(),
@@ -377,7 +377,7 @@ fn strict_mode_rejects_local_type_names(
     #[values("", "text", "[1, 2]", "{value: 1}")] payload: &str,
 ) {
     let yaml = format!("!{tag} {payload}");
-    let opts = options! { reject_unsupported_tags: true };
+    let opts = options! { tag_policy: TagPolicy::RejectUnsupported };
     let ignored = from_str_with_options::<IgnoredAny>(&yaml, opts.clone()).unwrap_err();
     let typed = from_str_with_options::<Unit>(&yaml, opts).unwrap_err();
     for error in [ignored, typed] {
