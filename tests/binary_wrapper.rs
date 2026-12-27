@@ -199,7 +199,10 @@ mod buffered {
             let yaml = to_string(&msg).unwrap();
             assert_eq!(from_str::<Message>(&yaml).unwrap(), msg);
             let yaml = to_string(&packet).unwrap();
-            assert_eq!(from_str::<Envelope<Binary<[u8; 2]>>>(&yaml).unwrap(), packet);
+            assert_eq!(
+                from_str::<Envelope<Binary<[u8; 2]>>>(&yaml).unwrap(),
+                packet
+            );
         }
     }
 
