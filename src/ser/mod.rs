@@ -35,6 +35,7 @@
 use serde_core::ser::Error as _;
 
 pub(crate) mod api;
+mod document_writer;
 pub mod error;
 pub mod options;
 pub(crate) mod quoting;
@@ -43,6 +44,7 @@ mod wrapper_impls;
 mod wrapping;
 mod zmij_format;
 
+pub use self::document_writer::{DocumentWriter, FmtDocumentWriter};
 pub use self::error::Error;
 pub use self::serializer::YamlSerializer;
 #[doc(hidden)]

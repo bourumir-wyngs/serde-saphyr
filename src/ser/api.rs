@@ -1,4 +1,4 @@
-use super::options::SerializerOptions;
+use super::{DocumentWriter, FmtDocumentWriter, options::SerializerOptions};
 
 // ---------------- Serialization (public API) ----------------
 
@@ -92,38 +92,7 @@ pub fn to_io_writer_with_options<W: std::io::Write, T: serde_core::Serialize>(
     value: &T,
     options: SerializerOptions,
 ) -> std::result::Result<(), crate::ser::Error> {
-    struct Adapter<'a, W: std::io::Write> {
-        output: &'a mut W,
-        last_err: Option<std::io::Error>,
-    }
-    impl<W: std::io::Write> std::fmt::Write for Adapter<'_, W> {
-        fn write_str(&mut self, s: &str) -> std::fmt::Result {
-            if let Err(e) = self.output.write_all(s.as_bytes()) {
-                self.last_err = Some(e);
-                return Err(std::fmt::Error);
-            }
-            Ok(())
-        }
-        fn write_char(&mut self, c: char) -> std::fmt::Result {
-            let mut buf = [0u8; 4];
-            let s = c.encode_utf8(&mut buf);
-            self.write_str(s)
-        }
-    }
-    let mut adapter = Adapter {
-        output,
-        last_err: None,
-    };
-    let mut ser = crate::ser::YamlSerializer::with_options(&mut adapter, options)?;
-    match value.serialize(&mut ser) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            if let Some(io_error) = adapter.last_err.take() {
-                return Err(crate::ser::Error::from(io_error));
-            }
-            Err(e)
-        }
-    }
+    DocumentWriter::with_options(output, options)?.write_document(value)
 }
 
 /// Serialize multiple documents into a YAML string.
@@ -131,6 +100,9 @@ pub fn to_io_writer_with_options<W: std::io::Write, T: serde_core::Serialize>(
 /// Serializes each value in the provided slice as an individual YAML document.
 /// Documents are separated by a standard YAML document start marker ("---\n").
 /// No marker is emitted before the first document.
+///
+/// To write documents as they become available, use [`DocumentWriter`] or
+/// [`FmtDocumentWriter`].
 ///
 /// Example
 ///
@@ -151,7 +123,7 @@ pub fn to_string_multiple<T: serde_core::Serialize>(
     to_string_multiple_with_options(values, SerializerOptions::default())
 }
 
-/// Serialize multiple documents into a YAML string with configurable `Options`.
+/// Serialize multiple documents into a YAML string with [`SerializerOptions`].
 ///
 /// Serializes each value in the provided slice as an individual YAML document.
 /// Documents are separated by a standard YAML document start marker ("---\n").
@@ -183,20 +155,9 @@ pub fn to_string_multiple_with_options<T: serde_core::Serialize>(
     values: &[T],
     options: SerializerOptions,
 ) -> std::result::Result<String, crate::ser::Error> {
-    options.consistent()?;
-    let mut out = String::new();
-    let mut first = true;
-    let emit_directive = options.yaml_12 && !options.no_lang_directive;
-    for v in values {
-        if !first {
-            if emit_directive {
-                out.push_str("...\n");
-            } else {
-                out.push_str("---\n");
-            }
-        }
-        first = false;
-        to_fmt_writer_with_options(&mut out, v, options.clone())?;
+    let mut writer = FmtDocumentWriter::with_options(String::new(), options)?;
+    for value in values {
+        writer.write_document(value)?;
     }
-    Ok(out)
+    Ok(writer.into_inner())
 }

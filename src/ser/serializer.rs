@@ -651,7 +651,8 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
         Self::from_options_unchecked(out, &SerializerOptions::default())
     }
 
-    fn from_options_unchecked(out: &'a mut W, options: &SerializerOptions) -> Self {
+    // Document writers validate the options once and reuse them for each document.
+    pub(super) fn from_options_unchecked(out: &'a mut W, options: &SerializerOptions) -> Self {
         Self {
             out,
             settings: SerializerSettings::from(options),
@@ -670,7 +671,6 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
         Self::with_options(out, options)
     }
     /// Construct a [`Serializer`](crate::Serializer) from user-supplied [`SerializerOptions`].
-    /// Used by `to_fmt_writer_with_options` and `to_io_writer_with_options`.
     pub fn with_options(out: &'a mut W, options: SerializerOptions) -> Result<Self> {
         options.consistent()?;
         Ok(Self::from_options_unchecked(out, &options))

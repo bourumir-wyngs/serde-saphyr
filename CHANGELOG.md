@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Serialization
+
+- Added `DocumentWriter` for `std::io::Write` and `FmtDocumentWriter` for
+  `std::fmt::Write`. Write a YAML stream one document at a time from an
+  iterator or async producer, with the same separators as `to_string_multiple`.
+
 ### Deserialization
 
 - Added `serde_yaml!()` for migration from `serde_yaml` 0.9. It accepts the
