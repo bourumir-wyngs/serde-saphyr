@@ -19,6 +19,9 @@
 
 ### Deserialization
 
+- Added `serde_yaml!()` for migration from `serde_yaml` 0.9. It accepts the
+  same field overrides as `options!` and keeps the default resource limits.
+  Existing `options!` and `Options::default()` behavior is unchanged.
 - Added `Options::tag_policy` to reject every explicit YAML tag (`TagPolicy::Reject`),
   only `!!binary` (`RejectBinary`), unsupported tags (`RejectUnsupported`), or
   both (`RejectUnsupportedAndBinary`). This covers the configuration use case in

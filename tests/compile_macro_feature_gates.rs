@@ -93,6 +93,7 @@ fn public_macros_report_missing_features() {
         &["serialize"],
         r#"fn main() {
     let _ = serde_saphyr::options! {};
+    let _ = serde_saphyr::serde_yaml! {};
     let _ = serde_saphyr::budget! {};
     let _ = serde_saphyr::alias_limits! {};
     let _ = serde_saphyr::render_options! {};
@@ -103,7 +104,13 @@ fn public_macros_report_missing_features() {
     assert_missing_feature_diagnostics(
         &output,
         "serialize-only macro fixture",
-        &["options", "budget", "alias_limits", "render_options"],
+        &[
+            "options",
+            "serde_yaml",
+            "budget",
+            "alias_limits",
+            "render_options",
+        ],
         "deserialize",
     );
 
@@ -189,7 +196,11 @@ fn literal_comment_emission_checks_the_dependency_feature() {
         root.path(),
         "serde-saphyr-disable-comment-emission",
         &["deserialize"],
-        "fn main() { let _ = serde_saphyr::options! { emit_comments: false }; }\n",
+        r#"fn main() {
+    let _ = serde_saphyr::options! { emit_comments: false };
+    let _ = serde_saphyr::serde_yaml! {};
+}
+"#,
     );
     let output = cargo_check(&suppress_comments, &target_dir);
     assert!(
@@ -198,7 +209,11 @@ fn literal_comment_emission_checks_the_dependency_feature() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let source = "fn main() { let _ = serde_saphyr::options! { emit_comments: true }; }\n";
+    let source = r#"fn main() {
+    let _ = serde_saphyr::options! { emit_comments: true };
+    let _ = serde_saphyr::serde_yaml! { emit_comments: true };
+}
+"#;
     let without_comments = write_fixture(
         root.path(),
         "serde-saphyr-request-missing-comments",
@@ -208,9 +223,11 @@ fn literal_comment_emission_checks_the_dependency_feature() {
     let output = cargo_check(&without_comments, &target_dir);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
-    assert!(
-        stderr.contains("emit_comments: true requires the serde-saphyr `comments` feature"),
-        "missing comment feature diagnostic:\n{stderr}"
+    let diagnostic = "emit_comments: true requires the serde-saphyr `comments` feature";
+    assert_eq!(
+        stderr.matches(diagnostic).count(),
+        2,
+        "expected a diagnostic from each macro:\n{stderr}"
     );
 
     let with_comments = write_fixture(
