@@ -3,7 +3,9 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use serde_saphyr::budget::BudgetBreach;
-use serde_saphyr::{Options, budget, from_multiple_with_options, from_str_with_options, serde_yaml};
+use serde_saphyr::{
+    Options, budget, from_multiple_with_options, from_str_with_options, serde_yaml,
+};
 use std::collections::BTreeMap;
 
 #[test]
