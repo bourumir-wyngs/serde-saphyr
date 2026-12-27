@@ -4,6 +4,7 @@ use std::fmt::{self, Write};
 use super::super::quoting::{escape_double_quoted, is_plain_safe, is_plain_value_safe};
 use super::super::zmij_format;
 use super::super::{Error, NAME_NULLABLE_TILDE, Result};
+use crate::wrappers::NAME_BINARY;
 
 // ------------------------------------------------------------
 // Helpers used for extracting ptr/bool inside tuple payloads
@@ -477,7 +478,11 @@ pub(super) fn scalar_key_to_string<K: Serialize + ?Sized>(
 ) -> Result<String> {
     let mut s = String::new();
     {
-        let mut ks = KeyScalarSink { s: &mut s, yaml_12 };
+        let mut ks = KeyScalarSink {
+            s: &mut s,
+            yaml_12,
+            binary_scalar: false,
+        };
         key.serialize(&mut ks)?;
     }
     Ok(s)
@@ -486,6 +491,7 @@ pub(super) fn scalar_key_to_string<K: Serialize + ?Sized>(
 struct KeyScalarSink<'a> {
     s: &'a mut String,
     yaml_12: bool,
+    binary_scalar: bool,
 }
 
 impl<'a> Serializer for &'a mut KeyScalarSink<'a> {
@@ -567,8 +573,13 @@ impl<'a> Serializer for &'a mut KeyScalarSink<'a> {
         }
         Ok(())
     }
-    fn serialize_bytes(self, _v: &[u8]) -> Result<()> {
-        non_scalar_key_e()
+    fn serialize_bytes(self, v: &[u8]) -> Result<()> {
+        if !self.binary_scalar {
+            return non_scalar_key_e();
+        }
+        self.s.push_str("!!binary ");
+        super::write_binary_payload(self.s, v)?;
+        Ok(())
     }
     fn serialize_none(self) -> Result<()> {
         self.s.push_str("null");
@@ -597,6 +608,9 @@ impl<'a> Serializer for &'a mut KeyScalarSink<'a> {
         name: &'static str,
         value: &T,
     ) -> Result<()> {
+        if name == NAME_BINARY {
+            self.binary_scalar = true;
+        }
         if name == NAME_NULLABLE_TILDE {
             self.s.push('~');
             return Ok(());

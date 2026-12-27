@@ -1041,6 +1041,30 @@ fn main() {
 
 ### Binary scalars
 
+Use `Binary<T>` to emit and require a `!!binary` scalar. It works at the
+document root, in collections and in struct fields.
+
+```rust
+use serde_saphyr::{Binary, from_str, to_string};
+
+let bytes: &[u8] = &[0, 255];
+let yaml = to_string(&Binary(bytes)).unwrap();
+assert_eq!(yaml, "!!binary AP8=\n");
+let payload: Binary<[u8; 2]> = from_str(&yaml).unwrap();
+assert_eq!(payload.0, [0, 255]);
+assert!(from_str::<Binary<Vec<u8>>>("[0, 255]").is_err());
+```
+
+Writing needs `AsRef<[u8]>` and reading needs `TryFrom<Vec<u8>>`. Both work
+with `Vec<u8>`, fixed-size arrays, `Box<[u8]>`, `Rc<[u8]>`, `Arc<[u8]>`,
+`Cow<'_, [u8]>` and `String` (valid UTF-8 only). A borrowed slice can be
+written directly. Reading needs owned storage for the decoded bytes.
+
+The tag is checked by its resolved identity, so `!<tag:yaml.org,2002:binary>`
+is accepted and `!binary` is rejected. `TagPolicy::RejectBinary` and other
+policies that forbid the tag reject the input before decoding.
+`ignore_binary_tag_for_string` does not affect `Binary<String>`.
+
 `!!binary`-tagged YAML values are base64-decoded when deserializing into `Vec<u8>` or `String` (reporting an error if they are not valid UTF-8).
 
 ```rust

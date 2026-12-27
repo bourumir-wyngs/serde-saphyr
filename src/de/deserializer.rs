@@ -1833,6 +1833,24 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             #[cfg(feature = "comments")]
             "__yaml_commented" => commented_deser::deserialize_yaml_commented(self, visitor),
             "__yaml_tagged" => tagged_deser::deserialize_yaml_tagged(self, visitor),
+            crate::wrappers::NAME_BINARY => {
+                // Check before the byte-buffer path, which also accepts integer sequences.
+                let location = match self.ev.peek()? {
+                    Some(Ev::Scalar {
+                        tag: SfTag::Binary,
+                        location,
+                        ..
+                    }) => *location,
+                    Some(other) => {
+                        return Err(Error::BytesNotSupportedMissingBinaryTag {
+                            location: other.location(),
+                        });
+                    }
+                    None => return Err(eof_with_loc(self.ev)),
+                };
+                self.deserialize_byte_buf(visitor)
+                    .map_err(|err| err.with_location(location))
+            }
             // A second transparent wrapper would claim the very same event as
             // a recursive reference. Treat it as an ordinary newtype below,
             // including the depth check, and share the outer allocation.

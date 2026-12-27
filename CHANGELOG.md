@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Binary scalars
+
+- Added `Binary<T>` to emit and require a `!!binary` scalar, including at
+  the document root. Write from `AsRef<[u8]>` and read into
+  `TryFrom<Vec<u8>>` targets. The wrapper rejects untagged input and
+  respects `TagPolicy::RejectBinary`. Ordinary byte containers keep their
+  existing behavior.
+
 ### Deserialization
 
 - Added `Options::tag_policy` to reject every explicit YAML tag (`TagPolicy::Reject`),

@@ -10,6 +10,32 @@ pub struct FlowSeq<T>(pub T);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlowMap<T>(pub T);
 
+pub(crate) const NAME_BINARY: &str = "__yaml_binary";
+
+/// Emit and require a base64 scalar with the YAML `!!binary` tag.
+///
+/// Serialization accepts any `T: AsRef<[u8]>`, including borrowed slices.
+/// Deserialization passes the decoded buffer to `T: TryFrom<Vec<u8>>`.
+/// For example, `[u8; N]` requires exactly `N` bytes and `String` requires UTF-8.
+///
+/// The resolved tag must be `tag:yaml.org,2002:binary`. Untagged strings,
+/// integer sequences and the local tag `!binary` are rejected. A tag policy
+/// that forbids `!!binary` rejects the input before decoding.
+///
+/// ```rust
+/// # #[cfg(all(feature = "serialize", feature = "deserialize"))]
+/// # {
+/// use serde_saphyr::{Binary, from_str, to_string};
+///
+/// let yaml = to_string(&Binary(b"hello")).unwrap();
+/// assert_eq!(yaml, "!!binary aGVsbG8=\n");
+/// let Binary(bytes): Binary<[u8; 5]> = from_str(&yaml).unwrap();
+/// assert_eq!(&bytes, b"hello");
+/// # }
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Binary<T>(pub T);
+
 /// Force a string value to be emitted in double-quoted style.
 ///
 /// This wrapper is transparent during deserialization: the inner value is
@@ -344,6 +370,34 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for FlowSeq<T> {
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for FlowMap<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         T::deserialize(deserializer).map(FlowMap)
+    }
+}
+
+impl<'de, T: TryFrom<Vec<u8>>> Deserialize<'de> for Binary<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BinaryVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: TryFrom<Vec<u8>>> Visitor<'de> for BinaryVisitor<T> {
+            type Value = Binary<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a !!binary scalar")
+            }
+
+            fn visit_byte_buf<E: de::Error>(self, bytes: Vec<u8>) -> Result<Self::Value, E> {
+                let len = bytes.len();
+                T::try_from(bytes).map(Binary).map_err(|_| {
+                    // An array conversion returns the original buffer on failure.
+                    // Report the size and target without exposing the payload.
+                    E::custom(format_args!(
+                        "cannot convert {len} bytes to {}",
+                        std::any::type_name::<T>()
+                    ))
+                })
+            }
+        }
+
+        deserializer.deserialize_newtype_struct(NAME_BINARY, BinaryVisitor(PhantomData))
     }
 }
 
