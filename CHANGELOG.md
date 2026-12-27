@@ -13,7 +13,9 @@
   replay. Buffered `String` still accepts UTF-8. For buffered consumers that
   require text, such as `serde_json::Value`, set `ignore_binary_tag_for_string`
   to retain the base64 spelling. In this mode buffered `Binary<T>` rejects
-  the text. Direct `serde_json::Value` reads are unchanged.
+  the text. Direct `serde_json::Value` reads are unchanged. Mapping key
+  visitors that request identifiers now receive bytes for `!!binary` keys
+  by default so flattened maps can retain binary keys.
 
 ### Deserialization
 

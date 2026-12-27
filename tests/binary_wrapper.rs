@@ -207,6 +207,38 @@ mod buffered {
     }
 
     #[test]
+    fn path_adapter_preserves_buffered_binary_values() {
+        let yaml = "kind: Data\npayload: !!binary AP8=\n";
+        let msg: Message = serde_saphyr::with_deserializer_from_str(yaml, |de| {
+            serde_path_to_error::deserialize(de).map_err(|err| err.into_inner())
+        })
+        .unwrap();
+        assert_eq!(
+            msg,
+            Message::Data {
+                payload: Binary(vec![0, 255])
+            }
+        );
+    }
+
+    #[test]
+    fn flattened_binary_keys_retain_their_tag() {
+        #[derive(Deserialize)]
+        struct Fields {
+            name: String,
+            #[serde(flatten)]
+            entries: std::collections::BTreeMap<Binary<[u8; 2]>, u8>,
+        }
+
+        let fields: Fields = from_str("name: sample\n!!binary AP8=: 42").unwrap();
+        assert_eq!(fields.name, "sample");
+        assert_eq!(fields.entries[&Binary([0, 255])], 42);
+        assert!(from_str::<Fields>("name: sample\nAP8=: 42").is_err());
+        let body: Body<u8> = from_str("!!binary cGF5bG9hZA==: 42").unwrap();
+        assert_eq!(body.payload, 42);
+    }
+
+    #[test]
     fn untagged_enum_distinguishes_bytes_from_text() {
         #[derive(Debug, Deserialize, PartialEq)]
         #[serde(untagged)]

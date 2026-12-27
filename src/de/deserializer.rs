@@ -187,17 +187,11 @@ fn remembers_seen_keys(cfg: &Cfg) -> bool {
 /// Whether `V` is Serde's private visitor for buffering an arbitrary value as
 /// `Content`, as used by `#[serde(untagged)]` and `#[serde(flatten)]`.
 ///
-/// This intentionally does not match every visitor in Serde's private
-/// deserialization module. In particular, internally tagged enums use
-/// `TaggedContentVisitor`, whose input mapping must remain unchanged.
+/// Match the visitor inside adapters such as `serde_path_to_error` too.
+/// The full path distinguishes it from `TaggedContentVisitor`, whose input
+/// mapping must remain unchanged.
 fn is_serde_content_buffer<V>() -> bool {
-    let name = std::any::type_name::<V>();
-    // Recent rustc versions include the visitor's unused lifetime as `<'_>`;
-    // older versions omit it from `type_name`.
-    let bare_name = name
-        .split_once('<')
-        .map_or(name, |(bare_name, _)| bare_name);
-    name.contains("::private::de::") && bare_name.ends_with("::ContentVisitor")
+    std::any::type_name::<V>().contains("::private::de::content::ContentVisitor")
 }
 
 /// Recognize Serde's internally tagged enum visitor in the concrete type name.
@@ -306,6 +300,12 @@ pub struct YamlDeserializer<'de, 'e> {
 
     #[cfg(feature = "path_map")]
     path_recorder: Option<&'e mut PathRecorder>,
+}
+
+enum StringTarget {
+    Borrowed,
+    Owned,
+    Identifier,
 }
 
 struct ScalarView<'de> {
@@ -488,8 +488,12 @@ impl ParsedInteger {
     }
 }
 
+fn decode_binary_bytes(value: &str, location: Location) -> Result<Vec<u8>, Error> {
+    decode_base64_yaml(value).map_err(|err| err.with_location(location))
+}
+
 fn decode_binary_string(value: &str, location: Location) -> Result<String, Error> {
-    let bytes = decode_base64_yaml(value).map_err(|err| err.with_location(location))?;
+    let bytes = decode_binary_bytes(value, location)?;
     String::from_utf8(bytes).map_err(|_| Error::BinaryNotUtf8 { location })
 }
 
@@ -806,10 +810,16 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
     fn visit_string_scalar<V: Visitor<'de>>(
         mut self,
         visitor: V,
-        borrowed_target: bool,
+        target: StringTarget,
     ) -> Result<V::Value, Error> {
         let view = self.take_scalar_view()?;
         let location = view.location;
+        let binary = view.tag == SfTag::Binary && !self.cfg.ignore_binary_tag_for_string;
+        // Serde reads flattened keys as identifiers. Its field visitor can
+        // match known names as bytes and retain unknown binary keys for replay.
+        if binary && self.in_key && matches!(target, StringTarget::Identifier) {
+            return visitor.visit_byte_buf(decode_binary_bytes(&view.effective, location)?);
+        }
         if !view.tag.forces_string() {
             if view.tag == SfTag::Null
                 || (!self.cfg.null_as_string
@@ -830,7 +840,6 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             }
         }
 
-        let binary = view.tag == SfTag::Binary && !self.cfg.ignore_binary_tag_for_string;
         let interpolated = view.original.is_some();
         let result = if binary {
             visitor.visit_string(decode_binary_string(&view.effective, location)?)
@@ -847,7 +856,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
                 Cow::Owned(value) => with_scalar_redaction(ctx, || visitor.visit_string(value)),
             }
         };
-        if borrowed_target {
+        if !matches!(target, StringTarget::Owned) {
             result.map_err(|err: Error| {
                 if err.to_string().contains("expected a borrowed string") {
                     let reason = if interpolated {
@@ -1644,7 +1653,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// When the target type requires `&str`, that fallback produces a helpful error suggesting
     /// `String` or `Cow<str>`, with a [`TransformReason`] describing why borrowing was impossible.
     fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        self.visit_string_scalar(visitor, true)
+        self.visit_string_scalar(visitor, StringTarget::Borrowed)
     }
 
     /// Deserialize an owned string (with `!!binary` UTF-8 support).
@@ -1657,7 +1666,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     ///
     /// **From/To:** scalar text (or base64-decoded bytes) → `Visitor::visit_string`.
     fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        self.visit_string_scalar(visitor, false)
+        self.visit_string_scalar(visitor, StringTarget::Owned)
     }
 
     /// Deserialize bytes either from `!!binary` or from a sequence of integers (0..=255).
@@ -1680,8 +1689,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     }
                     None => return Err(eof_with_loc(self.ev)),
                 };
-                let data =
-                    decode_base64_yaml(&value).map_err(|err| err.with_location(data_location))?;
+                let data = decode_binary_bytes(&value, data_location)?;
                 return visitor.visit_byte_buf(data);
             }
             return Err(Error::BytesNotSupportedMissingBinaryTag { location });
@@ -1955,8 +1963,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 }
                 None => return Err(eof_with_loc(self.ev)),
             };
-            let data =
-                decode_base64_yaml(&scalar).map_err(|err| err.with_location(data_location))?;
+            let data = decode_binary_bytes(&scalar, data_location)?;
             /// `SeqAccess` that iterates over bytes from a decoded `!!binary`.
             struct ByteSeq {
                 data: Vec<u8>,
@@ -3419,9 +3426,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         }
     }
 
-    /// Deserialize an identifier (e.g., struct field name); treated as string.
+    /// Preserve binary mapping keys when Serde collects fields for flattening.
     fn deserialize_identifier<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        self.deserialize_str(visitor)
+        self.visit_string_scalar(visitor, StringTarget::Identifier)
     }
 
     /// Consume the ignored value with the usual tag, mapping and budget checks.
