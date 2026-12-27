@@ -56,7 +56,7 @@ macro_rules! options {
 /// and null documents.
 ///
 /// Direct [`crate::Binary`] fields decode normally. For buffered fields in
-/// flattened structs or enums, use `serde_yaml! { ignore_binary_tag_for_string: false }`
+/// flattened structs or enums, use `serde_yaml! { buffer_binary_as_bytes: true }`
 /// so Serde receives bytes and can distinguish them from untagged text.
 ///
 /// This is an approximation. For example, generic values preserve a local

@@ -28,7 +28,7 @@ pub(crate) struct Cfg {
     pub(crate) angle_conversions: bool,
     /// Ignore !!binary for string
     pub(crate) ignore_binary_tag_for_string: bool,
-    /// Preserve byte identity unless Serde's buffers should receive text.
+    /// Opt in to native bytes for buffered !!binary scalars.
     pub(crate) buffer_binary_as_bytes: bool,
     /// Do not take into String type that looks like number or boolean (require quoting)
     pub(crate) no_schema: bool,
@@ -76,8 +76,7 @@ impl Cfg {
             null_as_string: options.null_as_string,
             angle_conversions: options.angle_conversions,
             ignore_binary_tag_for_string: options.ignore_binary_tag_for_string,
-            buffer_binary_as_bytes: !options.ignore_binary_tag_for_string
-                && !options.buffer_binary_as_string,
+            buffer_binary_as_bytes: options.buffer_binary_as_bytes,
             no_schema: options.no_schema,
             local_tags_as_maps: options.local_tags_as_maps,
             reject_tagged_field_names: options.reject_tagged_field_names,

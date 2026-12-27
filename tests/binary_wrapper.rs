@@ -248,7 +248,18 @@ fn binary_formats_receive_a_byte_buffer_hint() {
 mod buffered {
     use super::Binary;
     use serde::Deserialize;
-    use serde_saphyr::{Error, TagPolicy, from_str, from_str_with_options, options};
+    use serde_saphyr::{
+        Error, Options, TagPolicy, from_str, from_str_with_options, options,
+        with_deserializer_from_str_with_options,
+    };
+
+    fn byte_options() -> Options {
+        options! { buffer_binary_as_bytes: true }
+    }
+
+    fn with_bytes<'de, T: Deserialize<'de>>(yaml: &'de str) -> Result<T, Error> {
+        from_str_with_options(yaml, byte_options())
+    }
 
     #[derive(Debug, Deserialize, PartialEq)]
     #[cfg_attr(feature = "serialize", derive(serde::Serialize))]
@@ -272,14 +283,14 @@ mod buffered {
 
     #[test]
     fn internal_tag_and_flatten_preserve_binary_scalars() {
-        let msg: Message = from_str("kind: Data\npayload: !!binary AQID\n").unwrap();
+        let msg: Message = with_bytes("kind: Data\npayload: !!binary AQID\n").unwrap();
         assert_eq!(
             msg,
             Message::Data {
                 payload: Binary(vec![1, 2, 3])
             }
         );
-        let packet: Envelope<Binary<[u8; 2]>> = from_str("payload: !!binary AP8=").unwrap();
+        let packet: Envelope<Binary<[u8; 2]>> = with_bytes("payload: !!binary AP8=").unwrap();
         assert_eq!(packet.body.payload.0, [0, 255]);
 
         #[cfg(feature = "serialize")]
@@ -287,19 +298,17 @@ mod buffered {
             use serde_saphyr::to_string;
 
             let yaml = to_string(&msg).unwrap();
-            assert_eq!(from_str::<Message>(&yaml).unwrap(), msg);
+            assert_eq!(with_bytes::<Message>(&yaml).unwrap(), msg);
             let yaml = to_string(&packet).unwrap();
-            assert_eq!(
-                from_str::<Envelope<Binary<[u8; 2]>>>(&yaml).unwrap(),
-                packet
-            );
+            let decoded: Envelope<Binary<[u8; 2]>> = with_bytes(&yaml).unwrap();
+            assert_eq!(decoded, packet);
         }
     }
 
     #[test]
     fn path_adapter_preserves_buffered_binary_values() {
         let yaml = "kind: Data\npayload: !!binary AP8=\n";
-        let msg: Message = serde_saphyr::with_deserializer_from_str(yaml, |de| {
+        let msg: Message = with_deserializer_from_str_with_options(yaml, byte_options(), |de| {
             serde_path_to_error::deserialize(de).map_err(|err| err.into_inner())
         })
         .unwrap();
@@ -315,7 +324,7 @@ mod buffered {
     fn ignored_adapter_preserves_buffered_binary_values() {
         let yaml = "payload: !!binary AP8=";
         type Packet = Envelope<Binary<Vec<u8>>>;
-        let packet: Packet = serde_saphyr::with_deserializer_from_str(yaml, |de| {
+        let packet: Packet = with_deserializer_from_str_with_options(yaml, byte_options(), |de| {
             serde_ignored::deserialize(de, |_| {})
         })
         .unwrap();
@@ -330,7 +339,7 @@ mod buffered {
             Data(Binary<Vec<u8>>),
         }
 
-        let part: Part = from_str("payload: !!binary AP8=\nkind: Data").unwrap();
+        let part: Part = with_bytes("payload: !!binary AP8=\nkind: Data").unwrap();
         assert_eq!(part, Part::Data(Binary(vec![0, 255])));
     }
 
@@ -343,10 +352,10 @@ mod buffered {
             entries: std::collections::BTreeMap<Binary<[u8; 2]>, u8>,
         }
 
-        let fields: Fields = from_str("name: sample\n!!binary AP8=: 42").unwrap();
+        let fields: Fields = with_bytes("name: sample\n!!binary AP8=: 42").unwrap();
         assert_eq!(fields.name, "sample");
         assert_eq!(fields.entries[&Binary([0, 255])], 42);
-        assert!(from_str::<Fields>("name: sample\nAP8=: 42").is_err());
+        assert!(with_bytes::<Fields>("name: sample\nAP8=: 42").is_err());
     }
 
     #[test]
@@ -358,9 +367,14 @@ mod buffered {
             Error::TaggedStructFieldName { .. }
         ));
 
-        let opts = options! { reject_tagged_field_names: false };
-        let body: Body<u8> = from_str_with_options(yaml, opts).unwrap();
-        assert_eq!(body.payload, 42);
+        for enabled in [false, true] {
+            let opts = options! {
+                reject_tagged_field_names: false,
+                buffer_binary_as_bytes: enabled,
+            };
+            let body: Body<u8> = from_str_with_options(yaml, opts).unwrap();
+            assert_eq!(body.payload, 42);
+        }
     }
 
     #[test]
@@ -372,106 +386,89 @@ mod buffered {
             Text(String),
         }
 
-        let data: Payload = from_str("!!binary SGk=").unwrap();
+        let default: Payload = from_str("!!binary SGk=").unwrap();
+        assert_eq!(default, Payload::Text("Hi".into()));
+        let data: Payload = with_bytes("!!binary SGk=").unwrap();
         assert_eq!(data, Payload::Data(Binary(*b"Hi")));
-        let text: Payload = from_str("Hi").unwrap();
+        let text: Payload = with_bytes("Hi").unwrap();
         assert_eq!(text, Payload::Text("Hi".into()));
-        assert!(from_str::<Payload>("[72, 105]").is_err());
+        assert!(with_bytes::<Payload>("[72, 105]").is_err());
     }
 
     #[test]
     fn replay_requires_the_tag_and_respects_rejection_before_decoding() {
         for value in ["AQID", "!!str AQID", "!binary AQID", "[1, 2, 3]"] {
             let yaml = format!("payload: {value}");
-            assert!(from_str::<Envelope<Binary<Vec<u8>>>>(&yaml).is_err());
-            assert!(from_str::<Message>(&format!("kind: Data\n{yaml}")).is_err());
+            assert!(with_bytes::<Envelope<Binary<Vec<u8>>>>(&yaml).is_err());
+            assert!(with_bytes::<Message>(&format!("kind: Data\n{yaml}")).is_err());
         }
         for value in ["AQID", "AQ=A"] {
             let yaml = format!("kind: Data\npayload: !!binary {value}");
-            let opts = options! { tag_policy: TagPolicy::RejectBinary };
+            let opts = options! {
+                buffer_binary_as_bytes: true,
+                tag_policy: TagPolicy::RejectBinary,
+            };
             let err = from_str_with_options::<Message>(&yaml, opts).unwrap_err();
             assert!(matches!(err.without_snippet(), Error::TagNotAllowed { .. }));
         }
     }
 
     #[test]
-    fn text_targets_and_explicit_base64_mode() {
+    fn default_string_and_json_results_are_unchanged() {
         let yaml = "payload: !!binary SGk=";
         let text: Envelope<String> = from_str(yaml).unwrap();
         assert_eq!(text.body.payload, "Hi");
-        let json: serde_json::Value = from_str(yaml).unwrap();
-        assert_eq!(json["payload"], "Hi");
-        assert!(from_str::<Envelope<serde_json::Value>>(yaml).is_err());
-
-        let opts = options! { buffer_binary_as_string: true };
-        let old: Envelope<serde_json::Value> = from_str_with_options(yaml, opts.clone()).unwrap();
-        assert_eq!(old.body.payload, "Hi");
-        let direct: Body<Binary<String>> = from_str_with_options(yaml, opts.clone()).unwrap();
-        assert_eq!(direct.payload.0, "Hi");
-        let err = from_str_with_options::<Envelope<Binary<String>>>(yaml, opts).unwrap_err();
+        let json: Envelope<serde_json::Value> = from_str(yaml).unwrap();
+        assert_eq!(json.body.payload, "Hi");
+        let err = from_str::<Envelope<Binary<String>>>(yaml).unwrap_err();
         assert!(!err.without_snippet().to_string().contains("Hi"));
+
+        assert!(with_bytes::<Envelope<serde_json::Value>>(yaml).is_err());
+        let direct: serde_json::Value = with_bytes(yaml).unwrap();
+        assert_eq!(direct["payload"], "Hi");
 
         let opts = options! { ignore_binary_tag_for_string: true };
         let raw: Envelope<serde_json::Value> = from_str_with_options(yaml, opts.clone()).unwrap();
         assert_eq!(raw.body.payload, "SGk=");
-        let direct: Body<Binary<String>> = from_str_with_options(yaml, opts.clone()).unwrap();
+        let direct: Body<Binary<String>> = from_str_with_options(yaml, opts).unwrap();
         assert_eq!(direct.payload.0, "Hi");
-        assert!(from_str_with_options::<Envelope<Binary<String>>>(yaml, opts).is_err());
-
-        let opts = options! { buffer_binary_as_string: true, ignore_binary_tag_for_string: true };
-        let raw: Envelope<serde_json::Value> = from_str_with_options(yaml, opts).unwrap();
-        assert_eq!(raw.body.payload, "SGk=");
     }
 
     #[test]
-    fn decoded_text_mode_restores_utf8_validation() {
+    fn default_utf8_validation_includes_ignored_buffered_fields() {
         let yaml = "payload: !!binary AP8=";
-        let bytes: Envelope<serde_bytes::ByteBuf> = from_str(yaml).unwrap();
-        assert_eq!(bytes.body.payload.as_slice(), &[0, 255]);
-        let opts = options! { buffer_binary_as_string: true };
-        let err = from_str_with_options::<Envelope<String>>(yaml, opts).unwrap_err();
+        let err = from_str::<Envelope<String>>(yaml).unwrap_err();
         assert!(matches!(err.without_snippet(), Error::BinaryNotUtf8 { .. }));
+        let err = from_str::<Envelope<serde_bytes::ByteBuf>>(yaml).unwrap_err();
+        assert!(matches!(err.without_snippet(), Error::BinaryNotUtf8 { .. }));
+        let bytes: Envelope<serde_bytes::ByteBuf> = with_bytes(yaml).unwrap();
+        assert_eq!(bytes.body.payload.as_slice(), &[0, 255]);
 
         let yaml = "payload: ok\nunused: !!binary AP8=";
-        let text: Envelope<String> = from_str(yaml).unwrap();
-        assert_eq!(text.body.payload, "ok");
-        let opts = options! { buffer_binary_as_string: true };
-        let err = from_str_with_options::<Envelope<String>>(yaml, opts).unwrap_err();
+        let err = from_str::<Envelope<String>>(yaml).unwrap_err();
         assert!(matches!(err.without_snippet(), Error::BinaryNotUtf8 { .. }));
-
-        let yaml = "kind: Data\npayload: !!binary AQID";
-        let opts = options! { buffer_binary_as_string: true, tag_policy: TagPolicy::RejectBinary };
-        let err = from_str_with_options::<Message>(yaml, opts).unwrap_err();
-        assert!(matches!(err.without_snippet(), Error::TagNotAllowed { .. }));
+        let text: Envelope<String> = with_bytes(yaml).unwrap();
+        assert_eq!(text.body.payload, "ok");
     }
 
     #[test]
-    fn decoded_text_mode_supports_string_only_targets() {
+    fn default_buffering_still_supports_string_only_targets() {
         #[derive(Debug, Deserialize, PartialEq)]
         enum Greeting {
             Hi,
         }
 
-        let opts = options! { buffer_binary_as_string: true };
-        let yaml = "payload: !!binary QQ==";
-        assert!(from_str::<Envelope<char>>(yaml).is_err());
-        let letter: Envelope<char> = from_str_with_options(yaml, opts.clone()).unwrap();
+        let letter: Envelope<char> = from_str("payload: !!binary QQ==").unwrap();
         assert_eq!(letter.body.payload, 'A');
-
-        let yaml = "payload: !!binary SGk=";
-        assert!(from_str::<Envelope<Greeting>>(yaml).is_err());
-        let greeting: Envelope<Greeting> = from_str_with_options(yaml, opts.clone()).unwrap();
+        let greeting: Envelope<Greeting> = from_str("payload: !!binary SGk=").unwrap();
         assert_eq!(greeting.body.payload, Greeting::Hi);
-
-        let yaml = "payload: !!binary MTI3LjAuMC4x";
-        assert!(from_str::<Envelope<std::net::IpAddr>>(yaml).is_err());
-        let addr: Envelope<std::net::IpAddr> = from_str_with_options(yaml, opts).unwrap();
+        let addr: Envelope<std::net::IpAddr> = from_str("payload: !!binary MTI3LjAuMC4x").unwrap();
         assert_eq!(addr.body.payload, std::net::Ipv4Addr::LOCALHOST);
     }
 
     #[test]
     fn conversion_errors_keep_a_fallback_location_and_hide_decoded_bytes() {
-        let err = from_str::<Envelope<Binary<[u8; 3]>>>("payload: !!binary SGk=").unwrap_err();
+        let err = with_bytes::<Envelope<Binary<[u8; 3]>>>("payload: !!binary SGk=").unwrap_err();
         assert!(err.location().is_some());
         let message = err.without_snippet().to_string();
         assert!(message.contains("2 bytes"));
@@ -488,7 +485,9 @@ mod buffered {
         assert_eq!(direct.payload.0, [0, 255]);
         type Packet = Envelope<Binary<Vec<u8>>>;
         assert!(from_str_with_options::<Packet>(yaml, serde_yaml!()).is_err());
-        let opts = serde_yaml! { ignore_binary_tag_for_string: false };
+        let opts = serde_yaml! { buffer_binary_as_bytes: true };
+        let raw: Body<String> = from_str_with_options(yaml, opts.clone()).unwrap();
+        assert_eq!(raw.payload, "AP8=");
         let packet: Packet = from_str_with_options(yaml, opts.clone()).unwrap();
         assert_eq!(packet.body.payload.0, [0, 255]);
 

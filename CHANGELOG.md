@@ -8,28 +8,12 @@
   the document root. Write from `AsRef<[u8]>` and read into
   `TryFrom<Vec<u8>>` targets. The wrapper rejects untagged input and
   respects `TagPolicy::RejectBinary`.
-
-### Changed default for buffered `!!binary`
-
-- Serde now receives decoded bytes for `!!binary` in flattened fields,
-  untagged and internally tagged enums, and adjacently tagged enums when
-  the content precedes the discriminator. This also preserves binary keys
-  in flattened maps. Direct reads of `serde_json::Value` are unchanged.
-- Buffered `serde_json::Value`, `char`, `IpAddr` and unit enum variants can
-  now reject input they previously accepted as UTF-8 text. Buffered `String`
-  still accepts UTF-8, but invalid UTF-8 can produce a generic Serde error
-  with a less precise location. Non-UTF-8 bytes now work for buffered
-  `serde_bytes::ByteBuf` and no longer fail solely because a buffered field
-  that Serde ignores contains them.
-- Set `buffer_binary_as_string: true` to restore decoded UTF-8 text and
-  `BinaryNotUtf8` errors. For `!!binary SGk=` this yields `"Hi"`.
-  `ignore_binary_tag_for_string: true` takes precedence and yields `"SGk="`.
-  Both text modes discard the tag, so buffered `Binary<T>` rejects them.
-  With `serde_yaml!`, override `ignore_binary_tag_for_string: false` for
-  buffered `Binary<T>`. Direct `Binary<T>` still requires and decodes the tag.
-- With `serde_derived_types`, the new option is appended to `Options` and
-  defaults to `false` when omitted. Saved positional formats such as bincode
-  may require migration.
+- Added `options! { buffer_binary_as_bytes: true }` for `Binary<T>` in flattened
+  fields and buffered enum payloads. This opts all buffered `!!binary` scalars
+  and binary identifier keys in a read into decoded bytes. Text-only targets
+  such as a flattened `serde_json::Value` can reject these bytes. The option
+  defaults to `false` and is omitted from serialized `Options`. Existing reads
+  retain their string handling, UTF-8 errors and `serde_yaml!()` defaults.
 
 ### Deserialization
 

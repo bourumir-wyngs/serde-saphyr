@@ -5,7 +5,7 @@ mod helpers;
 pub use self::compound::{MapSer, SeqSer, StructVariantSer, TupleSer};
 
 use self::helpers::{StrCapture, scalar_key_to_string};
-use base64::{display::Base64Display, engine::general_purpose::STANDARD as B64};
+use base64::{Engine as _, display::Base64Display, engine::general_purpose::STANDARD as B64};
 use nohash_hasher::BuildNoHashHasher;
 use serde_core::ser::Error as _;
 use serde_core::ser::{Serialize, Serializer};
@@ -1660,9 +1660,13 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
         self.write_space_if_pending()?;
         self.stage_core_tag("binary")?;
         self.write_scalar_prefix_if_anchor()?;
-        // Leave the existing empty representation of unwrapped bytes alone.
-        if self.state.binary_scalar || !v.is_empty() {
+        if self.state.binary_scalar {
             write_binary_payload(self.out, v)?;
+        } else {
+            // Preserve the single write for ordinary bytes, including an empty payload.
+            let mut s = String::new();
+            B64.encode_string(v, &mut s);
+            self.out.write_str(&s)?;
         }
         self.write_end_of_scalar()
     }

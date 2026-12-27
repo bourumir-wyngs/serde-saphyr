@@ -22,10 +22,11 @@ pub(crate) const NAME_BINARY: &str = "__yaml_binary";
 /// integer sequences and the local tag `!binary` are rejected. A tag policy
 /// that forbids `!!binary` rejects the input before decoding.
 ///
-/// Serde buffers some values in tagged enums, untagged enums and flattened
-/// fields before choosing a target type. Leave `buffer_binary_as_string` and
-/// `ignore_binary_tag_for_string` disabled there so the buffer retains bytes.
-/// With the migration preset, use `serde_yaml! { ignore_binary_tag_for_string: false }`.
+/// Direct fields need no special options. For flattened fields and enum
+/// payloads that Serde buffers before choosing a type, pass
+/// `options! { buffer_binary_as_bytes: true }` or
+/// `serde_yaml! { buffer_binary_as_bytes: true }`. By default the buffer
+/// contains text, which cannot prove the tag was present.
 /// `serde_path_to_error` and `serde_ignored` preserve the buffer visitor's type.
 /// `erased-serde` hides it, so buffered fields cannot recover the binary tag.
 ///

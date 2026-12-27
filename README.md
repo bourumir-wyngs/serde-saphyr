@@ -140,7 +140,7 @@ indentation for top-level block scalars.
 
 Direct `Binary<T>` fields decode normally. For [binary scalars](#binary-scalars)
 in flattened fields or buffered enum payloads, use
-`serde_yaml! { ignore_binary_tag_for_string: false }` so Serde retains bytes.
+`serde_yaml! { buffer_binary_as_bytes: true }` so Serde retains bytes.
 
 Check generic values when migrating. Non-finite floats reach the visitor and
 `serde_json::Value` converts them to null. Local tags become single-entry maps
@@ -1099,21 +1099,35 @@ policies that forbid the tag reject the input before decoding.
 Directly typed `Binary<T>` fields always decode the payload, even with
 `ignore_binary_tag_for_string` enabled.
 
-Serde buffers fields in internally tagged enums, untagged enums, flattened
-structs and some adjacently tagged enums before it knows their types. For
-`!!binary SGk=`, the choice of representation matters.
+**Buffered fields require an opt-in.** Serde can read a value before it knows
+the target type in flattened fields, untagged and internally tagged enums,
+and adjacently tagged enums with the payload before the discriminator.
+The default buffer holds decoded UTF-8 text, which loses the tag. Use
+`buffer_binary_as_bytes: true` to retain binary identity in these positions.
 
-| Options | Buffered value | Buffered `Binary<T>` | Buffered `serde_json::Value` |
-| --- | --- | --- | --- |
-| Default | Bytes `[72, 105]` | Accepted | Error |
-| `buffer_binary_as_string: true` | Decoded UTF-8 | Error | `"Hi"` |
-| `ignore_binary_tag_for_string: true` | Original base64 | Error | `"SGk="` |
+```rust
+use serde::Deserialize;
+use serde_saphyr::{Binary, from_str_with_options, options};
 
-The last setting takes precedence when both are enabled. Use
-`buffer_binary_as_string: true` to restore the previous UTF-8 behavior for
-buffered text targets. A buffered `String` accepts valid UTF-8 bytes by default.
-With the migration preset, use `serde_yaml! { ignore_binary_tag_for_string: false }`
-for buffered `Binary<T>`.
+#[derive(Deserialize)]
+#[serde(tag = "kind")]
+enum Message {
+    Data { payload: Binary<Vec<u8>> },
+}
+
+let opts = options! { buffer_binary_as_bytes: true };
+let yaml = "kind: Data\npayload: !!binary AP8=\n";
+let Message::Data { payload } = from_str_with_options(yaml, opts).unwrap();
+assert_eq!(payload.0, [0, 255]);
+```
+
+The setting applies to all buffered `!!binary` scalars and identifier keys
+in that read. For example, a flattened `serde_json::Value` receives `"Hi"`
+from `!!binary SGk=` by default and rejects the bytes with the option enabled.
+`serde_yaml!()` keeps the literal `"SGk="` by default. Use
+`serde_yaml! { buffer_binary_as_bytes: true }` to opt into buffered bytes
+while keeping directly typed strings unchanged. This runtime setting is
+omitted from serialized `Options`.
 
 `serde_path_to_error` and `serde_ignored` preserve the information needed to
 recognize Serde's buffer visitor. `erased-serde` hides its type, so buffered
