@@ -11,6 +11,8 @@ pub struct FlowSeq<T>(pub T);
 pub struct FlowMap<T>(pub T);
 
 pub(crate) const NAME_BINARY: &str = "__yaml_binary";
+pub(crate) const EXPECTED_BINARY: &str = "a !!binary scalar";
+pub(crate) const BINARY_AS_TEXT: &str = "a string";
 
 /// Emit and require a base64 scalar with the YAML `!!binary` tag.
 ///
@@ -24,8 +26,8 @@ pub(crate) const NAME_BINARY: &str = "__yaml_binary";
 ///
 /// Direct fields need no special options. For flattened fields and enum
 /// payloads that Serde buffers before choosing a type, pass
-/// `options! { buffer_binary_as_bytes: true }` or
-/// `serde_yaml! { buffer_binary_as_bytes: true }`. By default the buffer
+/// `options! { preserve_binary_in_enums_and_flatten: true }` or
+/// `serde_yaml! { preserve_binary_in_enums_and_flatten: true }`. By default the buffer
 /// contains text, which cannot prove the tag was present.
 /// `serde_path_to_error` and `serde_ignored` preserve the buffer visitor's type.
 /// `erased-serde` hides it, so buffered fields cannot recover the binary tag.
@@ -392,7 +394,7 @@ impl<'de, T: TryFrom<Vec<u8>>> Deserialize<'de> for Binary<T> {
             type Value = Binary<T>;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a !!binary scalar")
+                f.write_str(EXPECTED_BINARY)
             }
 
             fn visit_newtype_struct<D: Deserializer<'de>>(
@@ -411,7 +413,7 @@ impl<'de, T: TryFrom<Vec<u8>>> Deserialize<'de> for Binary<T> {
 
             fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
                 // A string may contain a decoded payload. Keep it out of errors.
-                Err(E::invalid_type(de::Unexpected::Other("a string"), &self))
+                Err(E::invalid_type(de::Unexpected::Other(BINARY_AS_TEXT), &self))
             }
 
             fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {

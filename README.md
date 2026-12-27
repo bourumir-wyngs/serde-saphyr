@@ -140,7 +140,7 @@ indentation for top-level block scalars.
 
 Direct `Binary<T>` fields decode normally. For [binary scalars](#binary-scalars)
 in flattened fields or buffered enum payloads, use
-`serde_yaml! { buffer_binary_as_bytes: true }` so Serde retains bytes.
+`serde_yaml! { preserve_binary_in_enums_and_flatten: true }` so Serde retains bytes.
 
 Check generic values when migrating. Non-finite floats reach the visitor and
 `serde_json::Value` converts them to null. Local tags become single-entry maps
@@ -1102,8 +1102,10 @@ Directly typed `Binary<T>` fields always decode the payload, even with
 **Buffered fields require an opt-in.** Serde can read a value before it knows
 the target type in flattened fields, untagged and internally tagged enums,
 and adjacently tagged enums with the payload before the discriminator.
-The default buffer holds decoded UTF-8 text, which loses the tag. Use
-`buffer_binary_as_bytes: true` to retain binary identity in these positions.
+By default Serde receives decoded UTF-8 text and loses the tag. Set
+`preserve_binary_in_enums_and_flatten: true` to preserve the bytes. Without
+this setting, an untagged enum with a `String` alternative can select that
+variant even when the input has an explicit `!!binary` tag.
 
 ```rust
 use serde::Deserialize;
@@ -1115,7 +1117,7 @@ enum Message {
     Data { payload: Binary<Vec<u8>> },
 }
 
-let opts = options! { buffer_binary_as_bytes: true };
+let opts = options! { preserve_binary_in_enums_and_flatten: true };
 let yaml = "kind: Data\npayload: !!binary AP8=\n";
 let Message::Data { payload } = from_str_with_options(yaml, opts).unwrap();
 assert_eq!(payload.0, [0, 255]);
@@ -1125,9 +1127,9 @@ The setting applies to all buffered `!!binary` scalars and identifier keys
 in that read. For example, a flattened `serde_json::Value` receives `"Hi"`
 from `!!binary SGk=` by default and rejects the bytes with the option enabled.
 `serde_yaml!()` keeps the literal `"SGk="` by default. Use
-`serde_yaml! { buffer_binary_as_bytes: true }` to opt into buffered bytes
-while keeping directly typed strings unchanged. This runtime setting is
-omitted from serialized `Options`.
+`serde_yaml! { preserve_binary_in_enums_and_flatten: true }` to opt into
+buffered bytes while keeping directly typed strings unchanged. This runtime
+setting is omitted from serialized `Options`.
 
 `serde_path_to_error` and `serde_ignored` preserve the information needed to
 recognize Serde's buffer visitor. `erased-serde` hides its type, so buffered

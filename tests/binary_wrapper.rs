@@ -254,7 +254,7 @@ mod buffered {
     };
 
     fn byte_options() -> Options {
-        options! { buffer_binary_as_bytes: true }
+        options! { preserve_binary_in_enums_and_flatten: true }
     }
 
     fn with_bytes<'de, T: Deserialize<'de>>(yaml: &'de str) -> Result<T, Error> {
@@ -370,7 +370,7 @@ mod buffered {
         for enabled in [false, true] {
             let opts = options! {
                 reject_tagged_field_names: false,
-                buffer_binary_as_bytes: enabled,
+                preserve_binary_in_enums_and_flatten: enabled,
             };
             let body: Body<u8> = from_str_with_options(yaml, opts).unwrap();
             assert_eq!(body.payload, 42);
@@ -405,7 +405,7 @@ mod buffered {
         for value in ["AQID", "AQ=A"] {
             let yaml = format!("kind: Data\npayload: !!binary {value}");
             let opts = options! {
-                buffer_binary_as_bytes: true,
+                preserve_binary_in_enums_and_flatten: true,
                 tag_policy: TagPolicy::RejectBinary,
             };
             let err = from_str_with_options::<Message>(&yaml, opts).unwrap_err();
@@ -420,8 +420,6 @@ mod buffered {
         assert_eq!(text.body.payload, "Hi");
         let json: Envelope<serde_json::Value> = from_str(yaml).unwrap();
         assert_eq!(json.body.payload, "Hi");
-        let err = from_str::<Envelope<Binary<String>>>(yaml).unwrap_err();
-        assert!(!err.without_snippet().to_string().contains("Hi"));
 
         assert!(with_bytes::<Envelope<serde_json::Value>>(yaml).is_err());
         let direct: serde_json::Value = with_bytes(yaml).unwrap();
@@ -432,6 +430,36 @@ mod buffered {
         assert_eq!(raw.body.payload, "SGk=");
         let direct: Body<Binary<String>> = from_str_with_options(yaml, opts).unwrap();
         assert_eq!(direct.payload.0, "Hi");
+    }
+
+    #[test]
+    fn binary_text_errors_explain_the_opt_in_without_exposing_decoded_text() {
+        let flat = from_str::<Envelope<Binary<String>>>("payload: !!binary SGk=").unwrap_err();
+        let tagged = from_str::<Message>("kind: Data\npayload: !!binary SGk=").unwrap_err();
+        for err in [flat, tagged] {
+            assert!(matches!(err.original_error(), Error::SerdeInvalidType { .. }));
+            let message = err.without_snippet().to_string();
+            assert!(message.contains("!!binary"));
+            assert!(message.contains("preserve_binary_in_enums_and_flatten: true"));
+            assert!(!message.contains("Hi"));
+            let user = err.render_with_formatter(&serde_saphyr::UserMessageFormatter);
+            assert!(user.contains("!!binary"));
+            assert!(!user.contains("preserve_binary_in_enums_and_flatten"));
+        }
+    }
+
+    #[test]
+    fn binary_utf8_error_distinguishes_preserving_bytes_from_keeping_base64() {
+        let yaml = "payload: !!binary AP8=";
+        let err = from_str::<Envelope<Binary<Vec<u8>>>>(yaml).unwrap_err();
+        assert!(matches!(err.original_error(), Error::BinaryNotUtf8 { .. }));
+        assert!(err.location().is_some());
+        let message = err.without_snippet().to_string();
+        assert!(message.contains("preserve_binary_in_enums_and_flatten: true"));
+        assert!(message.contains("ignore_binary_tag_for_string: true"));
+        let user = err.render_with_formatter(&serde_saphyr::UserMessageFormatter);
+        assert!(!user.contains("preserve_binary_in_enums_and_flatten"));
+        assert!(!user.contains("ignore_binary_tag_for_string"));
     }
 
     #[test]
@@ -485,7 +513,7 @@ mod buffered {
         assert_eq!(direct.payload.0, [0, 255]);
         type Packet = Envelope<Binary<Vec<u8>>>;
         assert!(from_str_with_options::<Packet>(yaml, serde_yaml!()).is_err());
-        let opts = serde_yaml! { buffer_binary_as_bytes: true };
+        let opts = serde_yaml! { preserve_binary_in_enums_and_flatten: true };
         let raw: Body<String> = from_str_with_options(yaml, opts.clone()).unwrap();
         assert_eq!(raw.payload, "AP8=");
         let packet: Packet = from_str_with_options(yaml, opts.clone()).unwrap();

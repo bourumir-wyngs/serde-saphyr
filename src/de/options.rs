@@ -573,7 +573,7 @@ stays at zero."
     /// This is a runtime setting. With `serde_derived_types`, it is omitted
     /// from serialized options and resets to `false` on deserialization.
     #[cfg_attr(feature = "serde_derived_types", serde(skip))]
-    pub buffer_binary_as_bytes: bool,
+    pub preserve_binary_in_enums_and_flatten: bool,
     /// Activates YAML conventions common in robotics community. These extensions support
     /// conversion functions (deg, rad) and simple mathematical expressions such as deg(180),
     /// rad(pi), 1 + 2*(3 - 4/5), or rad(pi/2). `robotics` feature must also be enabled.
@@ -1154,7 +1154,7 @@ impl Default for Options {
             null_as_string: false,
             angle_conversions: false,
             ignore_binary_tag_for_string: false,
-            buffer_binary_as_bytes: false,
+            preserve_binary_in_enums_and_flatten: false,
             no_schema: false,
             reject_unsupported_tags: false,
             reject_tagged_field_names: true,
@@ -1280,8 +1280,8 @@ impl std::fmt::Debug for Options {
                     "disabled".to_string()
                 }
             });
-        if self.buffer_binary_as_bytes {
-            debug.field("buffer_binary_as_bytes", &true);
+        if self.preserve_binary_in_enums_and_flatten {
+            debug.field("preserve_binary_in_enums_and_flatten", &true);
         }
         debug.finish()
     }
@@ -1321,7 +1321,7 @@ mod tests {
         assert!(!opts.null_as_string);
         assert!(opts.skip_null_documents);
         assert!(!opts.ignore_binary_tag_for_string);
-        assert!(!opts.buffer_binary_as_bytes);
+        assert!(!opts.preserve_binary_in_enums_and_flatten);
         assert!(!opts.angle_conversions);
         assert!(!opts.no_schema);
         assert!(!opts.reject_unsupported_tags);
@@ -1565,15 +1565,15 @@ mod tests {
 
     #[test]
     fn binary_buffering_is_runtime_only() {
-        let opts = crate::options! { buffer_binary_as_bytes: true };
-        assert!(format!("{opts:?}").contains("buffer_binary_as_bytes: true"));
+        let opts = crate::options! { preserve_binary_in_enums_and_flatten: true };
+        assert!(format!("{opts:?}").contains("preserve_binary_in_enums_and_flatten: true"));
         #[cfg(feature = "serde_derived_types")]
         {
             let json = serde_json::to_value(opts).unwrap();
             assert_eq!(json, serde_json::to_value(Options::default()).unwrap());
-            assert!(json.get("buffer_binary_as_bytes").is_none());
+            assert!(json.get("preserve_binary_in_enums_and_flatten").is_none());
             let restored: Options = serde_json::from_value(json).unwrap();
-            assert!(!restored.buffer_binary_as_bytes);
+            assert!(!restored.preserve_binary_in_enums_and_flatten);
         }
     }
 

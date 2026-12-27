@@ -1490,7 +1490,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
 
         match self.ev.peek()? {
             Some(Ev::Scalar { tag, .. }) => {
-                if self.cfg.buffer_binary_as_bytes
+                if self.cfg.preserve_binary_in_enums_and_flatten
                     && *tag == SfTag::Binary
                     && is_binary_content_buffer::<V>()
                 {
@@ -3429,7 +3429,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
 
     /// Serde collects flattened map keys through the identifier visitor.
     fn deserialize_identifier<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        if self.cfg.buffer_binary_as_bytes
+        if self.cfg.preserve_binary_in_enums_and_flatten
             && self.in_key
             && let Some(Ev::Scalar { tag, .. }) = self.ev.peek()?
             && *tag == SfTag::Binary

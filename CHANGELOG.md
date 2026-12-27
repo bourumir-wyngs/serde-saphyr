@@ -8,12 +8,13 @@
   the document root. Write from `AsRef<[u8]>` and read into
   `TryFrom<Vec<u8>>` targets. The wrapper rejects untagged input and
   respects `TagPolicy::RejectBinary`.
-- Added `options! { buffer_binary_as_bytes: true }` for `Binary<T>` in flattened
-  fields and buffered enum payloads. This opts all buffered `!!binary` scalars
-  and binary identifier keys in a read into decoded bytes. Text-only targets
-  such as a flattened `serde_json::Value` can reject these bytes. The option
-  defaults to `false` and is omitted from serialized `Options`. Existing reads
-  retain their string handling, UTF-8 errors and `serde_yaml!()` defaults.
+- Set `preserve_binary_in_enums_and_flatten: true` to use `Binary<T>` in
+  flattened fields and buffered enum payloads. Serde then receives decoded
+  bytes for buffered `!!binary` values and binary identifier keys. Text-only
+  targets such as a flattened `serde_json::Value` can reject these bytes.
+  The option defaults to `false` and is omitted from serialized `Options`.
+  Existing string handling, UTF-8 validation and `serde_yaml!()` defaults
+  are unchanged.
 
 ### Deserialization
 
