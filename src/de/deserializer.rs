@@ -1443,8 +1443,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// - Explicit core scalar tags and enabled robotics tags select the corresponding type
     ///   regardless of scalar style.
     ///   Plain, untagged scalars are inferred (null-like → bool → int → float) before falling
-    ///   back to string. Quoted scalars without a core type tag remain strings, and !!binary
-    ///   scalars are decoded as strings according to the configured binary-tag policy.
+    ///   back to string. Quoted scalars without a core type tag remain strings.
+    ///   Unless configured to keep the base64 text, !!binary becomes bytes in Serde's
+    ///   content buffer and a UTF-8 string for other untyped visitors.
     ///
     /// Flow: We inspect the next event; scalars are parsed with the heuristic above; containers
     /// delegate to `deserialize_seq`/`deserialize_map`.
@@ -1463,9 +1464,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 .map_err(|error| attach_alias_locations_if_missing(error, alias, location));
         }
 
-        if is_serde_content_buffer::<V>()
-            && let Some(events) = capture_simple_tagged_node_as_map_events(self.ev)?
-        {
+        let buffering = is_serde_content_buffer::<V>();
+        if buffering && let Some(events) = capture_simple_tagged_node_as_map_events(self.ev)? {
             let mut replay = ReplayEvents::new(
                 events,
                 #[cfg(feature = "properties")]
@@ -1482,7 +1482,15 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         }
 
         match self.ev.peek()? {
-            Some(Ev::Scalar { .. }) => self.deserialize_any_scalar(visitor),
+            Some(Ev::Scalar { tag, .. }) => {
+                // Only !!binary becomes bytes in Serde's buffer. This preserves
+                // the tag on replay and avoids a UTF-8 requirement for binary data.
+                if buffering && *tag == SfTag::Binary && !self.cfg.ignore_binary_tag_for_string {
+                    self.deserialize_byte_buf(visitor)
+                } else {
+                    self.deserialize_any_scalar(visitor)
+                }
+            }
             Some(Ev::SeqStart { .. }) => self.deserialize_seq(visitor),
             Some(Ev::MapStart { .. }) => self.deserialize_map(visitor),
             Some(Ev::RecursiveAlias { location, .. }) => {
@@ -3544,6 +3552,16 @@ mod path_map_coverage_tests {
         assert_eq!(root.reference_location, location);
         assert_eq!(root.defined_location, location);
         assert!(events.peek().unwrap().is_none());
+    }
+
+    #[test]
+    fn empty_binary_replay_reports_eof() {
+        let mut events = replay(Vec::new());
+        let cfg = Cfg::from_options(&crate::Options::default());
+        let error = YamlDeserializer::new(&mut events, cfg)
+            .deserialize_with_path_map::<crate::Binary<Vec<u8>>>()
+            .unwrap_err();
+        assert!(matches!(error.without_snippet(), Error::Eof { .. }));
     }
 
     #[test]

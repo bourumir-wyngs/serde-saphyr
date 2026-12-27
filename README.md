@@ -1063,7 +1063,15 @@ written directly. Reading needs owned storage for the decoded bytes.
 The tag is checked by its resolved identity, so `!<tag:yaml.org,2002:binary>`
 is accepted and `!binary` is rejected. `TagPolicy::RejectBinary` and other
 policies that forbid the tag reject the input before decoding.
-`ignore_binary_tag_for_string` does not affect `Binary<String>`.
+Directly typed `Binary<T>` fields always decode the payload, even with
+`ignore_binary_tag_for_string` enabled.
+
+Serde buffers fields in internally tagged enums, untagged enums and flattened
+structs before it knows their types. By default it receives decoded bytes for
+`!!binary`, so `Binary<T>` works there too. Buffered `String` accepts UTF-8
+bytes. For buffered targets that only accept text, such as `serde_json::Value`,
+`ignore_binary_tag_for_string: true` keeps the original base64 text. This
+discards the tag, so buffered `Binary<T>` rejects the text.
 
 `!!binary`-tagged YAML values are base64-decoded when deserializing into `Vec<u8>` or `String` (reporting an error if they are not valid UTF-8).
 

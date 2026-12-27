@@ -22,6 +22,11 @@ pub(crate) const NAME_BINARY: &str = "__yaml_binary";
 /// integer sequences and the local tag `!binary` are rejected. A tag policy
 /// that forbids `!!binary` rejects the input before decoding.
 ///
+/// In internally tagged enums, untagged enums and flattened fields, Serde
+/// buffers values before choosing a target type. Leave
+/// `ignore_binary_tag_for_string` disabled there so the buffer retains bytes.
+/// With that option enabled, buffered text cannot prove the tag was present.
+///
 /// ```rust
 /// # #[cfg(all(feature = "serialize", feature = "deserialize"))]
 /// # {
@@ -382,6 +387,20 @@ impl<'de, T: TryFrom<Vec<u8>>> Deserialize<'de> for Binary<T> {
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a !!binary scalar")
+            }
+
+            fn visit_newtype_struct<D: Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                // Serde replays buffered newtypes through this method. Ask for
+                // the original value kind so text and sequences stay distinct.
+                deserializer.deserialize_any(self)
+            }
+
+            fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                // Untagged enums borrow the buffer while trying each variant.
+                self.visit_byte_buf(bytes.to_vec())
             }
 
             fn visit_byte_buf<E: de::Error>(self, bytes: Vec<u8>) -> Result<Self::Value, E> {

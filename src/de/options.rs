@@ -557,6 +557,14 @@ stays at zero."
     /// `serde-saphyr` normally expects the value to be base64-encoded UTF-8.
     /// If you want to treat the value as a plain string and ignore the `!!binary` tag,
     /// set this to `true` (the default is `false`).
+    ///
+    /// Serde buffers some values before their types are known, including in
+    /// internally tagged enums, untagged enums and flattened fields. By default,
+    /// these buffers retain decoded bytes for [`Binary`](crate::Binary) and UTF-8
+    /// strings. Set this option to keep the original base64 text for consumers
+    /// such as `serde_json::Value` that cannot accept bytes. Buffered `Binary`
+    /// then rejects the text because the tag is lost. Directly typed `Binary`
+    /// fields always require the tag and decode its payload.
     pub ignore_binary_tag_for_string: bool,
     /// Activates YAML conventions common in robotics community. These extensions support
     /// conversion functions (deg, rad) and simple mathematical expressions such as deg(180),
