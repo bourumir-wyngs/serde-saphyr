@@ -114,6 +114,35 @@ The default features are `serialize` for writing YAML, `deserialize` for reading
 
 ### Migrating from serde_yaml
 
+Use `serde_saphyr::serde_yaml!()` to start with deserialization settings close
+to `serde_yaml` 0.9. It accepts the same overrides as `options!` and keeps the
+usual budget, budget scope and alias limits.
+
+```rust
+use serde_saphyr::{from_str_with_options, serde_yaml};
+
+let yaml = "mode: 0755\nanswer: yes\n";
+let value: serde_json::Value = from_str_with_options(yaml, serde_yaml!()).unwrap();
+assert_eq!(value, serde_json::json!({"mode": "0755", "answer": "yes"}));
+
+// Keep the preset's numeric rules but accept YAML 1.1 booleans.
+let opts = serde_yaml! { strict_booleans: false };
+let value: serde_json::Value = from_str_with_options(yaml, opts).unwrap();
+assert_eq!(value, serde_json::json!({"mode": "0755", "answer": true}));
+```
+
+The preset forwards duplicate entries to Serde, keeps `<<` as a literal key,
+and preserves explicit empty and null documents in streams. It accepts tagged
+field names and keeps plain null spellings and `!!binary` text in string fields.
+It also follows libyaml's handling of byte-order marks inside documents and
+indentation for top-level block scalars. Error snippets and comment capture are
+off, so comments do not consume the comment event or byte budgets.
+
+Check generic values when migrating. Non-finite floats reach the visitor and
+`serde_json::Value` converts them to null. Local tags become single-entry maps
+such as `{"Add": 5}` for `!Add 5`. This preserves the variant name but differs
+from `serde_yaml`'s enum representation.
+
 #### Duplicate mapping entries
 
 `serde-saphyr` rejects duplicate mapping keys by default. To use `serde_yaml`'s

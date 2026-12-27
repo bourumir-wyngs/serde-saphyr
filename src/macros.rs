@@ -5,6 +5,8 @@
 
 /// Construct [`crate::Options`] from `Default` and a list of field assignments.
 ///
+/// For defaults closer to `serde_yaml` 0.9, use [`crate::serde_yaml!`].
+///
 /// A literal `emit_comments: true` requires the `comments` feature at compile time,
 /// and a literal `angle_conversions: true` requires `robotics`. For other
 /// expressions the deserializer checks the resulting value before reading the input.
@@ -37,6 +39,66 @@ macro_rules! options {
 macro_rules! options {
     ( $( $tt:tt )* ) => {
         compile_error!("serde-saphyr `options!` requires feature `deserialize`");
+    };
+}
+
+/// Construct [`crate::Options`] for migration from `serde_yaml` 0.9.
+///
+/// Accepts the same field assignments and feature checks as [`crate::options!`].
+/// Your assignments override the preset. The budget, budget scope and alias
+/// limits come from [`crate::Options::default`].
+///
+/// Duplicate entries reach the Serde visitor and `<<` stays an ordinary key.
+/// Untyped scalars such as `yes`, `0755`, `1_000` and `0XFF` stay strings.
+/// Non-finite floats reach the visitor, so `serde_json::Value` converts them
+/// to null. String targets keep plain null spellings and `!!binary` text.
+/// Structs accept tagged field names. Document streams retain explicit empty
+/// and null documents. Comment capture and error snippets are disabled.
+///
+/// This is an approximation. For example, generic values preserve a local
+/// tag such as `!Add 5` as a one-entry map `{"Add": 5}` instead of calling
+/// Serde's `visit_enum`.
+///
+/// ```rust
+/// use serde_saphyr::{DuplicateKeyPolicy, from_str_with_options, serde_yaml};
+///
+/// let values: Vec<String> = from_str_with_options("[null, ~]", serde_yaml!()).unwrap();
+/// assert_eq!(values, ["null", "~"]);
+///
+/// let opts = serde_yaml! { duplicate_keys: DuplicateKeyPolicy::Error };
+/// assert!(from_str_with_options::<serde_json::Value>("a: 1\na: 2", opts).is_err());
+/// ```
+#[cfg(feature = "deserialize")]
+#[macro_export]
+macro_rules! serde_yaml {
+    ( $( $tt:tt )* ) => {
+        $crate::options! {
+            duplicate_keys: $crate::DuplicateKeyPolicy::PassThrough,
+            merge_keys: $crate::MergeKeyPolicy::AsOrdinary,
+            strict_booleans: true,
+            leading_zero_numbers_as_strings: true,
+            allow_numeric_underscores: false,
+            lowercase_radix_prefixes_only: true,
+            non_finite_float_policy: $crate::NonFiniteFloatPolicy::PassThrough,
+            null_as_string: true,
+            ignore_binary_tag_for_string: true,
+            reject_tagged_field_names: false,
+            local_tags_as_maps: true,
+            skip_null_documents: false,
+            bom_inside_document_as_content: true,
+            block_scalar_indent_at_least_one: true,
+            emit_comments: false,
+            with_snippet: false,
+            $( $tt )*
+        }
+    };
+}
+
+#[cfg(not(feature = "deserialize"))]
+#[macro_export]
+macro_rules! serde_yaml {
+    ( $( $tt:tt )* ) => {
+        compile_error!("serde-saphyr `serde_yaml!` requires feature `deserialize`");
     };
 }
 
