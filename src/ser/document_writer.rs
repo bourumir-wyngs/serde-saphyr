@@ -6,6 +6,10 @@ use super::{Result, YamlSerializer, options::SerializerOptions};
 
 /// Writes one YAML document per call to an [`io::Write`] destination.
 ///
+/// Documents in the same stream can have different Rust types. Each call to
+/// [`write_document`](Self::write_document) accepts any value that implements
+/// [`Serialize`]. No common enum is required.
+///
 /// Pass an owned writer or a mutable reference to one. For a [`String`] or
 /// another [`fmt::Write`] destination, use [`FmtDocumentWriter`].
 ///
@@ -18,19 +22,28 @@ use super::{Result, YamlSerializer, options::SerializerOptions};
 /// and never flushes automatically. A reader may need the next document or
 /// end of input to recognize the last document, even after [`flush`](Self::flush).
 ///
-/// # Writing from an iterator
+/// # Writing a header, records from an iterator, and a summary
 ///
-/// The producer need not know the number of documents in advance.
+/// The header is a string, each measurement is an integer, and the summary
+/// is a struct. The producer need not know the number of records in advance.
 ///
 /// ```rust
+/// use serde::Serialize;
 /// use serde_saphyr::DocumentWriter;
 ///
+/// #[derive(Serialize)]
+/// struct Summary { count: usize }
+///
 /// let mut writer = DocumentWriter::new(Vec::new());
-/// for square in (1..=3).map(|n| n * n) {
-///     writer.write_document(&square)?;
+/// writer.write_document("measurements")?;
+/// let mut count = 0;
+/// for value in [10, 20] {
+///     writer.write_document(&value)?;
+///     count += 1;
 /// }
+/// writer.write_document(&Summary { count })?;
 /// writer.flush()?;
-/// assert_eq!(writer.into_inner(), b"1\n---\n4\n---\n9\n");
+/// assert_eq!(writer.into_inner(), b"measurements\n---\n10\n---\n20\n---\ncount: 2\n");
 /// # Ok::<(), serde_saphyr::SerializeError>(())
 /// ```
 ///
@@ -163,8 +176,9 @@ impl<W: io::Write> fmt::Write for IoAdapter<W> {
 
 /// Writes successive YAML documents to a [`fmt::Write`] destination.
 ///
-/// Uses the same document boundaries as [`DocumentWriter`]. Each call starts
-/// a fresh serializer, so documents can have different types and reuse anchor names.
+/// Documents in the same stream can have different Rust types. Each call to
+/// [`write_document`](Self::write_document) starts a fresh serializer, so anchor
+/// names can be reused. Document boundaries follow the same rules as [`DocumentWriter`].
 ///
 /// # Writing a header and records to a string
 ///
