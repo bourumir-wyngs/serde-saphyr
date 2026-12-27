@@ -138,6 +138,10 @@ field names and keeps plain null spellings and `!!binary` text in string fields.
 It also follows libyaml's handling of byte-order marks inside documents and
 indentation for top-level block scalars.
 
+Direct `Binary<T>` fields decode normally. For [binary scalars](#binary-scalars)
+in flattened fields or buffered enum payloads, use
+`serde_yaml! { ignore_binary_tag_for_string: false }` so Serde retains bytes.
+
 Check generic values when migrating. Non-finite floats reach the visitor and
 `serde_json::Value` converts them to null. Local tags become single-entry maps
 such as `{"Add": 5}` for `!Add 5`. This preserves the variant name but differs
@@ -1095,12 +1099,25 @@ policies that forbid the tag reject the input before decoding.
 Directly typed `Binary<T>` fields always decode the payload, even with
 `ignore_binary_tag_for_string` enabled.
 
-Serde buffers fields in internally tagged enums, untagged enums and flattened
-structs before it knows their types. By default it receives decoded bytes for
-`!!binary`, so `Binary<T>` works there too. Buffered `String` accepts UTF-8
-bytes. For buffered targets that only accept text, such as `serde_json::Value`,
-`ignore_binary_tag_for_string: true` keeps the original base64 text. This
-discards the tag, so buffered `Binary<T>` rejects the text.
+Serde buffers fields in internally tagged enums, untagged enums, flattened
+structs and some adjacently tagged enums before it knows their types. For
+`!!binary SGk=`, the choice of representation matters.
+
+| Options | Buffered value | Buffered `Binary<T>` | Buffered `serde_json::Value` |
+| --- | --- | --- | --- |
+| Default | Bytes `[72, 105]` | Accepted | Error |
+| `buffer_binary_as_string: true` | Decoded UTF-8 | Error | `"Hi"` |
+| `ignore_binary_tag_for_string: true` | Original base64 | Error | `"SGk="` |
+
+The last setting takes precedence when both are enabled. Use
+`buffer_binary_as_string: true` to restore the previous UTF-8 behavior for
+buffered text targets. A buffered `String` accepts valid UTF-8 bytes by default.
+With the migration preset, use `serde_yaml! { ignore_binary_tag_for_string: false }`
+for buffered `Binary<T>`.
+
+`serde_path_to_error` and `serde_ignored` preserve the information needed to
+recognize Serde's buffer visitor. `erased-serde` hides its type, so buffered
+`Binary<T>` fields cannot recover the tag through that adapter.
 
 `!!binary`-tagged YAML values are base64-decoded when deserializing into `Vec<u8>` or `String` (reporting an error if they are not valid UTF-8).
 

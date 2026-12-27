@@ -558,13 +558,9 @@ stays at zero."
     /// If you want to treat the value as a plain string and ignore the `!!binary` tag,
     /// set this to `true` (the default is `false`).
     ///
-    /// Serde buffers some values before their types are known, including in
-    /// internally tagged enums, untagged enums and flattened fields. By default,
-    /// these buffers retain decoded bytes for [`Binary`](crate::Binary) and UTF-8
-    /// strings. Set this option to keep the original base64 text for consumers
-    /// such as `serde_json::Value` that cannot accept bytes. Buffered `Binary`
-    /// then rejects the text because the tag is lost. Directly typed `Binary`
-    /// fields always require the tag and decode its payload.
+    /// This also keeps the original base64 text in Serde's buffers, taking
+    /// precedence over [`Self::buffer_binary_as_string`]. Directly typed
+    /// [`Binary`](crate::Binary) fields still require the tag and decode it.
     pub ignore_binary_tag_for_string: bool,
     /// Activates YAML conventions common in robotics community. These extensions support
     /// conversion functions (deg, rad) and simple mathematical expressions such as deg(180),
@@ -871,6 +867,22 @@ stays at zero."
     /// and [`TagPolicy::RejectBinary`] produce [`crate::Error::InvalidOptions`].
     #[cfg_attr(feature = "serde_derived_types", serde(default))]
     pub tag_policy: TagPolicy,
+
+    /// Restore decoded UTF-8 text for `!!binary` in Serde's buffers.
+    ///
+    /// Internally tagged and untagged enums, flattened fields and some adjacently
+    /// tagged enum payloads are buffered before their types are known. By default
+    /// (`false`), Serde receives bytes so [`Binary`](crate::Binary) can distinguish
+    /// tagged data from ordinary strings and sequences. Set this to `true` for
+    /// text consumers such as a flattened `serde_json::Value`. Invalid UTF-8 then
+    /// produces [`crate::Error::BinaryNotUtf8`] even for ignored buffered values.
+    ///
+    /// With [`Self::ignore_binary_tag_for_string`] enabled, the buffer keeps
+    /// the base64 text regardless of this setting. Either text representation
+    /// loses the tag, so buffered `Binary<T>` rejects it. This option has no
+    /// effect on directly typed values or [`Self::tag_policy`].
+    #[cfg_attr(feature = "serde_derived_types", serde(default))]
+    pub buffer_binary_as_string: bool,
 }
 
 #[cfg(feature = "include")]
@@ -1167,6 +1179,7 @@ impl Default for Options {
             skip_null_documents: default_skip_null_documents(),
             coerce_quoted_scalars: false,
             tag_policy: TagPolicy::default(),
+            buffer_binary_as_string: false,
         }
     }
 }
@@ -1223,6 +1236,7 @@ impl std::fmt::Debug for Options {
             .field("no_schema", &self.no_schema)
             .field("local_tags_as_maps", &self.local_tags_as_maps)
             .field("tag_policy", &self.tag_policy)
+            .field("buffer_binary_as_string", &self.buffer_binary_as_string)
             .field("reject_unsupported_tags", &self.reject_unsupported_tags)
             .field("reject_tagged_field_names", &self.reject_tagged_field_names)
             .field("non_finite_float_policy", &self.non_finite_float_policy)
@@ -1309,6 +1323,7 @@ mod tests {
         assert!(!opts.null_as_string);
         assert!(opts.skip_null_documents);
         assert!(!opts.ignore_binary_tag_for_string);
+        assert!(!opts.buffer_binary_as_string);
         assert!(!opts.angle_conversions);
         assert!(!opts.no_schema);
         assert!(!opts.reject_unsupported_tags);
@@ -1359,6 +1374,7 @@ mod tests {
         fields.shift_remove("skip_null_documents");
         fields.shift_remove("coerce_quoted_scalars");
         fields.shift_remove("tag_policy");
+        fields.shift_remove("buffer_binary_as_string");
 
         let sequence = serde_json::Value::Array(fields.values().cloned().collect());
         let restored: Options = serde_json::from_value(sequence).unwrap();
@@ -1443,6 +1459,7 @@ mod tests {
         fields.shift_remove("skip_null_documents");
         fields.shift_remove("coerce_quoted_scalars");
         fields.shift_remove("tag_policy");
+        fields.shift_remove("buffer_binary_as_string");
 
         let sequence = serde_json::Value::Array(fields.values().cloned().collect());
         let restored: Options = serde_json::from_value(sequence).unwrap();
@@ -1466,6 +1483,7 @@ mod tests {
         fields.shift_remove("skip_null_documents");
         fields.shift_remove("coerce_quoted_scalars");
         fields.shift_remove("tag_policy");
+        fields.shift_remove("buffer_binary_as_string");
         let sequence = serde_json::Value::Array(fields.values().cloned().collect());
         for legacy in [json, sequence] {
             let restored: Options = serde_json::from_value(legacy).unwrap();
@@ -1489,6 +1507,7 @@ mod tests {
             let fields = json.as_object_mut().unwrap();
             fields.shift_remove("coerce_quoted_scalars");
             fields.shift_remove("tag_policy");
+            fields.shift_remove("buffer_binary_as_string");
             let sequence = serde_json::Value::Array(fields.values().cloned().collect());
             for legacy in [json, sequence] {
                 let restored: Options = serde_json::from_value(legacy).unwrap();
@@ -1552,6 +1571,23 @@ mod tests {
 
     #[cfg(feature = "serde_derived_types")]
     #[test]
+    fn buffered_binary_text_round_trips_and_defaults_for_older_options() {
+        let opts = crate::options! { buffer_binary_as_string: true };
+        let mut json = serde_json::to_value(opts).unwrap();
+        let restored: Options = serde_json::from_value(json.clone()).unwrap();
+        assert!(restored.buffer_binary_as_string);
+
+        let fields = json.as_object_mut().unwrap();
+        fields.shift_remove("buffer_binary_as_string");
+        let sequence = serde_json::Value::Array(fields.values().cloned().collect());
+        for legacy in [json, sequence] {
+            let restored: Options = serde_json::from_value(legacy).unwrap();
+            assert!(!restored.buffer_binary_as_string);
+        }
+    }
+
+    #[cfg(feature = "serde_derived_types")]
+    #[test]
     fn tag_policy_round_trips_and_defaults_for_older_options() {
         for (policy, name) in [
             (TagPolicy::Default, "default"),
@@ -1575,6 +1611,7 @@ mod tests {
         json["reject_unsupported_tags"] = true.into();
         let fields = json.as_object_mut().unwrap();
         fields.shift_remove("tag_policy");
+        fields.shift_remove("buffer_binary_as_string");
         let sequence = serde_json::Value::Array(fields.values().cloned().collect());
         for legacy in [json, sequence] {
             let restored: Options = serde_json::from_value(legacy).unwrap();

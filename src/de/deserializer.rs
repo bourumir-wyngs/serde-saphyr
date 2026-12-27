@@ -817,7 +817,11 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         let binary = view.tag == SfTag::Binary && !self.cfg.ignore_binary_tag_for_string;
         // Serde reads flattened keys as identifiers. Its field visitor can
         // match known names as bytes and retain unknown binary keys for replay.
-        if binary && self.in_key && matches!(target, StringTarget::Identifier) {
+        if binary
+            && self.cfg.buffer_binary_as_bytes
+            && self.in_key
+            && matches!(target, StringTarget::Identifier)
+        {
             return visitor.visit_byte_buf(decode_binary_bytes(&view.effective, location)?);
         }
         if !view.tag.forces_string() {
@@ -1453,8 +1457,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     ///   regardless of scalar style.
     ///   Plain, untagged scalars are inferred (null-like → bool → int → float) before falling
     ///   back to string. Quoted scalars without a core type tag remain strings.
-    ///   Unless configured to keep the base64 text, !!binary becomes bytes in Serde's
-    ///   content buffer and a UTF-8 string for other untyped visitors.
+    ///   By default !!binary becomes bytes in Serde's content buffer and a UTF-8
+    ///   string for other untyped visitors. Text options are resolved in Cfg.
     ///
     /// Flow: We inspect the next event; scalars are parsed with the heuristic above; containers
     /// delegate to `deserialize_seq`/`deserialize_map`.
@@ -1494,7 +1498,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             Some(Ev::Scalar { tag, .. }) => {
                 // Only !!binary becomes bytes in Serde's buffer. This preserves
                 // the tag on replay and avoids a UTF-8 requirement for binary data.
-                if buffering && *tag == SfTag::Binary && !self.cfg.ignore_binary_tag_for_string {
+                if buffering && *tag == SfTag::Binary && self.cfg.buffer_binary_as_bytes {
                     self.deserialize_byte_buf(visitor)
                 } else {
                     self.deserialize_any_scalar(visitor)

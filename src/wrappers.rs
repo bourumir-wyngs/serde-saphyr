@@ -22,10 +22,15 @@ pub(crate) const NAME_BINARY: &str = "__yaml_binary";
 /// integer sequences and the local tag `!binary` are rejected. A tag policy
 /// that forbids `!!binary` rejects the input before decoding.
 ///
-/// In internally tagged enums, untagged enums and flattened fields, Serde
-/// buffers values before choosing a target type. Leave
+/// Serde buffers some values in tagged enums, untagged enums and flattened
+/// fields before choosing a target type. Leave `buffer_binary_as_string` and
 /// `ignore_binary_tag_for_string` disabled there so the buffer retains bytes.
-/// With that option enabled, buffered text cannot prove the tag was present.
+/// With the migration preset, use `serde_yaml! { ignore_binary_tag_for_string: false }`.
+/// `serde_path_to_error` and `serde_ignored` preserve the buffer visitor's type.
+/// `erased-serde` hides it, so buffered fields cannot recover the binary tag.
+///
+/// Other binary formats can use their native Serde byte buffers. JSON emits
+/// an array of numbers, which this wrapper rejects on input along with strings.
 ///
 /// ```rust
 /// # #[cfg(all(feature = "serialize", feature = "deserialize"))]
@@ -393,9 +398,19 @@ impl<'de, T: TryFrom<Vec<u8>>> Deserialize<'de> for Binary<T> {
                 self,
                 deserializer: D,
             ) -> Result<Self::Value, D::Error> {
-                // Serde replays buffered newtypes through this method. Ask for
-                // the original value kind so text and sequences stay distinct.
-                deserializer.deserialize_any(self)
+                // Some text formats coerce strings to bytes on request. Keep
+                // the original kind on replay while supporting binary formats
+                // that require an explicit type hint.
+                if deserializer.is_human_readable() {
+                    deserializer.deserialize_any(self)
+                } else {
+                    deserializer.deserialize_byte_buf(self)
+                }
+            }
+
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                // A string may contain a decoded payload. Keep it out of errors.
+                Err(E::invalid_type(de::Unexpected::Other("a string"), &self))
             }
 
             fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
@@ -408,10 +423,15 @@ impl<'de, T: TryFrom<Vec<u8>>> Deserialize<'de> for Binary<T> {
                 T::try_from(bytes).map(Binary).map_err(|_| {
                     // An array conversion returns the original buffer on failure.
                     // Report the size and target without exposing the payload.
-                    E::custom(format_args!(
-                        "cannot convert {len} bytes to {}",
-                        std::any::type_name::<T>()
-                    ))
+                    let unit = if len == 1 { "byte" } else { "bytes" };
+                    let ty = std::any::type_name::<T>();
+                    let expected = if ty == std::any::type_name::<String>() {
+                        "a UTF-8 string"
+                    } else {
+                        ty
+                    };
+                    let size = format!("{len} {unit}");
+                    E::invalid_value(de::Unexpected::Other(&size), &expected)
                 })
             }
         }
