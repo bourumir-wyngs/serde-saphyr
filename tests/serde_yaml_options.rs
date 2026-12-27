@@ -58,11 +58,16 @@ fn document_positions_and_local_tag_names_are_preserved() {
 }
 
 #[test]
-fn parser_uses_libyaml_block_indentation_and_skips_comments_and_snippets() {
+fn parser_uses_libyaml_block_indentation() {
+    assert!(from_str_with_options::<String>("|\ntext\n", serde_yaml!()).is_err());
+}
+
+#[test]
+fn comments_and_snippets_follow_the_default_options() {
+    let defaults = Options::default();
     let opts = serde_yaml!();
-    assert!(!opts.emit_comments);
-    assert!(!opts.with_snippet);
-    assert!(from_str_with_options::<String>("|\ntext\n", opts).is_err());
+    assert_eq!(opts.emit_comments, defaults.emit_comments);
+    assert_eq!(opts.with_snippet, defaults.with_snippet);
 }
 
 #[test]

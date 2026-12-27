@@ -45,15 +45,15 @@ macro_rules! options {
 /// Construct [`crate::Options`] for migration from `serde_yaml` 0.9.
 ///
 /// Accepts the same field assignments and feature checks as [`crate::options!`].
-/// Your assignments override the preset. The budget, budget scope and alias
-/// limits come from [`crate::Options::default`].
+/// Your assignments override the preset. The budget, budget scope, alias limits,
+/// comment capture and error snippets come from [`crate::Options::default`].
 ///
 /// Duplicate entries reach the Serde visitor and `<<` stays an ordinary key.
 /// Untyped scalars such as `yes`, `0755`, `1_000` and `0XFF` stay strings.
 /// Non-finite floats reach the visitor, so `serde_json::Value` converts them
 /// to null. String targets keep plain null spellings and `!!binary` text.
 /// Structs accept tagged field names. Document streams retain explicit empty
-/// and null documents. Comment capture and error snippets are disabled.
+/// and null documents.
 ///
 /// This is an approximation. For example, generic values preserve a local
 /// tag such as `!Add 5` as a one-entry map `{"Add": 5}` instead of calling
@@ -87,8 +87,6 @@ macro_rules! serde_yaml {
             skip_null_documents: false,
             bom_inside_document_as_content: true,
             block_scalar_indent_at_least_one: true,
-            emit_comments: false,
-            with_snippet: false,
             $( $tt )*
         }
     };

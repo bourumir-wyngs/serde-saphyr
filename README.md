@@ -116,7 +116,8 @@ The default features are `serialize` for writing YAML, `deserialize` for reading
 
 Use `serde_saphyr::serde_yaml!()` to start with deserialization settings close
 to `serde_yaml` 0.9. It accepts the same overrides as `options!` and keeps the
-usual budget, budget scope and alias limits.
+usual budget, budget scope and alias limits. Error snippets remain enabled.
+Comment capture follows the `comments` feature.
 
 ```rust
 use serde_saphyr::{from_str_with_options, serde_yaml};
@@ -135,8 +136,7 @@ The preset forwards duplicate entries to Serde, keeps `<<` as a literal key,
 and preserves explicit empty and null documents in streams. It accepts tagged
 field names and keeps plain null spellings and `!!binary` text in string fields.
 It also follows libyaml's handling of byte-order marks inside documents and
-indentation for top-level block scalars. Error snippets and comment capture are
-off, so comments do not consume the comment event or byte budgets.
+indentation for top-level block scalars.
 
 Check generic values when migrating. Non-finite floats reach the visitor and
 `serde_json::Value` converts them to null. Local tags become single-entry maps
