@@ -234,7 +234,19 @@ mod buffered {
         assert_eq!(fields.name, "sample");
         assert_eq!(fields.entries[&Binary([0, 255])], 42);
         assert!(from_str::<Fields>("name: sample\nAP8=: 42").is_err());
-        let body: Body<u8> = from_str("!!binary cGF5bG9hZA==: 42").unwrap();
+    }
+
+    #[test]
+    fn binary_field_names_follow_the_struct_key_policy() {
+        let yaml = "!!binary cGF5bG9hZA==: 42";
+        let err = from_str::<Body<u8>>(yaml).unwrap_err();
+        assert!(matches!(
+            err.without_snippet(),
+            Error::TaggedStructFieldName { .. }
+        ));
+
+        let opts = options! { reject_tagged_field_names: false };
+        let body: Body<u8> = from_str_with_options(yaml, opts).unwrap();
         assert_eq!(body.payload, 42);
     }
 
