@@ -737,7 +737,7 @@ stays at zero."
     /// When reading directly into `Vec<Operation>`, Serde can use the tags to
     /// select `Operation::Add(5)` and `Operation::Subtract(5)`. A configuration
     /// layer may first load the YAML into a generic value such as
-    /// `serde_json::Value` or Figment's `Value`. With the default settings,
+    /// `serde_json::Value` or Figment 0.10's `Value`. With the default settings,
     /// that value holds `[5, 5]`. By the time the application asks for
     /// `Vec<Operation>`, the information that distinguished the variants is gone.
     ///
@@ -759,6 +759,10 @@ stays at zero."
     ///
     /// # When to leave this disabled
     ///
+    /// - **You deserialize into Figment 0.11's `Value` with its `yaml` feature.**
+    ///   Figment already reads local tags via [`Tagged`](crate::Tagged). Enabling
+    ///   this option turns `!Add 5` into `{"Add": {"Add": 5}}`. When using the
+    ///   migration preset, pass `serde_yaml! { local_tags_as_maps: false }`.
     /// - **Your application treats local tags as annotations.** For
     ///   `port: !note 8080`, a generic value normally holds the integer `8080` at
     ///   `port`. Enabling this option puts `{"note": 8080}` there, so code that
