@@ -29,6 +29,7 @@ use std::path::Path;
 /// I/O failures include their cause in a standalone message because the provider
 /// retains only the error's display text.
 #[deprecated(
+    since = "3.3.0",
     note = "enable Figment 0.11's `yaml` feature and use `figment::providers::YamlExtended` to keep merge keys and duplicate-key errors"
 )]
 pub struct Yaml;
