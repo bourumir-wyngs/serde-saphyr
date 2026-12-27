@@ -413,7 +413,10 @@ impl<'de, T: TryFrom<Vec<u8>>> Deserialize<'de> for Binary<T> {
 
             fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
                 // A string may contain a decoded payload. Keep it out of errors.
-                Err(E::invalid_type(de::Unexpected::Other(BINARY_AS_TEXT), &self))
+                Err(E::invalid_type(
+                    de::Unexpected::Other(BINARY_AS_TEXT),
+                    &self,
+                ))
             }
 
             fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {

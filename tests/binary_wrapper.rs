@@ -437,7 +437,10 @@ mod buffered {
         let flat = from_str::<Envelope<Binary<String>>>("payload: !!binary SGk=").unwrap_err();
         let tagged = from_str::<Message>("kind: Data\npayload: !!binary SGk=").unwrap_err();
         for err in [flat, tagged] {
-            assert!(matches!(err.original_error(), Error::SerdeInvalidType { .. }));
+            assert!(matches!(
+                err.original_error(),
+                Error::SerdeInvalidType { .. }
+            ));
             let message = err.without_snippet().to_string();
             assert!(message.contains("!!binary"));
             assert!(message.contains("preserve_binary_in_enums_and_flatten: true"));
