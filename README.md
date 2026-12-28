@@ -1882,6 +1882,12 @@ with `cargo run --example path_map_ignored --features path_map`. It keeps
 `old.tls` as a single key and points to line 4, where the key appears,
 even though its value starts on line 5.
 
+To catch moved or removed keys in one pass, run the [configuration migration example](examples/path_map_migration.rs)
+with `cargo run --example path_map_migration --features path_map`. It uses a
+simplified [Dufs configuration](https://github.com/sigoden/dufs/blob/09e2f5f58bdff73ac3f0d8492df795d7c1f2e8fe/README.md#configuration-file).
+It reports both `sort: null` at the root and the removed `allow-symlink` key,
+points to each key's line and column, and accepts `sort` under `set`.
+
 To apply user overrides on top of built-in defaults, run [the settings example](examples/path_map_settings.rs)
 with `cargo run --example path_map_settings --features path_map`. It decodes
 an intermediate map into typed settings using `serde_path_to_error`, then

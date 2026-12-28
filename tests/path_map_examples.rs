@@ -34,6 +34,36 @@ mod path_map_ignored {
     }
 }
 
+mod path_map_migration {
+    include!("../examples/path_map_migration.rs");
+
+    #[test]
+    fn reports_both_legacy_keys_even_with_null_and_multiline_values() {
+        assert_eq!(
+            load(LEGACY).unwrap_err(),
+            "1:1: `sort` belongs under `set`\n\
+             2:1: `allow-symlink` was removed. Use `external-symlinks` instead"
+        );
+    }
+
+    #[test]
+    fn an_empty_value_still_has_a_key() {
+        let error = load("sort:\n").unwrap_err();
+        assert_eq!(error, "1:1: `sort` belongs under `set`");
+    }
+
+    #[test]
+    fn accepts_current_keys_and_ignores_unrelated_extensions() {
+        let config = load(CURRENT).unwrap();
+        assert_eq!(config.set.sort.as_deref(), Some("size"));
+        assert!(!config.external_symlinks);
+
+        let config = load("extension: {sort: null}\nexternal-symlinks: true").unwrap();
+        assert!(config.external_symlinks);
+        assert!(config.set.sort.is_none());
+    }
+}
+
 mod path_map_settings {
     include!("../examples/path_map_settings.rs");
 
