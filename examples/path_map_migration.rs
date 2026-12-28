@@ -59,7 +59,10 @@ fn load(yaml: &str) -> Result<Config, String> {
     let mut problems = Vec::new();
     for (key, advice) in [
         ("sort", "belongs under `set`"),
-        ("allow-symlink", "was removed. Use `external-symlinks` instead"),
+        (
+            "allow-symlink",
+            "was removed. Use `external-symlinks` instead",
+        ),
     ] {
         if let Some(site) = paths.key_locations_exact(&PathKey::from(key)) {
             let here = site.reference_location;
