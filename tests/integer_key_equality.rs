@@ -542,3 +542,28 @@ fn last_wins_preserves_trailing_comments_in_ordinary_string_key_maps() {
         ])
     );
 }
+
+#[test]
+fn rejected_merge_key_does_not_shadow_a_later_equivalent_key() {
+    use serde::de::{Deserializer, MapAccess, Visitor};
+
+    struct RetryKey;
+
+    impl<'de> Visitor<'de> for RetryKey {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a mapping with two merge sources")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            // The first key is too large for u8. Its value is buffered with it.
+            assert!(map.next_key::<u8>().is_err());
+            assert_eq!(map.next_entry::<u16, u8>()?, Some((256, 2)));
+            Ok(())
+        }
+    }
+
+    let yaml = "<<: [{0x100: 1}, {256: 2}]";
+    serde_saphyr::with_deserializer_from_str(yaml, |de| de.deserialize_map(RetryKey)).unwrap();
+}
