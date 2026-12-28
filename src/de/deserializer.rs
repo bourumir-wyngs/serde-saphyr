@@ -1375,18 +1375,12 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         // conversion. Keep 64-bit visitors for values that fit in that range.
         let syntax = self.cfg.numeric_syntax();
         let integer_candidate = NumericSyntax::may_start_integer(t);
-        if integer_candidate
-            && let Ok(integer) = ParsedInteger::parse(t, location, syntax)
-        {
+        if integer_candidate && let Ok(integer) = ParsedInteger::parse(t, location, syntax) {
             return integer.visit(visitor);
         }
 
-        // Try float per YAML 1.2 forms, treating an f64-overflowing literal (e.g.
-        // `1e999`) as non-finite too, so both shapes are handled consistently below.
-        // Preserve integer-only spellings that missed the 128-bit visitor range
-        // instead of reinterpreting them as floats.
-        // A float can also start with a dot, or with an expression such as
-        // pi/2 or (1 + 2) when robotics conversions are enabled.
+        // Keep leading-dot floats and robotics expressions such as pi/2 eligible.
+        // The syntax policy still rules out lossy fallback for radix integers.
         if (integer_candidate || t.starts_with('.') || self.cfg.angle_conversions)
             && !syntax.blocks_implicit_float_fallback(t)
             && let Ok(v) = try_parse_float_incl_overflow(effective, location, tag, syntax)
