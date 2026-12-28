@@ -156,6 +156,9 @@ fn integer_key_fingerprint(
     }
 
     let value = yaml_trim(value);
+    if !NumericSyntax::may_start_integer(value) {
+        return None;
+    }
     let (negative, magnitude) = if value.starts_with('-') {
         let parsed = parse_int_signed::<i128>(value, "i128", Location::UNKNOWN, syntax).ok()?;
         (parsed < 0, parsed.unsigned_abs())

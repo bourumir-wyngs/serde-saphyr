@@ -171,7 +171,12 @@ fn quoted_and_explicit_string_keys_remain_strings() {
 
 #[test]
 fn explicit_integer_tags_use_integer_key_equality() {
-    for integer_key in ["!!int 0xB", "!!int '0xB'", "!<tag:yaml.org,2002:int> 0xB"] {
+    for integer_key in [
+        "!!int 0xB",
+        "!!int '0xB'",
+        "!!int ' 0xB '",
+        "!<tag:yaml.org,2002:int> 0xB",
+    ] {
         let yaml = format!("{integer_key}: first\n11: second\n");
         let error = from_str::<BTreeMap<i32, String>>(&yaml)
             .expect_err("explicit and implicit integers must have the same key identity");
