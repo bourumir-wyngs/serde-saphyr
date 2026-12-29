@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque, hash_map::Entry};
 use std::{borrow::Cow, fmt};
 
 use granit_parser::ScalarStyle;
@@ -2155,7 +2155,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             mut first_key_comments: Vec<Cow<'de, str>>,
             cfg: Cfg,
             mut first_key: Option<KeyNode<'de>>,
-            prior_seen: &HashSet<KeyFingerprint<'de>>,
+            prior_seen: &HashMap<KeyFingerprint<'de>, ()>,
             mut merge_batches: VecDeque<Vec<PendingEntry<'de>>>,
         ) -> Result<VecDeque<PendingEntry<'de>>, Error> {
             with_deferred_recursive_aliases(ev, |ev| {
@@ -2227,14 +2227,14 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 let mut seen = prior_seen.clone();
                 seen.reserve(explicit_entries.len());
                 for entry in &explicit_entries {
-                    seen.insert(entry.key.fingerprint().into_owned());
+                    seen.insert(entry.key.fingerprint().into_owned(), ());
                 }
 
                 let mut merge_entries = Vec::new();
                 for batch in merge_batches {
                     for entry in batch {
                         let fingerprint = entry.key.fingerprint().into_owned();
-                        if seen.insert(fingerprint) {
+                        if seen.insert(fingerprint, ()).is_none() {
                             merge_entries.push(entry);
                         }
                     }
@@ -2265,8 +2265,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             #[cfg(feature = "path_map")]
             synthetic_key: bool,
 
-            // For duplicate-key detection for arbitrary keys.
-            seen: HashSet<KeyFingerprint<'de>>,
+            // A vacant entry allows insertion after key deserialization without rehashing.
+            seen: HashMap<KeyFingerprint<'de>, ()>,
             pending: VecDeque<PendingEntry<'de>>,
             merge_stack: VecDeque<Vec<PendingEntry<'de>>>,
             flushing_merges: bool,
@@ -2328,23 +2328,56 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 Ok(())
             }
 
-            /// Deserialize a recorded key using a temporary `ReplayEvents`.
-            ///
-            /// Arguments:
-            /// - `seed`: Serde seed for the key type.
-            /// - `events`: recorded node events for the key.
-            /// - `kemn`: whether the key is an empty mapping node.
-            ///
-            /// Returns the seed's key or its error with the key location attached.
-            fn deserialize_recorded_key<'de2, K>(
+            /// Check a captured key and replay it into the visitor's seed. A suppressed
+            /// duplicate leaves the seed available and returns `None` so the caller
+            /// can discard the corresponding live or buffered value.
+            fn deserialize_recorded_key<K>(
                 &mut self,
-                seed: K,
-                events: RecordedEvents<'de2>,
-                kemn: bool,
-            ) -> Result<K::Value, Error>
+                seed: &mut Option<K>,
+                key: &mut KeyNode<'de>,
+            ) -> Result<Option<K::Value>, Error>
             where
-                K: de::DeserializeSeed<'de2>,
+                K: de::DeserializeSeed<'de>,
             {
+                let location = key.location();
+                let mut key_empty_map_node = false;
+                let mut vacant = None;
+                // A synthetic tag key is the only entry in its mapping.
+                if self.tag_entry.is_none() {
+                    // Only a precomputed fingerprint can represent an empty mapping.
+                    if let KeyNode::Fingerprinted { fingerprint, .. } = &*key {
+                        key_empty_map_node = is_empty_mapping_key_fingerprint(fingerprint);
+                    }
+                    if remembers_seen_keys(&self.cfg) {
+                        match self.seen.entry(key.take_fingerprint()) {
+                            Entry::Vacant(slot) => vacant = Some(slot),
+                            Entry::Occupied(_) if self.flushing_merges => return Ok(None),
+                            Entry::Occupied(_) => match self.cfg.dup_policy {
+                                DuplicateKeyPolicy::Error => {
+                                    let key = key
+                                        .stringy_scalar_value(self.cfg.null_as_string)
+                                        .map(str::to_owned);
+                                    return Err(Error::DuplicateMappingKey { key, location });
+                                }
+                                DuplicateKeyPolicy::FirstWins => return Ok(None),
+                                DuplicateKeyPolicy::LastWins | DuplicateKeyPolicy::PassThrough => {}
+                            },
+                        }
+                    }
+
+                    // Serde can report an unknown field while deserializing the key.
+                    match &mut self.fallback_guard {
+                        Some(guard) => guard.replace_location(location),
+                        None => {
+                            self.fallback_guard = Some(MissingFieldLocationGuard::new(location));
+                        }
+                    }
+                }
+
+                let Some(seed) = seed.take() else {
+                    return Err(Error::InternalSeedReusedForMapKey { location });
+                };
+                let events = key.take_events();
                 #[cfg(feature = "path_map")]
                 let path_key = self
                     .path_recorder
@@ -2372,18 +2405,24 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         });
                 }
 
-                let de = YamlDeserializer::<'de2, '_> {
+                let de = YamlDeserializer {
                     in_key: true,
-                    key_empty_map_node: kemn,
+                    key_empty_map_node,
                     ..YamlDeserializer::new(&mut replay, self.cfg)
                 };
-                seed.deserialize(de).map_err(|e| {
+                let value = seed.deserialize(de).map_err(|e| {
                     if e.location().is_none() {
                         e.with_location(location)
                     } else {
                         e
                     }
-                })
+                })?;
+                // A visitor can recover from a failed key seed and request the next
+                // entry. Only a successfully delivered key can shadow a later merge.
+                if let Some(slot) = vacant {
+                    slot.insert(());
+                }
+                Ok(Some(value))
             }
 
             /// Push a batch of entries to the front of the pending queue in order.
@@ -2442,17 +2481,19 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 K: de::DeserializeSeed<'de>,
             {
                 clear_ended_mapping_start();
+                let mut seed = Some(seed);
                 if let Some(entry) = self.tag_entry.as_mut()
                     && let Some(tag) = entry.name.take()
                 {
                     let location = entry.location;
                     self.have_key = true;
-                    let key = tag_name_key_event(tag, location);
-                    let events = RecordedEvents::from_event(key, self.ev.node_origin());
-                    return self.deserialize_recorded_key(seed, events, false).map(Some);
+                    let event = tag_name_key_event(tag, location);
+                    let mut key = KeyNode::Scalar {
+                        events: RecordedEvents::from_event(event, self.ev.node_origin()),
+                        location,
+                    };
+                    return self.deserialize_recorded_key(&mut seed, &mut key);
                 }
-
-                let mut seed = Some(seed);
 
                 loop {
                     if let Some(entry) = self.pending.pop_front() {
@@ -2464,63 +2505,16 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             value_separator_comments,
                             value_comments,
                         } = entry;
-                        let fingerprint = key.take_fingerprint();
-                        let location = key.location();
-
-                        let is_duplicate = self.seen.contains(&fingerprint);
-                        if self.flushing_merges {
-                            if is_duplicate {
-                                self.validate_skipped_node(&value)?;
-                                continue;
-                            }
-                        } else {
-                            match self.cfg.dup_policy {
-                                DuplicateKeyPolicy::Error => {
-                                    if is_duplicate {
-                                        let key = key
-                                            .stringy_scalar_value(self.cfg.null_as_string)
-                                            .map(|s| s.to_owned());
-                                        return Err(Error::DuplicateMappingKey { key, location });
-                                    }
-                                }
-                                DuplicateKeyPolicy::FirstWins => {
-                                    if is_duplicate {
-                                        self.validate_skipped_node(&value)?;
-                                        continue;
-                                    }
-                                }
-                                DuplicateKeyPolicy::LastWins | DuplicateKeyPolicy::PassThrough => {}
-                            }
-                        }
-
-                        let events = key.take_events();
-                        let kemn = is_empty_mapping_key_fingerprint(&fingerprint);
-                        let Some(key_seed) = seed.take() else {
-                            return Err(Error::InternalSeedReusedForMapKey { location });
+                        let Some(key_value) = self.deserialize_recorded_key(&mut seed, &mut key)?
+                        else {
+                            self.validate_skipped_node(&value)?;
+                            continue;
                         };
-
-                        // Set the fallback location to the key span *before* deserializing the key.
-                        // Serde can raise `unknown_field` (and similar structural errors) during key
-                        // deserialization itself; if we set the guard only after deserialization,
-                        // those errors will incorrectly fall back to the container start.
-                        match &mut self.fallback_guard {
-                            Some(guard) => guard.replace_location(location),
-                            None => {
-                                self.fallback_guard =
-                                    Some(MissingFieldLocationGuard::new(location));
-                            }
-                        }
-
-                        let key_value = self.deserialize_recorded_key(key_seed, events, kemn)?;
                         self.have_key = true;
                         self.pending_field_comments = field_comments;
                         self.pending_value_separator_comments = value_separator_comments;
                         self.pending_value_comments = value_comments;
                         self.pending_value = Some(Box::new((value, reference_location)));
-
-                        if remembers_seen_keys(&self.cfg) {
-                            self.seen.insert(fingerprint);
-                        }
                         return Ok(Some(key_value));
                     }
 
@@ -2593,8 +2587,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                                 key_node.validate_field_name_tag()?;
                             }
 
-                            let fingerprint = key_node.fingerprint();
                             if matches!(self.cfg.dup_policy, DuplicateKeyPolicy::LastWins)
+                                && let KeyNode::Fingerprinted { fingerprint, .. } = &key_node
                                 && fingerprint.requires_last_wins_buffering()
                             {
                                 // Select the winner before the target map can distinguish
@@ -2615,57 +2609,15 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                                 continue;
                             }
 
-                            let is_duplicate = self.seen.contains(&fingerprint);
-                            match self.cfg.dup_policy {
-                                DuplicateKeyPolicy::Error => {
-                                    if is_duplicate {
-                                        let location = key_node.location();
-                                        let key = key_node
-                                            .stringy_scalar_value(self.cfg.null_as_string)
-                                            .map(|s| s.to_owned());
-                                        return Err(Error::DuplicateMappingKey { key, location });
-                                    }
-                                }
-                                DuplicateKeyPolicy::FirstWins => {
-                                    if is_duplicate {
-                                        self.skip_one_node()?;
-                                        continue;
-                                    }
-                                }
-                                DuplicateKeyPolicy::LastWins | DuplicateKeyPolicy::PassThrough => {}
-                            }
-
-                            let kemn_direct =
-                                is_empty_mapping_key_fingerprint(fingerprint.as_ref());
-                            // Deserialize the key from recorded events and read the value live.
-                            let fingerprint =
-                                remembers_seen_keys(&self.cfg).then(|| fingerprint.into_owned());
-                            let location = key_node.location();
-                            let events = key_node.take_events();
-                            let Some(key_seed) = seed.take() else {
-                                return Err(Error::InternalSeedReusedForMapKey { location });
+                            let Some(key_value) =
+                                self.deserialize_recorded_key(&mut seed, &mut key_node)?
+                            else {
+                                self.skip_one_node()?;
+                                continue;
                             };
-
-                            // Same reasoning as the buffered path above: set key-span fallback
-                            // before key deserialization so errors during key parsing are
-                            // attributed to this key.
-                            match &mut self.fallback_guard {
-                                Some(guard) => guard.replace_location(location),
-                                None => {
-                                    self.fallback_guard =
-                                        Some(MissingFieldLocationGuard::new(location));
-                                }
-                            }
-
-                            let key_value =
-                                self.deserialize_recorded_key(key_seed, events, kemn_direct)?;
                             self.have_key = true;
                             self.pending_field_comments = key_comments;
                             self.pending_value = None; // value will be read live
-
-                            if let Some(fingerprint) = fingerprint {
-                                self.seen.insert(fingerprint);
-                            }
                             return Ok(Some(key_value));
                         }
                         None => return Err(eof_with_loc(self.ev)),
@@ -2835,7 +2787,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         map_start_comments,
                         self.cfg,
                         None,
-                        &HashSet::new(),
+                        &HashMap::new(),
                         VecDeque::new(),
                     )?,
                     Vec::new(),
@@ -2865,9 +2817,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             synthetic_key: matches!(self.map_kind, MapKind::Tagged(_) | MapKind::BufferedTag),
 
             seen: if !tagged && remembers_seen_keys(&child_cfg) {
-                HashSet::with_capacity(8)
+                HashMap::with_capacity(8)
             } else {
-                HashSet::new()
+                HashMap::new()
             },
             pending,
             merge_stack: VecDeque::new(),
