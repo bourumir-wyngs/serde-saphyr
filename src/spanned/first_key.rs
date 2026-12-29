@@ -2,10 +2,18 @@ use serde_core::de::{self, Deserialize, Deserializer, Visitor};
 
 use super::INTERNAL_SPANNED_MARKER;
 
+/// The first key tells `Spanned<T>` how to interpret a nonempty map.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum FirstKey {
+    /// The internal marker introduces the `value`, `referenced` and `defined`
+    /// fields. Recognizing it requires no owned string.
     Marker,
-    User(String),
+    /// The map belongs to `T`. Serde buffered it without source locations.
+    User(
+        /// The original key, owned so `PrependMapAccess` can replay it to
+        /// `T` after the visitor returns. Its value is still in the map.
+        String,
+    ),
 }
 
 /// Distinguishes the synthetic `Spanned<T>` map from a user map buffered by Serde.
