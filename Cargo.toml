@@ -247,6 +247,11 @@ name = "wrapper_function"
 required-features = ["serialize", "deserialize"]
 
 [[bench]]
+name = "spanned"
+harness = false
+required-features = ["deserialize"]
+
+[[bench]]
 name = "yaml"
 harness = false
 required-features = ["serialize", "deserialize"]

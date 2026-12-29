@@ -4,6 +4,9 @@
 
 ### Deserialization
 
+- Avoid allocating a temporary string for the internal marker each time
+  `Spanned<T>` reads a YAML node. This optimization was inspired by
+  [Meow's YAML tree](https://github.com/meow-rs/meow-rs/pull/827).
 - Deprecated `serde_saphyr::figment::Yaml` for Figment 0.10.
   [Figment 0.11](https://github.com/SergioBenitez/Figment/blob/v0.11.0/CHANGELOG.md)
   uses serde-saphyr directly. Enable Figment's `yaml` feature and use
