@@ -169,6 +169,21 @@ fn ordinary_merge_keys_are_forwarded() {
     assert_eq!(actual, owned_pairs(&[("<<", "first"), ("<<", "second")]));
 }
 
+#[rstest]
+fn optional_keys_without_merge_expansion(
+    #[values(MergeKeyPolicy::AsOrdinary, MergeKeyPolicy::Error)] merge_keys: MergeKeyPolicy,
+) {
+    let options = serde_saphyr::options! {
+        duplicate_keys: DuplicateKeyPolicy::PassThrough,
+        merge_keys: merge_keys,
+    };
+    let yaml = "? {}\n: 1\n? !!map {}\n: 2\nfoo: 3\n";
+    let actual: Pairs<Option<String>, u8> =
+        serde_saphyr::from_str_with_options(yaml, options).unwrap();
+    let expected = Pairs(vec![(None, 1), (None, 2), (Some("foo".into()), 3)]);
+    assert_eq!(actual, expected);
+}
+
 #[test]
 fn default_policy_still_rejects_duplicates() {
     let error =
