@@ -25,10 +25,13 @@
 //! # }
 //! ```
 
+mod first_key;
+
 use serde_core::de::{self, Deserializer, IntoDeserializer};
 use serde_core::{Deserialize, Serialize};
 
 use crate::Location;
+use first_key::FirstKey;
 
 pub(crate) const INTERNAL_SPANNED_MARKER: &str = "__serde_saphyr_private_spanned";
 
@@ -302,12 +305,12 @@ where
                 let mut map = map;
                 // The YAML deserializer marks the synthetic Spanned<T> representation.
                 // Unmarked maps are user values buffered by serde, such as through flatten.
-                let Some(first_key) = map.next_key::<String>()? else {
+                let Some(first_key) = map.next_key::<FirstKey>()? else {
                     return T::deserialize(de::value::MapAccessDeserializer::new(map))
                         .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN));
                 };
 
-                if first_key != INTERNAL_SPANNED_MARKER {
+                if let FirstKey::User(first_key) = first_key {
                     return T::deserialize(de::value::MapAccessDeserializer::new(
                         PrependMapAccess {
                             first_key: Some(first_key),
