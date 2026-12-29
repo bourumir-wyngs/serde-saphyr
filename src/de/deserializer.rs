@@ -2344,10 +2344,12 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 let mut vacant = None;
                 // A synthetic tag key is the only entry in its mapping.
                 if self.tag_entry.is_none() {
-                    let fingerprint = key.take_fingerprint();
-                    key_empty_map_node = is_empty_mapping_key_fingerprint(&fingerprint);
+                    // Only a precomputed fingerprint can represent an empty mapping.
+                    if let KeyNode::Fingerprinted { fingerprint, .. } = &*key {
+                        key_empty_map_node = is_empty_mapping_key_fingerprint(fingerprint);
+                    }
                     if remembers_seen_keys(&self.cfg) {
-                        match self.seen.entry(fingerprint) {
+                        match self.seen.entry(key.take_fingerprint()) {
                             Entry::Vacant(slot) => vacant = Some(slot),
                             Entry::Occupied(_) if self.flushing_merges => return Ok(None),
                             Entry::Occupied(_) => match self.cfg.dup_policy {
