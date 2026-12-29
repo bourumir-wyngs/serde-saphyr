@@ -30,7 +30,10 @@ fn revision(yaml: &str, index: usize) -> Result<Spanned<String>> {
 /// Updating an anchor definition deliberately updates all its aliases.
 fn update_revision(yaml: &str, index: usize, next: &str) -> Result<String> {
     let rev = revision(yaml, index)?;
-    ensure!(rev.referenced == rev.defined, "edit the definition directly");
+    ensure!(
+        rev.referenced == rev.defined,
+        "edit the definition directly"
+    );
 
     // String slices use UTF-8 bytes. The span includes quotes but leaves
     // the anchor, surrounding whitespace and trailing comment untouched.
