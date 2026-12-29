@@ -223,6 +223,11 @@ impl Default for NumericSyntax {
 
 #[cfg(feature = "deserialize")]
 impl NumericSyntax {
+    /// Test the first byte of a YAML-trimmed scalar before probing for an integer.
+    pub(crate) fn may_start_integer(s: &str) -> bool {
+        matches!(s.as_bytes(), [b'0'..=b'9' | b'+' | b'-', ..])
+    }
+
     /// Whether trimmed `s` must stay text after 128-bit integer inference fails.
     /// Radix, legacy-octal, and digit-separated integer spellings must not become
     /// lossy floats. Plain decimals retain their float fallback; fractional,

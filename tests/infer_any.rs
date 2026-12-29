@@ -48,3 +48,22 @@ fn tagged_null_yields_json_null() {
     let v: Value = serde_saphyr::from_str("!!null").expect("parse !!null");
     assert!(v.is_null(), "expected JSON null, got: {:?}", v);
 }
+
+#[test]
+fn implicit_numbers_and_plain_text_keep_their_types() {
+    let yaml = "[brand_replacement, π, _1, .5, +11, -2, 0xB, 1e2]";
+    let values: Value = serde_saphyr::from_str(yaml).unwrap();
+    assert_eq!(
+        values,
+        serde_json::json!(["brand_replacement", "π", "_1", 0.5, 11, -2, 11, 100.0])
+    );
+}
+
+#[cfg(feature = "robotics")]
+#[test]
+fn implicit_robotics_expressions_can_start_with_a_name_or_parenthesis() {
+    let yaml = "[pi, (2+3)]";
+    let opts = serde_saphyr::options! { angle_conversions: true };
+    let values: Value = serde_saphyr::from_str_with_options(yaml, opts).unwrap();
+    assert_eq!(values, serde_json::json!([std::f64::consts::PI, 5.0]));
+}
