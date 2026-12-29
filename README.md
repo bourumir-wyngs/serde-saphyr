@@ -1974,6 +1974,15 @@ To keep a location on an individual field, use [`Spanned<T>`](https://docs.rs/se
 Its inner value keeps the same path. See the [limitations](#unsupported-features)
 for cases where Serde buffers values.
 
+### Surgical editing with `Spanned<T>`
+
+Run `cargo run --example surgical_editing` to update a revision in a pre-commit
+configuration. The [example](examples/surgical_editing.rs) uses `byte_offset()`
+and `byte_len()` to replace just the scalar in the original UTF-8 string.
+It keeps the surrounding whitespace, comments and anchor. Editing an anchor
+definition changes the value seen by all its aliases, so the example asks you
+to select the definition directly.
+
 ### Custom messages
 
 The default error messages are **developer-oriented**. They may mention `serde-saphyr` APIs and
