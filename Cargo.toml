@@ -235,6 +235,10 @@ name = "streaming_reader"
 required-features = ["serialize", "deserialize"]
 
 [[example]]
+name = "surgical_editing"
+required-features = ["serialize", "deserialize"]
+
+[[example]]
 name = "transcoding"
 required-features = ["serialize"]
 
