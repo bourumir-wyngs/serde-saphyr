@@ -31,7 +31,7 @@ use serde_core::de::{self, Deserializer, IntoDeserializer};
 use serde_core::{Deserialize, Serialize};
 
 use crate::Location;
-use first_key::FirstKey;
+use first_key::{FirstKey, UserKey};
 
 pub(crate) const INTERNAL_SPANNED_MARKER: &str = "__serde_saphyr_private_spanned";
 
@@ -74,13 +74,14 @@ pub(crate) const INTERNAL_SPANNED_MARKER: &str = "__serde_saphyr_private_spanned
 ///
 /// # Limitation with `#[serde(flatten)]`, `#[serde(untagged)]`, and `#[serde(tag = "...")]`
 ///
-/// When `Spanned<T>` is used inside a struct with `#[serde(flatten)]`, or inside
-/// variants of `#[serde(untagged)]` or `#[serde(tag = "...")]` enums, deserialization
-/// **succeeds** but **location information is lost**: both `referenced` and `defined`
-/// will be `Location::UNKNOWN` (line 0, column 0).
+/// Serde buffers flattened fields and the contents of untagged and internally
+/// tagged enums. For values read from this buffer, both `referenced` and `defined`
+/// are `Location::UNKNOWN` (line 0, column 0). Fields read directly from YAML
+/// retain their locations even when another field is flattened.
 ///
-/// This is because serde buffers values through a generic `ContentDeserializer` in
-/// these cases, which discards the YAML deserializer context needed to capture spans.
+/// A buffered map must have a scalar first key. `Spanned<T>` checks this key for
+/// its internal marker and replays ordinary keys with their scalar type intact.
+/// String keys can be borrowed when Serde retained a slice of the input.
 ///
 /// ## Workaround for untagged/internally-tagged enums: Wrap the entire enum
 ///
@@ -234,12 +235,12 @@ where
             where
                 A: de::MapAccess<'de>,
             {
-                struct PrependMapAccess<A> {
-                    first_key: Option<String>,
+                struct PrependMapAccess<'de, A> {
+                    first_key: Option<UserKey<'de>>,
                     tail: A,
                 }
 
-                impl<'de, A> de::MapAccess<'de> for PrependMapAccess<A>
+                impl<'de, A> de::MapAccess<'de> for PrependMapAccess<'de, A>
                 where
                     A: de::MapAccess<'de>,
                 {
@@ -250,7 +251,7 @@ where
                         K: de::DeserializeSeed<'de>,
                     {
                         if let Some(first_key) = self.first_key.take() {
-                            seed.deserialize(first_key.into_deserializer()).map(Some)
+                            first_key.replay(seed).map(Some)
                         } else {
                             self.tail.next_key_seed(seed)
                         }
@@ -305,7 +306,7 @@ where
                 let mut map = map;
                 // The YAML deserializer marks the synthetic Spanned<T> representation.
                 // Unmarked maps are user values buffered by serde, such as through flatten.
-                let Some(first_key) = map.next_key::<FirstKey>()? else {
+                let Some(first_key) = map.next_key::<FirstKey<'de>>()? else {
                     return T::deserialize(de::value::MapAccessDeserializer::new(map))
                         .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN));
                 };

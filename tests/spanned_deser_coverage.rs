@@ -520,3 +520,75 @@ empty: {}
     assert_eq!(item.defined, serde_saphyr::Location::UNKNOWN);
     assert!(outer.items["empty"].value.is_empty());
 }
+
+#[test]
+fn buffered_spanned_maps_preserve_scalar_keys_and_borrows() {
+    use serde_saphyr::{Location, from_str};
+    use std::collections::BTreeMap;
+
+    #[derive(Deserialize)]
+    struct Maps<'a> {
+        ports: Spanned<BTreeMap<u16, String>>,
+        flags: Spanned<BTreeMap<bool, u32>>,
+        #[serde(borrow)]
+        names: Spanned<BTreeMap<&'a str, u32>>,
+    }
+
+    #[derive(Deserialize)]
+    struct Flat<'a> {
+        #[serde(flatten, borrow)]
+        inner: Maps<'a>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Untagged<'a> {
+        Config(#[serde(borrow)] Maps<'a>),
+    }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "kind")]
+    enum Tagged<'a> {
+        Config(#[serde(borrow)] Maps<'a>),
+    }
+
+    let yaml = concat!(
+        "ports: {80: http, 443: https}\n",
+        "flags: {true: 1, false: 0}\n",
+        "names: {cat: 1, dog: 2}\n",
+    );
+    let tagged_yaml = format!("kind: Config\n{yaml}");
+    let Flat { inner: flat } = from_str(yaml).unwrap();
+    let Untagged::Config(untagged) = from_str(yaml).unwrap();
+    let Tagged::Config(tagged) = from_str(&tagged_yaml).unwrap();
+
+    for maps in [flat, untagged, tagged] {
+        assert_eq!(
+            maps.ports.value,
+            BTreeMap::from([(80, "http".to_owned()), (443, "https".to_owned())])
+        );
+        assert_eq!(maps.flags.value, BTreeMap::from([(true, 1), (false, 0)]));
+        assert_eq!(maps.names.value, BTreeMap::from([("cat", 1), ("dog", 2)]));
+        assert_eq!(maps.ports.referenced, Location::UNKNOWN);
+        assert_eq!(maps.ports.defined, Location::UNKNOWN);
+    }
+}
+
+#[test]
+fn buffered_spanned_map_checks_the_first_integer_key_like_later_keys() {
+    use std::collections::BTreeMap;
+
+    #[derive(Deserialize)]
+    struct Outer {
+        #[serde(flatten)]
+        items: BTreeMap<String, Spanned<BTreeMap<i8, String>>>,
+    }
+
+    let parsed: Outer = serde_saphyr::from_str("item: {-128: low, 127: high}\n").unwrap();
+    assert_eq!(parsed.items["item"].value[&-128], "low");
+    assert_eq!(parsed.items["item"].value[&127], "high");
+
+    for yaml in ["item: {-129: low, 1: ok}", "item: {1: ok, -129: low}"] {
+        assert!(serde_saphyr::from_str::<Outer>(yaml).is_err());
+    }
+}
