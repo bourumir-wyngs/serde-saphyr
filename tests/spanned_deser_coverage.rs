@@ -496,3 +496,27 @@ fn spanned_deser_flatten_map_shaped_value_keeps_value_key_as_user_data() {
     assert_eq!(o.inner.item.referenced.line(), 0);
     assert_eq!(o.inner.item.defined.line(), 0);
 }
+
+#[test]
+fn spanned_deser_flatten_replays_escaped_first_key_and_handles_empty_map() {
+    use std::collections::BTreeMap;
+
+    #[derive(Deserialize)]
+    struct Outer {
+        #[serde(flatten)]
+        items: BTreeMap<String, Spanned<BTreeMap<String, u32>>>,
+    }
+
+    let yaml = r#"
+item: {"__serde_saphyr_private_spanned\u0021": 7, value: 2}
+empty: {}
+"#;
+    let outer: Outer = serde_saphyr::from_str(yaml).unwrap();
+    let item = &outer.items["item"];
+    assert_eq!(item.value.len(), 2);
+    assert_eq!(item.value["__serde_saphyr_private_spanned!"], 7);
+    assert_eq!(item.value["value"], 2);
+    assert_eq!(item.referenced, serde_saphyr::Location::UNKNOWN);
+    assert_eq!(item.defined, serde_saphyr::Location::UNKNOWN);
+    assert!(outer.items["empty"].value.is_empty());
+}
