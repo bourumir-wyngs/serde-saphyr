@@ -4,6 +4,11 @@
 
 ### Deserialization
 
+- Deprecated `serde_saphyr::figment::Yaml` for Figment 0.10.
+  [Figment 0.11](https://github.com/SergioBenitez/Figment/blob/v0.11.0/CHANGELOG.md)
+  uses serde-saphyr directly. Enable Figment's `yaml` feature and use
+  `figment::providers::YamlExtended` to retain `<<` merges and duplicate-key
+  errors. The 0.10 adapter remains available in 3.x. Figment2 is unaffected.
 - Added `serde_yaml!()` for migration from `serde_yaml` 0.9. It accepts the
   same field overrides as `options!` and keeps the default resource limits.
   Existing `options!` and `Options::default()` behavior is unchanged.

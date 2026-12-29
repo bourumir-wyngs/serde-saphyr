@@ -1,0 +1,48 @@
+name: Figment
+
+on:
+  push:
+    branches: ["master"]
+  pull_request:
+    branches: ["master"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: downstream-figment-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  yaml-compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_PROFILE_TEST_DEBUG: "0"
+
+    steps:
+      - name: Checkout serde-saphyr under test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: serde-saphyr
+          persist-credentials: false
+
+      - name: Checkout Figment master
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: SergioBenitez/Figment
+          ref: master
+          path: figment
+          persist-credentials: false
+
+      - name: Run Figment's YAML tests with this checkout
+        working-directory: figment
+        shell: bash
+        run: |
+          printf '\n[patch.crates-io]\nserde-saphyr = { path = "../serde-saphyr" }\n' >> Cargo.toml
+          # Cargo can ignore a patch if a registry version wins resolution.
+          cargo tree --color never --features yaml,json --edges normal --depth 1 |
+            grep -F "($GITHUB_WORKSPACE/serde-saphyr)"
+          cargo test --locked --features yaml,json --test yaml --test yaml-enum

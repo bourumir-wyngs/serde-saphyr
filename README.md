@@ -108,7 +108,8 @@ The default features are `serialize` for writing YAML, `deserialize` for reading
 - `properties` interpolates values in YAML scalars. `robotics` supports angle and time expressions.
 - `path_map` enables recording YAML locations for custom diagnostics. Both `garde` and `validator` enable this feature.
 - `garde` and `validator` provide declarative validation. `miette` adds graphical diagnostics.
-- `figment` and `figment2` provide YAML configuration sources for the corresponding crates.
+- `figment2` provides a YAML source for Figment2. The `figment` adapter for Figment 0.10
+  is deprecated. [Figment 0.11](#figment) uses serde-saphyr directly.
 - `huge_documents` tracks byte spans in YAML inputs larger than 4 GiB.
 - `serde_derived_types` adds Serde support to the crate’s configuration, budget, and report types.
 
@@ -2034,7 +2035,27 @@ For a complete custom formatter/localizer example, see `examples/pirate_formatte
 end-to-end `miette` example, see `examples/miette.rs`.
 
 ### Figment
-Both [figment](https://crates.io/crates/figment) and [figment2](https://crates.io/crates/figment2) are supported as optional features (see `examples/figment_yaml`).
+
+[Figment 0.11](https://github.com/SergioBenitez/Figment/blob/v0.11.0/CHANGELOG.md)
+uses serde-saphyr directly. Enable Figment's `yaml` feature in your `Cargo.toml`.
+
+```toml
+[dependencies]
+figment = { version = "0.11", features = ["yaml"] }
+```
+
+When migrating from the deprecated `serde_saphyr::figment::Yaml`, drop serde-saphyr's
+`figment` feature. You can remove the direct serde-saphyr dependency if you
+only used it for Figment. Import `figment::providers::{Format, YamlExtended}`
+and use `YamlExtended::file("config.yaml")` to keep `<<` merges and duplicate-key
+errors. Plain `figment::providers::Yaml` treats `<<` as a literal key and
+passes duplicate keys to the visitor. Both providers leave plain `yes`, `017`
+and `1_000` as strings in Figment's `Value`.
+
+The `figment` feature remains available for Figment 0.10 in serde-saphyr 3.x.
+For the separate [figment2](https://crates.io/crates/figment2) crate, keep
+using `serde_saphyr::figment2::Yaml` with the `figment2` feature.
+See [the example](https://github.com/bourumir-wyngs/serde-saphyr/blob/master/examples/figment_yaml.rs).
 
 ## Serialization and round-tripping
 

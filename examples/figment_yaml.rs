@@ -39,6 +39,8 @@ struct Metadata {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Figment 0.11 has its own YAML provider. This example also covers 0.10.
+    #[allow(deprecated)]
     let cfg_figment = figment::Figment::from(
         <serde_saphyr::figment::Yaml as figment::providers::Format>::file("examples/value.yaml"),
     )

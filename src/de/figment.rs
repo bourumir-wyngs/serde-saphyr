@@ -1,12 +1,18 @@
+//! Legacy YAML provider for Figment 0.10.
+//!
+//! Figment 0.11 uses serde-saphyr directly. Enable its `yaml` feature and
+//! import `figment::providers::Yaml` or `figment::providers::YamlExtended`
+//! (for `<<` merges and duplicate-key errors).
+
 use serde_core::de::DeserializeOwned;
 use std::path::Path;
 
-/// A [`figment::providers::Format`] implementation for YAML backed by `serde-saphyr`.
-///
-/// This enables Figment usage like:
+/// A [`figment::providers::Format`] implementation for applications still using
+/// Figment 0.10.
 ///
 /// ```rust
 /// # #[cfg(feature = "figment")]
+/// # #[allow(deprecated)]
 /// # {
 /// use figment::{Figment, providers::Format};
 /// use serde::Deserialize;
@@ -22,8 +28,13 @@ use std::path::Path;
 ///
 /// I/O failures include their cause in a standalone message because the provider
 /// retains only the error's display text.
+#[deprecated(
+    since = "3.3.0",
+    note = "enable Figment 0.11's `yaml` feature and use `figment::providers::YamlExtended` to keep merge keys and duplicate-key errors"
+)]
 pub struct Yaml;
 
+#[allow(deprecated)] // Keep the Figment 0.10 adapter working for existing users.
 impl ::figment::providers::Format for Yaml {
     type Error = crate::Error;
 
@@ -58,6 +69,7 @@ impl ::figment::providers::Format for Yaml {
 }
 
 #[cfg(test)]
+#[allow(deprecated)] // Exercise the legacy adapter.
 mod tests {
     use super::Yaml;
     use figment::providers::Format;
