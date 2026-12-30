@@ -16,26 +16,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Test Serde releases across the private module changes
+      - name: Test the minimum supported Serde version
         shell: bash
         run: |
-          # Isolate each consumer from the crate's lockfile and dev dependencies.
-          for version in 1.0.220 1.0.224 1.0.225; do
-            dir="$RUNNER_TEMP/serde-$version"
-            mkdir -p "$dir/tests"
-            cp .github/serde-compat.rs "$dir/tests/replay.rs"
-            cat > "$dir/Cargo.toml" <<EOF
+          # Isolate the consumer from the crate's lockfile and dev dependencies.
+          dir="$RUNNER_TEMP/serde-compat"
+          mkdir -p "$dir/tests"
+          cp .github/serde-compat.rs "$dir/tests/replay.rs"
+          cat > "$dir/Cargo.toml" <<EOF
           [package]
           name = "serde-compat"
           version = "0.0.0"
           edition = "2024"
           [workspace]
           [dependencies]
-          serde = { version = "=$version", features = ["derive"] }
+          serde = { version = "=1.0.225", features = ["derive"] }
           serde-saphyr = { path = "$GITHUB_WORKSPACE", default-features = false, features = ["deserialize"] }
           EOF
-            cargo test --manifest-path "$dir/Cargo.toml" --test replay
-          done
+          cargo test --manifest-path "$dir/Cargo.toml" --test replay
 
   clippy:
     runs-on: ubuntu-latest

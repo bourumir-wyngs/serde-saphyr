@@ -198,22 +198,13 @@ fn is_serde_content_buffer<V>() -> bool {
     let bare_name = name
         .split_once('<')
         .map_or(name, |(bare_name, _)| bare_name);
-    // 1.0.220–221 defined ContentVisitor in serde_core, 1.0.222–224
-    // moved it into serde, and 1.0.225 renamed the private module.
-    matches!(
-        bare_name,
-        "serde_core::__private::content::ContentVisitor"
-            | "serde::__private::de::content::ContentVisitor"
-            | "serde::private::de::content::ContentVisitor"
-    )
+    bare_name == "serde::private::de::content::ContentVisitor"
 }
 
 /// Recognize Serde's internally tagged enum visitor in the concrete type name.
 /// Adapters such as `serde_path_to_error` retain the visitor as a type argument.
 pub(super) fn is_serde_internal_tag_visitor<V>() -> bool {
-    let name = std::any::type_name::<V>();
-    name.contains("serde::private::de::content::TaggedContentVisitor<")
-        || name.contains("serde::__private::de::content::TaggedContentVisitor<")
+    std::any::type_name::<V>().contains("serde::private::de::content::TaggedContentVisitor<")
 }
 
 /// The single map entry that stands in for a local tag.

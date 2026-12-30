@@ -4,6 +4,8 @@
 
 ### Deserialization
 
+- Raised the minimum `serde_core` version to 1.0.225. Projects pinned to
+  Serde 1.0.220 through 1.0.224 need to update Serde to use this release.
 - Fixed `Spanned<T>` rejecting valid map keys (including numeric, borrowed and
   tuple keys), options and newtypes in flattened fields and untagged or
   internally tagged enums. Buffered values still have unknown locations.

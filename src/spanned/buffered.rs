@@ -29,14 +29,11 @@ enum Replay {
 
 /// Recognize a replay deserializer by its type name.
 ///
-/// Serde 1.0.220–224 use `__private`, later releases use `private`.
 /// Match the outer type only. An adapter may mention a replay deserializer
 /// in its generic arguments while providing different behavior itself.
 #[inline]
 fn serde_replay(name: &str) -> Option<Replay> {
-    let rest = name
-        .strip_prefix("serde::private::de::")
-        .or_else(|| name.strip_prefix("serde::__private::de::"))?;
+    let rest = name.strip_prefix("serde::private::de::")?;
     if rest.starts_with("FlatMapDeserializer<") {
         Some(Replay::Flattened)
     } else if rest.starts_with("content::ContentDeserializer<")
@@ -308,16 +305,14 @@ mod tests {
     use super::{Replay, serde_replay};
 
     #[test]
-    fn serde_replay_deserializers_are_recognized_under_both_module_names() {
-        for module in ["serde::private::de::", "serde::__private::de::"] {
-            for (name, kind) in [
-                ("content::ContentDeserializer<E>", Replay::Value),
-                ("content::ContentRefDeserializer<E>", Replay::Value),
-                ("FlatMapDeserializer<E>", Replay::Flattened),
-            ] {
-                let name = format!("{module}{name}");
-                assert_eq!(serde_replay(&name), Some(kind), "{name}");
-            }
+    fn serde_replay_deserializers_are_recognized() {
+        for (name, kind) in [
+            ("content::ContentDeserializer<E>", Replay::Value),
+            ("content::ContentRefDeserializer<E>", Replay::Value),
+            ("FlatMapDeserializer<E>", Replay::Flattened),
+        ] {
+            let name = format!("serde::private::de::{name}");
+            assert_eq!(serde_replay(&name), Some(kind), "{name}");
         }
     }
 
