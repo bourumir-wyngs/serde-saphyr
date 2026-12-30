@@ -648,8 +648,14 @@ fn buffered_crate_wrappers_do_not_spend_depth() {
 
     // Only the first strong anchor of a given kind is free on this node.
     type Repeated = RcAnchor<RcAnchor<u16>>;
-    assert_eq!(depth_breach_and_report::<Live<Repeated>>(yaml, 1).0, Some(2));
-    assert_eq!(depth_breach_and_report::<Flat<Repeated>>(yaml, 1).0, Some(2));
+    assert_eq!(
+        depth_breach_and_report::<Live<Repeated>>(yaml, 1).0,
+        Some(2)
+    );
+    assert_eq!(
+        depth_breach_and_report::<Flat<Repeated>>(yaml, 1).0,
+        Some(2)
+    );
 
     // A user-defined newtype can share the prefix without being a wrapper.
     #[derive(Debug, Deserialize)]

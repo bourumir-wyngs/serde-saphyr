@@ -64,6 +64,7 @@ jobs:
       - name: Run clippy (crate)
         run: |
           cargo clippy --offline --all-targets --all-features -- -D warnings
+          cargo clippy --offline --no-default-features --features serialize --lib -- -D warnings
 
       - name: Run clippy (fuzz)
         run: |
