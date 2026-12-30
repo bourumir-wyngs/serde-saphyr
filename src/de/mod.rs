@@ -97,5 +97,5 @@ pub use self::options::{
 pub use crate::location::Location;
 
 pub(crate) use self::cfg::Cfg;
-pub(crate) use self::deserializer::with_root_redaction;
+pub(crate) use self::deserializer::{AnchorClaims, NewtypeKind, with_root_redaction};
 pub(crate) use self::events::{Ev, Events};

@@ -489,55 +489,55 @@ fn trying_a_collection_against_a_scalar_does_not_spend_depth() {
     }
 }
 
+// Model both recursive shapes with a finite visitor. If the check regresses
+// the 129th request ends in a successful read instead of a stack overflow.
+#[derive(Debug)]
+struct Requests<const NEWTYPE: bool, const N: u8>(u8);
+
+impl<const NEWTYPE: bool, const N: u8> Requests<NEWTYPE, N> {
+    fn read<'de, D: serde::Deserializer<'de>>(self, de: D) -> Result<Self, D::Error> {
+        if self.0 == 0 {
+            return u32::deserialize(de).map(|_| self);
+        }
+        let next = Self(self.0 - 1);
+        if NEWTYPE {
+            de.deserialize_newtype_struct("Link", next)
+        } else {
+            de.deserialize_option(next)
+        }
+    }
+}
+
+impl<'de, const NEWTYPE: bool, const N: u8> serde::de::Visitor<'de> for Requests<NEWTYPE, N> {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a wrapped number")
+    }
+
+    fn visit_some<D: serde::Deserializer<'de>>(self, de: D) -> Result<Self, D::Error> {
+        self.read(de)
+    }
+
+    fn visit_newtype_struct<D>(self, de: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        self.read(de)
+    }
+}
+
+impl<'de, const NEWTYPE: bool, const N: u8> Deserialize<'de> for Requests<NEWTYPE, N> {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        Self(N).read(de)
+    }
+}
+
 #[test]
 fn repeated_wrappers_on_one_buffered_node_are_bounded_even_when_erased() {
-    use serde::de::{Error as _, Visitor};
+    use serde::de::Error as _;
     use serde_saphyr::{Spanned, with_deserializer_from_str};
     use std::collections::BTreeMap;
-
-    // Model both recursive shapes with a finite visitor. If the check regresses
-    // the 129th request ends in a successful read instead of a stack overflow.
-    #[derive(Debug)]
-    struct Requests<const NEWTYPE: bool>(u8);
-
-    impl<const NEWTYPE: bool> Requests<NEWTYPE> {
-        fn read<'de, D: serde::Deserializer<'de>>(self, de: D) -> Result<Self, D::Error> {
-            if self.0 == 0 {
-                return u32::deserialize(de).map(|_| self);
-            }
-            let next = Self(self.0 - 1);
-            if NEWTYPE {
-                de.deserialize_newtype_struct("Link", next)
-            } else {
-                de.deserialize_option(next)
-            }
-        }
-    }
-
-    impl<'de, const NEWTYPE: bool> Visitor<'de> for Requests<NEWTYPE> {
-        type Value = Self;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a wrapped number")
-        }
-
-        fn visit_some<D: serde::Deserializer<'de>>(self, de: D) -> Result<Self, D::Error> {
-            self.read(de)
-        }
-
-        fn visit_newtype_struct<D>(self, de: D) -> Result<Self, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            self.read(de)
-        }
-    }
-
-    impl<'de, const NEWTYPE: bool> Deserialize<'de> for Requests<NEWTYPE> {
-        fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-            Self(129).read(de)
-        }
-    }
 
     #[derive(Debug, Deserialize)]
     struct Flat<T> {
@@ -546,9 +546,10 @@ fn repeated_wrappers_on_one_buffered_node_are_bounded_even_when_erased() {
     }
 
     let yaml = "item: 7\n";
-    let some = serde_saphyr::from_str::<Flat<Requests<false>>>(yaml).unwrap_err();
+    serde_saphyr::from_str::<Flat<Requests<false, 128>>>(yaml).unwrap();
+    let some = serde_saphyr::from_str::<Flat<Requests<false, 129>>>(yaml).unwrap_err();
     let erased = with_deserializer_from_str(yaml, |de| {
-        erased_serde::deserialize::<Flat<Requests<true>>>(
+        erased_serde::deserialize::<Flat<Requests<true, 129>>>(
             &mut <dyn erased_serde::Deserializer>::erase(de),
         )
         .map_err(|err| Error::custom(err.to_string()))
@@ -557,4 +558,106 @@ fn repeated_wrappers_on_one_buffered_node_are_bounded_even_when_erased() {
     for error in [some, erased] {
         assert!(error.to_string().contains("too many wrappers"), "{error:?}");
     }
+}
+
+#[test]
+fn json_newtypes_keep_the_same_wrapper_limit() {
+    use serde_saphyr::Spanned;
+
+    serde_json::from_str::<Spanned<Requests<true, 128>>>("7").unwrap();
+    let err = serde_json::from_str::<Spanned<Requests<true, 129>>>("7").unwrap_err();
+    assert!(err.to_string().contains("too many wrappers"), "{err:?}");
+
+    // Some and newtype hand-backs must share the same counter.
+    let err = serde_json::from_str::<Spanned<Option<Requests<true, 128>>>>("7").unwrap_err();
+    assert!(err.to_string().contains("too many wrappers"), "{err:?}");
+
+    // A real recursive chain still terminates when the input is null.
+    let parsed: Spanned<Chain> = serde_json::from_str("null").unwrap();
+    assert!(parsed.value.0.is_none());
+}
+
+#[test]
+fn a_flattened_option_cannot_hide_wrapper_exhaustion() {
+    use serde::de::Error as _;
+    use serde_saphyr::{Spanned, from_str_with_options, with_deserializer_from_str};
+
+    // One flattened Option and 128 newtypes exceed the cap by one. Serde
+    // normally turns a failed read of the inner value into a successful None.
+    #[derive(Debug, Deserialize)]
+    #[serde(transparent)]
+    struct Nested(#[allow(dead_code)] Option<Requests<true, 128>>);
+
+    #[derive(Debug, Deserialize)]
+    struct Flat {
+        #[serde(flatten)]
+        _item: Spanned<Nested>,
+    }
+
+    let yaml = "item: 7\n";
+    let unlimited = serde_saphyr::options! { budget: None };
+    let erased = with_deserializer_from_str(yaml, |de| {
+        erased_serde::deserialize::<Flat>(&mut <dyn erased_serde::Deserializer>::erase(de))
+            .map_err(|err| Error::custom(err.to_string()))
+    })
+    .unwrap_err();
+    for err in [
+        from_str_with_options::<Flat>(yaml, with_max_depth(256)).unwrap_err(),
+        from_str_with_options::<Flat>(yaml, unlimited).unwrap_err(),
+        erased,
+    ] {
+        assert_eq!(depth_breach(&err), None);
+        assert!(err.to_string().contains("too many wrappers"), "{err:?}");
+    }
+    let err = serde_json::from_str::<Flat>(r#"{"item":7}"#).unwrap_err();
+    assert!(err.to_string().contains("too many wrappers"), "{err:?}");
+}
+
+#[test]
+fn buffered_crate_wrappers_do_not_spend_depth() {
+    use serde_saphyr::{RcAnchor, Spanned, from_str_with_options};
+    use std::collections::BTreeMap;
+
+    #[derive(Debug, Deserialize)]
+    struct Port(Spanned<u16>);
+
+    #[derive(Debug, Deserialize)]
+    struct Shared(RcAnchor<u16>);
+
+    #[derive(Debug, Deserialize)]
+    struct Live<T> {
+        item: Spanned<T>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct Flat<T> {
+        #[serde(flatten)]
+        items: BTreeMap<String, Spanned<T>>,
+    }
+
+    // The mapping and the newtype take one level each, live as well as buffered.
+    let yaml = "item: 7\n";
+    let live: Live<Port> = from_str_with_options(yaml, with_max_depth(2)).unwrap();
+    assert_eq!(live.item.value.0.value, 7);
+    let flat: Flat<Port> = from_str_with_options(yaml, with_max_depth(2)).unwrap();
+    assert_eq!(flat.items["item"].value.0.value, 7);
+    let live: Live<Shared> = from_str_with_options(yaml, with_max_depth(2)).unwrap();
+    assert_eq!(*live.item.value.0.0, 7);
+    let flat: Flat<Shared> = from_str_with_options(yaml, with_max_depth(2)).unwrap();
+    assert_eq!(*flat.items["item"].value.0.0, 7);
+
+    // Only the first strong anchor of a given kind is free on this node.
+    type Repeated = RcAnchor<RcAnchor<u16>>;
+    assert_eq!(depth_breach_and_report::<Live<Repeated>>(yaml, 1).0, Some(2));
+    assert_eq!(depth_breach_and_report::<Flat<Repeated>>(yaml, 1).0, Some(2));
+
+    // A user-defined newtype can share the prefix without being a wrapper.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename = "__yaml_custom")]
+    struct Custom(u16);
+
+    assert_eq!(depth_breach_and_report::<Live<Custom>>(yaml, 1).0, Some(2));
+    assert_eq!(depth_breach_and_report::<Flat<Custom>>(yaml, 1).0, Some(2));
+    let flat: Flat<Custom> = from_str_with_options(yaml, with_max_depth(2)).unwrap();
+    assert_eq!(flat.items["item"].value.0, 7);
 }

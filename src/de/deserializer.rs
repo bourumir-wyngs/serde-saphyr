@@ -241,11 +241,49 @@ struct PendingPathSegment {
 /// Only the outermost strong wrapper of each kind owns a YAML node's identity.
 /// Transparent wrappers and YAML tags preserve these claims. Children start fresh.
 #[derive(Clone, Copy, Default)]
-struct AnchorClaims {
+pub(crate) struct AnchorClaims {
     rc: bool,
     arc: bool,
     rc_recursive: bool,
     arc_recursive: bool,
+}
+
+/// The same newtype rules apply to the live reader and buffered Spanned values.
+pub(crate) enum NewtypeKind {
+    Spanned,
+    #[cfg(feature = "comments")]
+    Commented,
+    Tagged,
+    Anchor(AnchorKind),
+    Ordinary,
+}
+
+impl AnchorClaims {
+    /// A second strong wrapper of the same kind on one node is an ordinary
+    /// newtype. It shares the outer allocation and spends a depth level.
+    pub(crate) fn classify(&mut self, name: &str) -> NewtypeKind {
+        let (claimed, kind) = match name {
+            "__yaml_spanned" => return NewtypeKind::Spanned,
+            #[cfg(feature = "comments")]
+            "__yaml_commented" => return NewtypeKind::Commented,
+            "__yaml_tagged" => return NewtypeKind::Tagged,
+            "__yaml_rc_weak_anchor" => return NewtypeKind::Anchor(AnchorKind::Rc),
+            "__yaml_arc_weak_anchor" => return NewtypeKind::Anchor(AnchorKind::Arc),
+            "__yaml_rc_recursion" => return NewtypeKind::Anchor(AnchorKind::RcRecursive),
+            "__yaml_arc_recursion" => return NewtypeKind::Anchor(AnchorKind::ArcRecursive),
+            "__yaml_rc_anchor" => (&mut self.rc, AnchorKind::Rc),
+            "__yaml_arc_anchor" => (&mut self.arc, AnchorKind::Arc),
+            "__yaml_rc_recursive" => (&mut self.rc_recursive, AnchorKind::RcRecursive),
+            "__yaml_arc_recursive" => (&mut self.arc_recursive, AnchorKind::ArcRecursive),
+            _ => return NewtypeKind::Ordinary,
+        };
+        if *claimed {
+            NewtypeKind::Ordinary
+        } else {
+            *claimed = true;
+            NewtypeKind::Anchor(kind)
+        }
+    }
 }
 
 /// The streaming Serde deserializer.
@@ -1834,68 +1872,18 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         n: &'static str,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        match n {
-            // Internal wrapper types use `__yaml_*` names (see `__yaml_rc_anchor`, etc.).
-            "__yaml_spanned" => spanned_deser::deserialize_yaml_spanned(self, visitor),
+        match self.anchor_claims.classify(n) {
+            NewtypeKind::Spanned => spanned_deser::deserialize_yaml_spanned(self, visitor),
             #[cfg(feature = "comments")]
-            "__yaml_commented" => commented_deser::deserialize_yaml_commented(self, visitor),
-            "__yaml_tagged" => tagged_deser::deserialize_yaml_tagged(self, visitor),
-            // A second transparent wrapper would claim the very same event as
-            // a recursive reference. Treat it as an ordinary newtype below,
-            // including the depth check, and share the outer allocation.
-            "__yaml_rc_anchor" if !self.anchor_claims.rc => {
+            NewtypeKind::Commented => commented_deser::deserialize_yaml_commented(self, visitor),
+            NewtypeKind::Tagged => tagged_deser::deserialize_yaml_tagged(self, visitor),
+            NewtypeKind::Anchor(kind) => {
                 let anchor = self.peek_anchor_id()?;
-                self.anchor_claims.rc = true;
-                anchor_store::with_anchor_context(AnchorKind::Rc, anchor, || {
+                anchor_store::with_anchor_context(kind, anchor, || {
                     visitor.visit_newtype_struct(self)
                 })
             }
-            "__yaml_arc_anchor" if !self.anchor_claims.arc => {
-                let anchor = self.peek_anchor_id()?;
-                self.anchor_claims.arc = true;
-                anchor_store::with_anchor_context(AnchorKind::Arc, anchor, || {
-                    visitor.visit_newtype_struct(self)
-                })
-            }
-            "__yaml_rc_recursive" if !self.anchor_claims.rc_recursive => {
-                let anchor = self.peek_anchor_id()?;
-                self.anchor_claims.rc_recursive = true;
-                anchor_store::with_anchor_context(AnchorKind::RcRecursive, anchor, || {
-                    visitor.visit_newtype_struct(self)
-                })
-            }
-            "__yaml_arc_recursive" if !self.anchor_claims.arc_recursive => {
-                let anchor = self.peek_anchor_id()?;
-                self.anchor_claims.arc_recursive = true;
-                anchor_store::with_anchor_context(AnchorKind::ArcRecursive, anchor, || {
-                    visitor.visit_newtype_struct(self)
-                })
-            }
-            "__yaml_rc_weak_anchor" => {
-                let anchor = self.peek_anchor_id()?;
-                anchor_store::with_anchor_context(AnchorKind::Rc, anchor, || {
-                    visitor.visit_newtype_struct(self)
-                })
-            }
-            "__yaml_arc_weak_anchor" => {
-                let anchor = self.peek_anchor_id()?;
-                anchor_store::with_anchor_context(AnchorKind::Arc, anchor, || {
-                    visitor.visit_newtype_struct(self)
-                })
-            }
-            "__yaml_rc_recursion" => {
-                let anchor = self.peek_anchor_id()?;
-                anchor_store::with_anchor_context(AnchorKind::RcRecursive, anchor, || {
-                    visitor.visit_newtype_struct(self)
-                })
-            }
-            "__yaml_arc_recursion" => {
-                let anchor = self.peek_anchor_id()?;
-                anchor_store::with_anchor_context(AnchorKind::ArcRecursive, anchor, || {
-                    visitor.visit_newtype_struct(self)
-                })
-            }
-            _ => {
+            NewtypeKind::Ordinary => {
                 // A newtype consumes no event, so `Newtype(Option<Box<Newtype>>)` re-reads
                 // the same node forever. Count it against the depth budget, as serde_yaml
                 // charged `remaining_depth` for every newtype struct.

@@ -85,10 +85,14 @@ pub(crate) const INTERNAL_SPANNED_MARKER: &str = "__serde_saphyr_private_spanned
 /// map keys. Map values, sequence and tuple elements, and struct fields
 /// inside the wrapper use Serde's own integer handling.
 ///
-/// During replay, newtypes and collections reached through these wrappers
-/// count against the active YAML depth budget. A separate limit of 128
-/// consecutive option and newtype requests on one buffered node prevents
-/// recursion without consuming input, even when YAML budgets are disabled.
+/// During replay, collections and ordinary newtypes count against the YAML
+/// depth budget. Internal wrappers follow the same rules as in the live reader.
+/// Serde buffers and other formats such as JSON can hand back the same value
+/// indefinitely. To bound recursion, `Spanned<T>` allows up to 128 consecutive
+/// option and newtype requests on their payloads. This also applies when YAML
+/// budgets are disabled or a format consumes input for each wrapper. Exceeding
+/// the limit is an error even if a flattened option inside `T` would return
+/// `None`.
 ///
 /// ## Workaround for untagged/internally-tagged enums: Wrap the entire enum
 ///

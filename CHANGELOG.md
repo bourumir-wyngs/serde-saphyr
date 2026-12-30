@@ -12,9 +12,12 @@
   Serde-buffered maps spelling the private location fields remain user data.
   A flattened `Spanned<Struct>` now takes its fields, so a later flattened map
   no longer sees them again.
-- Count newtypes and collections entered during buffered `Spanned<T>` replay
-  against `max_depth`. Limit consecutive option and newtype requests on the
-  same buffered node to 128, including through `erased-serde`.
+- Count ordinary newtypes and collections entered during buffered `Spanned<T>`
+  replay against `max_depth`, with the same wrapper exemptions as direct YAML.
+  Limit consecutive option and newtype requests to 128 for Serde buffers and
+  other formats such as JSON, including through `erased-serde`. Exceeding this
+  limit inside a flattened `Spanned<T>` returns an error even if an option
+  would otherwise hide it.
 - Readers using the private `__yaml_spanned` protocol need to accept the
   synthesized map in the outer visitor's `visit_map` method. The YAML reader
   previously called `visit_newtype_struct` first.

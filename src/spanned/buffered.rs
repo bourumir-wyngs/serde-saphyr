@@ -1,25 +1,33 @@
-//! Keep Serde's typed requests while restoring integer widening and checking
-//! the depth of wrappers, collections and map keys at the replay boundary.
+//! Bound transparent wrappers around one value. Serde's own replay types
+//! additionally need integer widening and the live YAML depth budget.
+
+use std::cell::Cell;
 
 use serde_core::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, Visitor};
 
-/// Serde's buffer has no public type or capability flag. Limit the workaround
-/// to its replay deserializers, as we do for ContentVisitor in the YAML reader.
-/// Other formats must keep their own newtype syntax and 128-bit number support.
+#[cfg(feature = "deserialize")]
+use crate::de::{NewtypeKind, buffered_depth};
+
+const WRAPPER_LIMIT: &str = "too many wrappers around one buffered value";
+
+/// A flattened option can turn a deserialization error into a successful
+/// `None`. Remember exhaustion until the wrapped value has finished, even
+/// when there is no YAML document scope or an adapter changes the error type.
 pub(super) fn deserialize<'de, T, D>(de: D) -> Result<T, D::Error>
 where
     T: Deserialize<'de>,
     D: Deserializer<'de>,
 {
-    if serde_replay(std::any::type_name::<D>()).is_some() {
-        T::deserialize(Buffered::new(de))
-    } else {
-        T::deserialize(de)
+    let exhausted = Cell::new(false);
+    let value = T::deserialize(Buffered::new(de, &exhausted))?;
+    if exhausted.get() {
+        return Err(de::Error::custom(WRAPPER_LIMIT));
     }
+    Ok(value)
 }
 
 /// The replay deserializers that Serde's derive code hands out.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Replay {
     /// A buffered value: ContentDeserializer or ContentRefDeserializer.
     Value,
@@ -47,31 +55,48 @@ fn serde_replay(name: &str) -> Option<Replay> {
 
 /// Keep typed requests intact. In particular a flattened struct must call
 /// `deserialize_struct` to claim its fields and leave the rest for its siblings.
-struct Buffered<D> {
+struct Buffered<'a, D> {
     de: D,
-    remaining: u8,
+    chain: Chain<'a>,
 }
 
-// An Option or newtype can hand the same non-null node back indefinitely.
 // Allow 64 newtypes separated by Some, independently of YAML's depth budget.
-// This limit also applies when an adapter such as erased-serde changes the
-// error type or the document's YAML budget is disabled.
+// Other formats can also hand the same non-null node back indefinitely.
 const MAX_WRAPPERS: u8 = 128;
 
-impl<D> Buffered<D> {
-    fn new(de: D) -> Self {
+#[derive(Clone, Copy)]
+struct Chain<'a> {
+    remaining: u8,
+    exhausted: &'a Cell<bool>,
+    replay: Option<Replay>,
+    #[cfg(feature = "deserialize")]
+    claims: crate::de::AnchorClaims,
+}
+
+impl<'a, D> Buffered<'a, D> {
+    fn new(de: D, exhausted: &'a Cell<bool>) -> Self {
         Self {
             de,
-            remaining: MAX_WRAPPERS,
+            chain: Chain {
+                remaining: MAX_WRAPPERS,
+                exhausted,
+                replay: serde_replay(std::any::type_name::<D>()),
+                #[cfg(feature = "deserialize")]
+                claims: crate::de::AnchorClaims::default(),
+            },
         }
     }
 
-    fn wrapper<V, E: de::Error>(&self, visitor: V) -> Result<Transparent<V>, E> {
-        let remaining = self
-            .remaining
-            .checked_sub(1)
-            .ok_or_else(|| E::custom("too many wrappers around one buffered value"))?;
-        Ok(Transparent { visitor, remaining })
+    fn wrapper<V, E: de::Error>(&mut self, visitor: V) -> Result<Transparent<'a, V>, E> {
+        let Some(remaining) = self.chain.remaining.checked_sub(1) else {
+            self.chain.exhausted.set(true);
+            return Err(E::custom(WRAPPER_LIMIT));
+        };
+        self.chain.remaining = remaining;
+        Ok(Transparent {
+            visitor,
+            chain: self.chain,
+        })
     }
 }
 
@@ -89,7 +114,31 @@ macro_rules! delegate {
     };
 }
 
-impl<'de, D: Deserializer<'de>> Deserializer<'de> for Buffered<D> {
+// Only Serde replay needs collection depth tracking and guarded map keys.
+// Other formats receive the original visitor and all typed hints.
+macro_rules! collection {
+    ($($method:ident $(($($arg:ident: $ty:ty),+))?),+ $(,)?) => {
+        $(
+            fn $method<V: Visitor<'de>>(
+                self,
+                $($($arg: $ty,)+)?
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                let Some(replay) = self.chain.replay else {
+                    return self.de.$method($($($arg,)+)? visitor);
+                };
+                let visitor = Collection {
+                    visitor,
+                    replay,
+                    exhausted: self.chain.exhausted,
+                };
+                self.de.$method($($($arg,)+)? visitor)
+            }
+        )+
+    };
+}
+
+impl<'de, D: Deserializer<'de>> Deserializer<'de> for Buffered<'_, D> {
     type Error = D::Error;
 
     delegate! {
@@ -110,91 +159,109 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Buffered<D> {
     // Content stores integers through i64/u64 but its 128-bit methods return
     // "not supported". The original visitor can widen either sign without a cast.
     fn deserialize_i128<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        self.de.deserialize_any(visitor)
+        if self.chain.replay.is_some() {
+            self.de.deserialize_any(visitor)
+        } else {
+            self.de.deserialize_i128(visitor)
+        }
     }
 
     fn deserialize_u128<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        self.de.deserialize_any(visitor)
+        if self.chain.replay.is_some() {
+            self.de.deserialize_any(visitor)
+        } else {
+            self.de.deserialize_u128(visitor)
+        }
     }
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(
-        self,
+        mut self,
         name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
         #[cfg(feature = "deserialize")]
-        let _depth = crate::de::buffered_depth::enter_level::<D::Error>()?;
+        let _depth = if self.chain.replay.is_some()
+            && matches!(self.chain.claims.classify(name), NewtypeKind::Ordinary)
+        {
+            buffered_depth::enter_level::<D::Error>()?
+        } else {
+            None
+        };
         let visitor = self.wrapper::<_, D::Error>(visitor)?;
         self.de.deserialize_newtype_struct(name, visitor)
     }
 
-    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+    fn deserialize_option<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
         let visitor = self.wrapper::<_, D::Error>(visitor)?;
         self.de.deserialize_option(visitor)
     }
 
-    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        self.de.deserialize_seq(Collection::new::<D>(visitor))
-    }
-
-    fn deserialize_tuple<V: Visitor<'de>>(
-        self,
-        len: usize,
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        self.de
-            .deserialize_tuple(len, Collection::new::<D>(visitor))
-    }
-
-    fn deserialize_tuple_struct<V: Visitor<'de>>(
-        self,
-        name: &'static str,
-        len: usize,
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        self.de
-            .deserialize_tuple_struct(name, len, Collection::new::<D>(visitor))
-    }
-
-    fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        self.de.deserialize_map(Collection::new::<D>(visitor))
-    }
-
-    fn deserialize_struct<V: Visitor<'de>>(
-        self,
-        name: &'static str,
-        fields: &'static [&'static str],
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        self.de
-            .deserialize_struct(name, fields, Collection::new::<D>(visitor))
+    collection! {
+        deserialize_seq,
+        deserialize_tuple(len: usize),
+        deserialize_tuple_struct(name: &'static str, len: usize),
+        deserialize_map,
+        deserialize_struct(name: &'static str, fields: &'static [&'static str]),
     }
 }
 
 /// Keep the same node's remaining allowance through newtypes and Some.
-struct Transparent<V> {
+struct Transparent<'a, V> {
     visitor: V,
-    remaining: u8,
+    chain: Chain<'a>,
 }
 
-impl<'de, V: Visitor<'de>> Visitor<'de> for Transparent<V> {
+// Some formats supply a scalar or collection directly for a newtype.
+// Preserve all callbacks, including borrowed text and bytes.
+macro_rules! scalar_visits {
+    ($($method:ident: $ty:ty),+ $(,)?) => {
+        $(
+            fn $method<E: de::Error>(self, value: $ty) -> Result<Self::Value, E> {
+                self.visitor.$method(value)
+            }
+        )+
+    };
+}
+
+impl<'de, V: Visitor<'de>> Visitor<'de> for Transparent<'_, V> {
     type Value = V::Value;
 
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         self.visitor.expecting(f)
     }
 
+    scalar_visits! {
+        visit_bool: bool, visit_char: char,
+        visit_i8: i8, visit_i16: i16, visit_i32: i32, visit_i64: i64, visit_i128: i128,
+        visit_u8: u8, visit_u16: u16, visit_u32: u32, visit_u64: u64, visit_u128: u128,
+        visit_f32: f32, visit_f64: f64,
+        visit_str: &str, visit_borrowed_str: &'de str, visit_string: String,
+        visit_bytes: &[u8], visit_borrowed_bytes: &'de [u8], visit_byte_buf: Vec<u8>,
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        self.visitor.visit_map(map)
+    }
+
+    fn visit_seq<A: de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+        self.visitor.visit_seq(seq)
+    }
+
+    fn visit_enum<A: de::EnumAccess<'de>>(self, data: A) -> Result<Self::Value, A::Error> {
+        self.visitor.visit_enum(data)
+    }
+
     fn visit_newtype_struct<D: Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
         self.visitor.visit_newtype_struct(Buffered {
             de,
-            remaining: self.remaining,
+            chain: self.chain,
         })
     }
 
     fn visit_some<D: Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
         self.visitor.visit_some(Buffered {
             de,
-            remaining: self.remaining,
+            chain: self.chain,
         })
     }
 
@@ -215,30 +282,20 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for Transparent<V> {
     {
         self.visitor.__private_visit_untagged_option(Buffered {
             de,
-            remaining: self.remaining,
+            chain: self.chain,
         })
     }
 }
 
 /// Wait for Serde to confirm the collection. Merely trying a sequence variant
 /// against a scalar must not record a breach and invalidate a later variant.
-struct Collection<V> {
+struct Collection<'a, V> {
     visitor: V,
-    #[cfg(feature = "deserialize")]
-    flattened: bool,
+    replay: Replay,
+    exhausted: &'a Cell<bool>,
 }
 
-impl<V> Collection<V> {
-    fn new<D>(visitor: V) -> Self {
-        Self {
-            visitor,
-            #[cfg(feature = "deserialize")]
-            flattened: serde_replay(std::any::type_name::<D>()) == Some(Replay::Flattened),
-        }
-    }
-}
-
-impl<'de, V: Visitor<'de>> Visitor<'de> for Collection<V> {
+impl<'de, V: Visitor<'de>> Visitor<'de> for Collection<'_, V> {
     type Value = V::Value;
 
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -247,34 +304,34 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for Collection<V> {
 
     fn visit_seq<A: de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
         #[cfg(feature = "deserialize")]
-        let _depth = crate::de::buffered_depth::enter_level::<A::Error>()?;
+        let _depth = buffered_depth::enter_level::<A::Error>()?;
         self.visitor.visit_seq(seq)
     }
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
         // A flattened field reads entries from the already active mapping.
+        let map = WithBufferedKeys(map, self.exhausted);
+        if self.replay == Replay::Flattened {
+            return self.visitor.visit_map(map);
+        }
         #[cfg(feature = "deserialize")]
-        let _depth = if self.flattened {
-            None
-        } else {
-            crate::de::buffered_depth::enter_level::<A::Error>()?
-        };
-        self.visitor.visit_map(WithBufferedKeys(map))
+        let _depth = buffered_depth::enter_level::<A::Error>()?;
+        self.visitor.visit_map(map)
     }
 }
 
 /// A key can itself be a newtype that re-enters the same scalar. Pass the
 /// original seed a guarded deserializer for every key, without inspecting it.
-struct WithBufferedKeys<A>(A);
+struct WithBufferedKeys<'a, A>(A, &'a Cell<bool>);
 
-impl<'de, A: MapAccess<'de>> MapAccess<'de> for WithBufferedKeys<A> {
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for WithBufferedKeys<'_, A> {
     type Error = A::Error;
 
     fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, A::Error>
     where
         K: DeserializeSeed<'de>,
     {
-        self.0.next_key_seed(KeySeed(seed))
+        self.0.next_key_seed(KeySeed(seed, self.1))
     }
 
     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, A::Error>
@@ -290,13 +347,13 @@ impl<'de, A: MapAccess<'de>> MapAccess<'de> for WithBufferedKeys<A> {
 }
 
 /// Each key starts a fresh chain of wrappers.
-struct KeySeed<S>(S);
+struct KeySeed<'a, S>(S, &'a Cell<bool>);
 
-impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for KeySeed<S> {
+impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for KeySeed<'_, S> {
     type Value = S::Value;
 
     fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
-        self.0.deserialize(Buffered::new(de))
+        self.0.deserialize(Buffered::new(de, self.1))
     }
 }
 
