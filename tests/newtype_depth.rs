@@ -253,3 +253,71 @@ fn untagged_fallback_cannot_hide_a_spanned_depth_breach() {
     let choice: Choice = from_str_with_options("7", with_max_depth(2)).unwrap();
     assert!(matches!(choice, Choice::Wrapped(value) if value.value == Outer(Inner(7))));
 }
+
+#[test]
+fn buffered_spanned_map_charges_newtype_keys_in_every_position() {
+    use serde_saphyr::{Spanned, from_str_with_options};
+    use std::collections::BTreeMap;
+
+    #[derive(Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+    struct Key(u32);
+
+    #[derive(Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+    struct Wrapped(Key);
+
+    #[derive(Deserialize)]
+    struct Flat {
+        #[serde(flatten)]
+        fields: BTreeMap<String, Spanned<BTreeMap<Wrapped, u8>>>,
+    }
+
+    let yaml = "item: {7: 1, 8: 2}\n";
+    let flat: Flat = from_str_with_options(yaml, with_max_depth(4)).unwrap();
+    let map = &flat.fields["item"].value;
+    assert_eq!(map[&Wrapped(Key(7))], 1);
+    assert_eq!(map[&Wrapped(Key(8))], 2);
+
+    let (depth, reported) = depth_breach_and_report::<Flat>(yaml, 3);
+    assert_eq!(depth, Some(4));
+    assert!(matches!(reported, Some(BudgetBreach::Depth { depth: 4 })));
+}
+
+#[test]
+fn nested_json_read_does_not_consume_the_yaml_budget() {
+    use serde_saphyr::{Spanned, with_deserializer_from_str_with_options};
+
+    #[derive(Debug, Deserialize)]
+    #[serde(untagged)]
+    enum Json {
+        Number(Spanned<Outer>),
+    }
+
+    let result = with_deserializer_from_str_with_options("3", with_max_depth(1), |de| {
+        let Json::Number(value) = serde_json::from_str("7").unwrap();
+        assert_eq!(value.value, Outer(Inner(7)));
+        u32::deserialize(de)
+    });
+    assert_eq!(result.unwrap(), 3);
+}
+
+#[test]
+fn buffered_recursive_newtype_can_terminate_at_none() {
+    use serde_saphyr::{Spanned, from_str_with_options};
+
+    #[derive(Deserialize)]
+    struct Fields {
+        item: Spanned<Chain>,
+    }
+
+    #[derive(Deserialize)]
+    struct Flat {
+        #[serde(flatten)]
+        fields: Fields,
+    }
+
+    // Only the null case is run. It exercises recursive type instantiation
+    // without depending on the depth check to terminate recursion.
+    let flat: Flat = from_str_with_options("item: ~", with_max_depth(2)).unwrap();
+    let Chain(next) = flat.fields.item.value;
+    assert!(next.is_none());
+}
