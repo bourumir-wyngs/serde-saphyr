@@ -1,23 +1,12 @@
 #![cfg(all(feature = "serialize", feature = "deserialize"))]
-/// Targeted tests to increase coverage of `src/de/spanned_deser.rs`.
-///
-/// Covers:
-/// - `deserialize_yaml_spanned` with `peek()` returning `None` (end-of-stream path, line 38)
-/// - `SpannedDeser::deserialize_any` (line 81-83)
-/// - `LocationDeser::deserialize_any` (line 183-185)
-/// - `SpanDeser::deserialize_any` (line 259-261)
-/// - `ByteInfoTupleDeser::deserialize_seq` (line 305-310)
-/// - `ByteInfoSeqAccess` exhausted path (line 342)
-///
-/// Note: `#[serde(flatten)]` with `Spanned<T>` works for values but loses location
-/// information because serde buffers values through `ContentDeserializer` which
-/// discards the YAML deserializer context. Location fields will be `Location::UNKNOWN`.
+//! Locations from native YAML and value semantics after Serde buffering.
+
 use serde::Deserialize;
 use serde_saphyr::Spanned;
 
 // ---------------------------------------------------------------------------
 // Basic Spanned deserialization — exercises the main happy path through
-// SpannedDeser, SpannedMapAccess, LocationDeser, LocationMapAccess,
+// SpannedMapAccess, LocationDeser, LocationMapAccess,
 // SpanDeser, SpanMapAccess, ByteInfoTupleDeser, ByteInfoSeqAccess.
 // ---------------------------------------------------------------------------
 
@@ -79,7 +68,7 @@ fn spanned_deser_top_level_bool() {
 
 // ---------------------------------------------------------------------------
 // Spanned<T> inside a sequence — exercises multiple Spanned instances,
-// each going through the full SpannedDeser → SpannedMapAccess path.
+// each going through SpannedMapAccess.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -137,7 +126,7 @@ fn spanned_deser_nested_struct() {
 }
 
 // ---------------------------------------------------------------------------
-// Spanned<Option<T>> — exercises the None/null path through SpannedDeser.
+// Spanned<Option<T>> — exercises the None/null path through SpannedMapAccess.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -162,7 +151,7 @@ fn spanned_deser_option_some() {
 }
 
 // ---------------------------------------------------------------------------
-// Spanned<Vec<T>> — exercises SpannedDeser wrapping a sequence value.
+// Spanned<Vec<T>> — exercises Spanned<T> wrapping a sequence value.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -221,7 +210,7 @@ fn spanned_deser_multiple_fields() {
 }
 
 // ---------------------------------------------------------------------------
-// Spanned<f64> — exercises float scalar path through SpannedDeser.
+// Spanned<f64> — exercises float scalar path through SpannedMapAccess.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -237,7 +226,7 @@ fn spanned_deser_float() {
 }
 
 // ---------------------------------------------------------------------------
-// Spanned<HashMap<K,V>> — exercises map value path through SpannedDeser.
+// Spanned<HashMap<K,V>> — exercises map value path through SpannedMapAccess.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -408,7 +397,7 @@ fn spanned_deser_column_tracking() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn spanned_deser_flatten_triggers_deserialize_any() {
+fn spanned_deser_flatten_has_unknown_location() {
     #[derive(Debug, Deserialize)]
     struct Inner {
         v: Spanned<u32>,
@@ -498,7 +487,7 @@ fn spanned_deser_flatten_map_shaped_value_keeps_value_key_as_user_data() {
 }
 
 #[test]
-fn spanned_deser_flatten_replays_escaped_first_key_and_handles_empty_map() {
+fn spanned_deser_flatten_keeps_marker_keys_as_user_data_and_handles_empty_map() {
     use std::collections::BTreeMap;
 
     #[derive(Deserialize)]
@@ -507,8 +496,11 @@ fn spanned_deser_flatten_replays_escaped_first_key_and_handles_empty_map() {
         items: BTreeMap<String, Spanned<BTreeMap<String, u32>>>,
     }
 
+    // `exact` spells the map that the YAML deserializer synthesizes for `Spanned<T>`.
+    // Written in a document, it is an ordinary map and cannot forge locations.
     let yaml = r#"
 item: {"__serde_saphyr_private_spanned\u0021": 7, value: 2}
+exact: {__serde_saphyr_private_spanned: 1, value: 2, referenced: 3, defined: 4}
 empty: {}
 "#;
     let outer: Outer = serde_saphyr::from_str(yaml).unwrap();
@@ -518,6 +510,12 @@ empty: {}
     assert_eq!(item.value["value"], 2);
     assert_eq!(item.referenced, serde_saphyr::Location::UNKNOWN);
     assert_eq!(item.defined, serde_saphyr::Location::UNKNOWN);
+    let exact = &outer.items["exact"];
+    assert_eq!(exact.value.len(), 4);
+    assert_eq!(exact.value["__serde_saphyr_private_spanned"], 1);
+    assert_eq!(exact.value["defined"], 4);
+    assert_eq!(exact.referenced, serde_saphyr::Location::UNKNOWN);
+    assert_eq!(exact.defined, serde_saphyr::Location::UNKNOWN);
     assert!(outer.items["empty"].value.is_empty());
 }
 
@@ -591,4 +589,332 @@ fn buffered_spanned_map_checks_the_first_integer_key_like_later_keys() {
     for yaml in ["item: {-129: low, 1: ok}", "item: {1: ok, -129: low}"] {
         assert!(serde_saphyr::from_str::<Outer>(yaml).is_err());
     }
+}
+
+#[test]
+fn buffered_spanned_maps_accept_the_keys_of_the_wrapped_map() {
+    use serde_saphyr::{Location, from_str};
+    use std::collections::{BTreeMap, HashMap};
+
+    #[derive(Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+    struct Port(u16);
+
+    #[derive(Deserialize)]
+    struct Maps {
+        newtype: Spanned<BTreeMap<Port, String>>,
+        optional: Spanned<BTreeMap<Option<String>, u32>>,
+        tuple: Spanned<BTreeMap<(u8, u8), String>>,
+        unsigned: Spanned<BTreeMap<u64, u32>>,
+        spanned: Spanned<HashMap<Spanned<String>, u32>>,
+    }
+
+    #[derive(Deserialize)]
+    struct Flat {
+        #[serde(flatten)]
+        inner: Maps,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Untagged {
+        Config(Maps),
+    }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "kind")]
+    enum Tagged {
+        Config(Maps),
+    }
+
+    // Each map starts with a key that is not a plain string for its key type.
+    let yaml = concat!(
+        "newtype: {80: http, 443: https}\n",
+        "optional: {web: 1, ~: 0}\n",
+        "tuple: {? [1, 2] : low, ? [3, 4] : high}\n",
+        "unsigned: {18446744073709551615: 1, 0: 0}\n",
+        "spanned: {cat: 1}\n",
+    );
+    let tagged_yaml = format!("kind: Config\n{yaml}");
+    let Flat { inner: flat } = from_str(yaml).unwrap();
+    let Untagged::Config(untagged) = from_str(yaml).unwrap();
+    let Tagged::Config(tagged) = from_str(&tagged_yaml).unwrap();
+
+    for maps in [flat, untagged, tagged] {
+        assert_eq!(
+            maps.newtype.value,
+            BTreeMap::from([
+                (Port(80), "http".to_owned()),
+                (Port(443), "https".to_owned())
+            ])
+        );
+        assert_eq!(
+            maps.optional.value,
+            BTreeMap::from([(Some("web".to_owned()), 1), (None, 0)])
+        );
+        assert_eq!(
+            maps.tuple.value,
+            BTreeMap::from([((1, 2), "low".to_owned()), ((3, 4), "high".to_owned())])
+        );
+        assert_eq!(maps.unsigned.value, BTreeMap::from([(u64::MAX, 1), (0, 0)]));
+        // A key wrapped in `Spanned` is buffered too, so its location is unknown as well.
+        let (key, value) = maps.spanned.value.iter().next().unwrap();
+        assert_eq!((key.value.as_str(), *value), ("cat", 1));
+        assert_eq!(key.referenced, Location::UNKNOWN);
+        assert_eq!(maps.newtype.referenced, Location::UNKNOWN);
+        assert_eq!(maps.newtype.defined, Location::UNKNOWN);
+    }
+}
+
+#[test]
+fn buffered_spanned_values_are_read_like_the_wrapped_type() {
+    use serde_saphyr::{Location, Tagged, from_str};
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Port(u16);
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    enum Shape {
+        Dot,
+        Square(u32),
+    }
+
+    #[derive(Deserialize)]
+    struct Values<'a> {
+        present: Spanned<Option<u64>>,
+        null_value: Spanned<Option<u64>>,
+        newtype: Spanned<Port>,
+        #[serde(borrow)]
+        borrowed: Spanned<&'a str>,
+        nested: Spanned<Spanned<u32>>,
+        tagged: Spanned<Tagged<String>>,
+        unit_variant: Spanned<Shape>,
+        newtype_variant: Spanned<Shape>,
+    }
+
+    #[derive(Deserialize)]
+    struct Flat<'a> {
+        #[serde(flatten, borrow)]
+        inner: Values<'a>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Untagged<'a> {
+        Config(#[serde(borrow)] Values<'a>),
+    }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "kind")]
+    enum InternallyTagged<'a> {
+        Config(#[serde(borrow)] Values<'a>),
+    }
+
+    let yaml = concat!(
+        "present: 5\n",
+        "null_value: ~\n",
+        "newtype: 80\n",
+        "borrowed: text\n",
+        "nested: 7\n",
+        "tagged: plain\n",
+        "unit_variant: Dot\n",
+        "newtype_variant: {Square: 3}\n",
+    );
+    let tagged_yaml = format!("kind: Config\n{yaml}");
+    let Flat { inner: flat } = from_str(yaml).unwrap();
+    let Untagged::Config(untagged) = from_str(yaml).unwrap();
+    let InternallyTagged::Config(tagged) = from_str(&tagged_yaml).unwrap();
+
+    for values in [flat, untagged, tagged] {
+        assert_eq!(values.present.value, Some(5));
+        assert_eq!(values.null_value.value, None);
+        assert_eq!(values.newtype.value, Port(80));
+        assert_eq!(values.borrowed.value, "text");
+        assert_eq!(values.nested.value.value, 7);
+        assert_eq!(values.nested.value.referenced, Location::UNKNOWN);
+        // Serde's buffer holds no YAML tag, as for `Tagged<T>` without the wrapper.
+        assert_eq!(values.tagged.value, Tagged("plain".to_owned(), None));
+        assert_eq!(values.unit_variant.value, Shape::Dot);
+        assert_eq!(values.newtype_variant.value, Shape::Square(3));
+        assert_eq!(values.present.referenced, Location::UNKNOWN);
+        assert_eq!(values.present.defined, Location::UNKNOWN);
+    }
+}
+
+#[test]
+fn flattened_spanned_field_takes_its_fields_like_the_wrapped_type() {
+    use serde_saphyr::{Location, from_str};
+    use std::collections::BTreeMap;
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Limits {
+        retries: u32,
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Proxy {
+        host: String,
+    }
+
+    #[derive(Deserialize)]
+    struct Config {
+        #[serde(flatten)]
+        limits: Spanned<Limits>,
+        #[serde(flatten)]
+        proxy: Spanned<Option<Proxy>>,
+        #[serde(flatten)]
+        rest: BTreeMap<String, String>,
+    }
+
+    let config: Config = from_str("retries: 3\nextra: seven\n").unwrap();
+    assert_eq!(config.limits.value, Limits { retries: 3 });
+    assert_eq!(config.proxy.value, None);
+    // `Limits` took `retries`, so the catch-all map holds only what is left.
+    assert_eq!(
+        config.rest,
+        BTreeMap::from([("extra".to_owned(), "seven".to_owned())])
+    );
+    assert_eq!(config.limits.referenced, Location::UNKNOWN);
+    assert_eq!(config.limits.defined, Location::UNKNOWN);
+
+    let config: Config = from_str("host: example.org\nretries: 3\n").unwrap();
+    let host = "example.org".to_owned();
+    assert_eq!(config.proxy.value, Some(Proxy { host }));
+    assert!(config.rest.is_empty());
+}
+
+#[test]
+fn buffered_spanned_errors_are_those_of_the_wrapped_type() {
+    use std::collections::BTreeMap;
+
+    type Ports = BTreeMap<Option<u8>, Option<u8>>;
+
+    #[derive(Debug, Deserialize)]
+    struct Plain {
+        #[serde(flatten)]
+        _items: BTreeMap<String, Ports>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct Wrapped {
+        #[serde(flatten)]
+        _items: BTreeMap<String, Spanned<Ports>>,
+    }
+
+    // The wrapped type reports the error, so the message names what it expected.
+    for (yaml, expected) in [
+        (
+            "item: {256: 1}\n",
+            "invalid value: integer `256`, expected u8",
+        ),
+        (
+            "item: {1: 256}\n",
+            "invalid value: integer `256`, expected u8",
+        ),
+        (
+            "item: {text: 1}\n",
+            "invalid type: string \"text\", expected u8",
+        ),
+        (
+            "item: {1: text}\n",
+            "invalid type: string \"text\", expected u8",
+        ),
+        ("item: [1, 2]\n", "invalid type: sequence, expected a map"),
+        ("item: 7\n", "invalid type: integer `7`, expected a map"),
+    ] {
+        let plain = serde_saphyr::from_str::<Plain>(yaml)
+            .unwrap_err()
+            .to_string();
+        let wrapped = serde_saphyr::from_str::<Wrapped>(yaml)
+            .unwrap_err()
+            .to_string();
+        assert!(plain.contains(expected), "{yaml}: {plain}");
+        assert_eq!(wrapped, plain, "{yaml}");
+    }
+}
+
+#[test]
+fn buffered_user_map_cannot_supply_spanned_locations() {
+    use serde_saphyr::{Location, from_str};
+    use std::collections::BTreeMap;
+
+    #[derive(Deserialize)]
+    struct Flat<T> {
+        #[serde(flatten)]
+        items: BTreeMap<String, Spanned<T>>,
+    }
+
+    let yaml = r#"
+item:
+  __serde_saphyr_private_spanned: true
+  value: 42
+  referenced: {line: 1, column: 2}
+  defined: {line: 3, column: 4}
+"#;
+    assert!(from_str::<Flat<u32>>(yaml).is_err());
+    let flat: Flat<serde_json::Value> = from_str(yaml).unwrap();
+    let item = &flat.items["item"];
+    assert_eq!(item.value["value"], 42);
+    assert_eq!(item.value.as_object().unwrap().len(), 4);
+    assert_eq!(item.referenced, Location::UNKNOWN);
+    assert_eq!(item.defined, Location::UNKNOWN);
+}
+
+#[test]
+fn buffered_spanned_u128_keeps_the_first_matching_untagged_variant() {
+    use serde_saphyr::{Location, from_str};
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    #[serde(untagged)]
+    enum Number {
+        Wide(Spanned<u128>),
+        Narrow(u64),
+    }
+
+    // Both variants fit. Losing u128 support silently selects Narrow.
+    for input in ["7", "18446744073709551615"] {
+        let value = input.parse::<u128>().unwrap();
+        assert_eq!(
+            from_str::<Number>(input).unwrap(),
+            Number::Wide(Spanned::new(value, Location::UNKNOWN, Location::UNKNOWN))
+        );
+    }
+}
+
+#[test]
+fn buffered_spanned_integers_widen_without_losing_precision() {
+    use serde_saphyr::from_str;
+
+    #[derive(Deserialize)]
+    struct Numbers {
+        signed: Spanned<i128>,
+        unsigned: Spanned<u128>,
+    }
+
+    #[derive(Deserialize)]
+    struct Flat {
+        #[serde(flatten)]
+        numbers: Numbers,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "kind")]
+    enum Tagged {
+        Values(Numbers),
+    }
+
+    let yaml = "signed: -9223372036854775808\nunsigned: 18446744073709551615\n";
+    let Flat { numbers } = from_str(yaml).unwrap();
+    let Tagged::Values(tagged) = from_str(&format!("kind: Values\n{yaml}")).unwrap();
+    for pair in [numbers, tagged] {
+        assert_eq!(pair.signed.value, i128::from(i64::MIN));
+        assert_eq!(pair.unsigned.value, u128::from(u64::MAX));
+    }
+
+    // The buffer itself cannot hold a value above u64::MAX.
+    let too_large = "signed: 0\nunsigned: 18446744073709551616\n";
+    assert!(from_str::<Flat>(too_large).is_err());
+    assert_eq!(
+        from_str::<Numbers>(too_large).unwrap().unsigned.value,
+        u128::from(u64::MAX) + 1
+    );
 }

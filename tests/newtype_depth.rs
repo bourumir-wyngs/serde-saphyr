@@ -204,3 +204,52 @@ fn sibling_newtypes_do_not_add_up() {
     let values: Vec<Inner> = serde_saphyr::from_str_with_options(&yaml, with_max_depth(2)).unwrap();
     assert_eq!(values.len(), 100);
 }
+
+#[test]
+fn flattened_spanned_scalar_charges_each_newtype_against_the_depth_budget() {
+    use serde_saphyr::{Spanned, from_str_with_options};
+
+    // One finite link of Chain. A missing depth check fails this test safely.
+    #[derive(Debug, Deserialize)]
+    struct Link(Option<Box<Inner>>);
+
+    #[derive(Debug, Deserialize)]
+    struct Fields {
+        item: Spanned<Link>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct Flat {
+        #[serde(flatten)]
+        fields: Fields,
+    }
+
+    // The YAML mapping, Link and Inner each consume one level.
+    let yaml = "item: 7\n";
+    let flat: Flat = from_str_with_options(yaml, with_max_depth(3)).unwrap();
+    assert_eq!(flat.fields.item.value.0.as_deref(), Some(&Inner(7)));
+
+    let (depth, reported) = depth_breach_and_report::<Flat>(yaml, 2);
+    assert_eq!(depth, Some(3));
+    assert!(matches!(reported, Some(BudgetBreach::Depth { depth: 3 })));
+}
+
+#[test]
+fn untagged_fallback_cannot_hide_a_spanned_depth_breach() {
+    use serde_saphyr::{Spanned, from_str_with_options};
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    #[serde(untagged)]
+    enum Choice {
+        Wrapped(Spanned<Outer>),
+        Plain(u32),
+    }
+
+    let (depth, reported) = depth_breach_and_report::<Choice>("7", 1);
+    assert_eq!(depth, Some(2));
+    assert!(matches!(reported, Some(BudgetBreach::Depth { depth: 2 })));
+
+    // A previous breach must not leak into a later read on the same thread.
+    let choice: Choice = from_str_with_options("7", with_max_depth(2)).unwrap();
+    assert!(matches!(choice, Choice::Wrapped(value) if value.value == Outer(Inner(7))));
+}

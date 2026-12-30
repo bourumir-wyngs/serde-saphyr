@@ -5,6 +5,7 @@ use granit_parser::ScalarStyle;
 use serde_core::de::{self, Deserializer as _, IntoDeserializer, Visitor};
 
 use super::base64::decode_base64_yaml;
+use super::buffered_depth::{self, Depth};
 use super::cfg::Cfg;
 #[cfg(feature = "comments")]
 use super::commented_deser;
@@ -550,7 +551,9 @@ pub(crate) fn with_root_redaction<'de, 'e, T>(
     f: impl FnOnce(YamlDeserializer<'de, 'e>) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let redaction_ctx = de.peek_scalar_redaction_ctx()?;
-    with_subtree_redaction(redaction_ctx, || f(de))
+    buffered_depth::with_limit(de.cfg.max_depth, || {
+        with_subtree_redaction(redaction_ctx, || f(de))
+    })
 }
 
 #[cfg(not(feature = "properties"))]
@@ -558,7 +561,7 @@ pub(crate) fn with_root_redaction<'de, 'e, T>(
     de: YamlDeserializer<'de, 'e>,
     f: impl FnOnce(YamlDeserializer<'de, 'e>) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    f(de)
+    buffered_depth::with_limit(de.cfg.max_depth, || f(de))
 }
 
 /// Deserialize a document unless its root denotes a null document.
@@ -591,7 +594,11 @@ pub(crate) fn with_root_redaction_unless_null<'de, 'e, T>(
                     let _ = de.ev.next()?;
                     return Ok(None);
                 }
-                return with_subtree_redaction(view.redaction_ctx(), || f(de)).map(Some);
+                let redaction_ctx = view.redaction_ctx();
+                return buffered_depth::with_limit(de.cfg.max_depth, || {
+                    with_subtree_redaction(redaction_ctx, || f(de))
+                })
+                .map(Some);
             }
         }
     }
@@ -1897,6 +1904,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     None => self.ev.last_location(),
                 };
                 self.cfg = self.cfg.enter_container(location)?;
+                let _depth = Depth::enter(self.cfg.depth);
                 visitor.visit_newtype_struct(self)
             }
         }
@@ -2036,6 +2044,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         #[cfg(feature = "path_map")]
         let path_recorder = self.path_recorder;
 
+        let _depth = Depth::enter(child_cfg.depth);
         let result = visitor.visit_seq(SA {
             ev: self.ev,
             cfg: child_cfg,
@@ -2831,6 +2840,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             pending_value_comments: self.pending_value_comments,
             pending_first_key_comments,
         };
+        let _depth = Depth::enter(child_cfg.depth);
         let result = visitor.visit_map(&mut access)?;
         access.finish()?;
         Ok(result)

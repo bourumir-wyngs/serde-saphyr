@@ -4,9 +4,11 @@
 
 ### Deserialization
 
-- Fixed `Spanned<T>` rejecting numeric, Boolean and borrowed string keys at the
-  start of maps buffered by `#[serde(flatten)]`, `#[serde(untagged)]` or
+- Fixed `Spanned<T>` rejecting valid map keys (including numeric, borrowed and
+  tuple keys), options and newtypes in flattened fields and untagged or
   internally tagged enums. Buffered values still have unknown locations.
+  Maps spelling the private location fields are treated as user data.
+- Fixed `serde_ignored` reporting the internal `Spanned<T>` marker as unused.
 - Avoid allocating a temporary string for the internal marker each time
   `Spanned<T>` reads a YAML node. This optimization was inspired by
   [Meow's YAML tree](https://github.com/meow-rs/meow-rs/pull/827).

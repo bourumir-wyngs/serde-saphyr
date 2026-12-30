@@ -21,6 +21,8 @@ pub(crate) mod base64;
 #[cfg(feature = "deserialize")]
 pub mod budget;
 #[cfg(feature = "deserialize")]
+pub(crate) mod buffered_depth;
+#[cfg(feature = "deserialize")]
 pub(crate) mod buffered_input;
 #[cfg(feature = "deserialize")]
 pub(crate) mod error;
