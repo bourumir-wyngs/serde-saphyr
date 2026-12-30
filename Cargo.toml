@@ -171,6 +171,10 @@ name = "ignore_binary_tag_for_str"
 required-features = ["serialize", "deserialize"]
 
 [[example]]
+name = "kubeconfig"
+required-features = ["deserialize"]
+
+[[example]]
 name = "legacy_misplaced_bracket"
 required-features = ["serialize", "deserialize"]
 
