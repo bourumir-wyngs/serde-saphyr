@@ -960,6 +960,11 @@ assert_eq!(docs.next().unwrap().unwrap(), first);
 assert!(docs.next().is_none());
 ```
 
+Run `cargo run --example kubeconfig` to read `current-context` from the first
+YAML document in a kubeconfig file. The [example](examples/kubeconfig.rs)
+shows how to preserve an empty first document and check the alias-to-anchor
+ratio before stopping after one call to `next()`.
+
 For a `std::io::Read` source, use `read` or `read_with_options` with owned
 values. After a syntax error, both string and reader iterators attempt to
 resume at the next recognizable YAML document boundary on the next call to
