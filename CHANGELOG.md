@@ -7,7 +7,15 @@
 - Fixed `Spanned<T>` rejecting valid map keys (including numeric, borrowed and
   tuple keys), options and newtypes in flattened fields and untagged or
   internally tagged enums. Buffered values still have unknown locations.
-  Maps spelling the private location fields are treated as user data.
+  Serde-buffered maps spelling the private location fields remain user data.
+  A flattened `Spanned<Struct>` now takes its fields, so a later flattened map
+  no longer sees them again.
+- Count newtypes and collections entered during buffered `Spanned<T>` replay
+  against `max_depth`. Limit consecutive option and newtype requests on the
+  same buffered node to 128, including through `erased-serde`.
+- Readers using the private `__yaml_spanned` protocol need to accept the
+  synthesized map in the outer visitor's `visit_map` method. The YAML reader
+  previously called `visit_newtype_struct` first.
 - Fixed `serde_ignored` reporting the internal `Spanned<T>` marker as unused.
 - Avoid allocating a temporary string for the internal marker each time
   `Spanned<T>` reads a YAML node. This optimization was inspired by

@@ -216,6 +216,11 @@ pub struct Budget {
     /// charges each newtype struct one level, since a newtype reads no YAML event.
     /// Either count above this limit fails with [`BudgetBreach::Depth`].
     ///
+    /// When Serde buffers a value, `Spanned<T>` counts newtypes and collections
+    /// it enters during replay from the enclosing visitor's active depth.
+    /// Serde discards the original nesting history. A flattened field shares
+    /// its parent mapping's level. Options do not consume a depth level.
+    ///
     /// This also raises the parser's block-collection nesting limit as needed.
     /// The separate [`Self::flow_nesting_limit`] remains an independent cap on
     /// flow collections.

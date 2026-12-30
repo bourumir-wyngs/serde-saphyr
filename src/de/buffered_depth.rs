@@ -29,19 +29,9 @@ impl Drop for Depth {
     }
 }
 
-/// A map under a field adds a level. A flattened map shares its parent's
-/// entries, so its depth is already accounted for by the active YAML visitor.
-pub(crate) fn enter_map<D>() -> Option<Depth> {
-    let name = std::any::type_name::<D>();
-    if name.contains("::FlatMapDeserializer<") || LIMIT.get().is_none() {
-        return None;
-    }
-    Some(Depth::enter(DEPTH.get().saturating_add(1)))
-}
-
-/// A newtype consumes no input. Count each level until the visitor returns,
-/// just as the live deserializer does for a newtype around a YAML node.
-pub(crate) fn enter_newtype<E: serde_core::de::Error>() -> Result<Option<Depth>, E> {
+/// Charge a newtype or a collection reached during replay. An option can
+/// re-enter the same node but does not add a YAML level.
+pub(crate) fn enter_level<E: serde_core::de::Error>() -> Result<Option<Depth>, E> {
     // A user callback may deserialize a separate format on this thread.
     // Its untagged variants must not consume the enclosing YAML budget.
     let Some(limit) = LIMIT.get() else {
@@ -53,7 +43,7 @@ pub(crate) fn enter_newtype<E: serde_core::de::Error>() -> Result<Option<Depth>,
     let next = DEPTH.get().saturating_add(1);
     if next > limit {
         BREACH.set(Some(next));
-        return Err(E::custom("buffered newtype depth limit exceeded"));
+        return Err(E::custom("buffered value depth limit exceeded"));
     }
     Ok(Some(Depth::enter(next)))
 }

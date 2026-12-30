@@ -321,3 +321,240 @@ fn buffered_recursive_newtype_can_terminate_at_none() {
     let Chain(next) = flat.fields.item.value;
     assert!(next.is_none());
 }
+
+#[test]
+fn flattened_spanned_field_charges_its_newtypes_against_the_depth_budget() {
+    use serde_saphyr::{Spanned, from_str_with_options};
+    use std::collections::BTreeMap;
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Limits {
+        retries: u32,
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Wrapped(Limits);
+
+    #[derive(Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+    struct Name(String);
+
+    // The flattened field itself is the wrapper, so Serde hands it the deserializer
+    // for flattened fields rather than a buffered value.
+    #[derive(Debug, Deserialize)]
+    struct FlatStruct {
+        #[serde(flatten)]
+        limits: Spanned<Wrapped>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct FlatOption {
+        #[serde(flatten)]
+        limits: Spanned<Option<Wrapped>>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct FlatMap {
+        #[serde(flatten)]
+        rest: Spanned<BTreeMap<Name, u32>>,
+    }
+
+    // The YAML mapping and Wrapped each consume one level.
+    let yaml = "retries: 3\n";
+    let flat: FlatStruct = from_str_with_options(yaml, with_max_depth(2)).unwrap();
+    assert_eq!(flat.limits.value, Wrapped(Limits { retries: 3 }));
+    let (depth, reported) = depth_breach_and_report::<FlatStruct>(yaml, 1);
+    assert_eq!(depth, Some(2));
+    assert!(matches!(reported, Some(BudgetBreach::Depth { depth: 2 })));
+
+    // Serde turns an error under a flattened option into None. The breach must survive.
+    let flat: FlatOption = from_str_with_options(yaml, with_max_depth(2)).unwrap();
+    assert_eq!(flat.limits.value, Some(Wrapped(Limits { retries: 3 })));
+    let (depth, reported) = depth_breach_and_report::<FlatOption>(yaml, 1);
+    assert_eq!(depth, Some(2));
+    assert!(matches!(reported, Some(BudgetBreach::Depth { depth: 2 })));
+
+    // A flattened map shares the level of the YAML mapping, so only Name adds one.
+    let flat: FlatMap = from_str_with_options(yaml, with_max_depth(2)).unwrap();
+    assert_eq!(flat.rest.value[&Name("retries".to_owned())], 3);
+    let (depth, reported) = depth_breach_and_report::<FlatMap>(yaml, 1);
+    assert_eq!(depth, Some(2));
+    assert!(matches!(reported, Some(BudgetBreach::Depth { depth: 2 })));
+}
+
+#[test]
+fn buffered_spanned_value_counts_from_its_enclosing_sequence_or_newtype() {
+    use serde_saphyr::{Spanned, from_str_with_options};
+
+    #[derive(Debug, Deserialize)]
+    #[serde(untagged)]
+    enum Choice {
+        Wrapped(Spanned<Outer>),
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct Top(Choice);
+
+    // The sequence, Outer and Inner each consume one level.
+    let yaml = "- 7\n";
+    let items: Vec<Choice> = from_str_with_options(yaml, with_max_depth(3)).unwrap();
+    assert!(matches!(&items[..], [Choice::Wrapped(value)] if value.value == Outer(Inner(7))));
+    let (depth, reported) = depth_breach_and_report::<Vec<Choice>>(yaml, 2);
+    assert_eq!(depth, Some(3));
+    assert!(matches!(reported, Some(BudgetBreach::Depth { depth: 3 })));
+
+    // So do Top, Outer and Inner.
+    let Top(Choice::Wrapped(value)) = from_str_with_options("7", with_max_depth(3)).unwrap();
+    assert_eq!(value.value, Outer(Inner(7)));
+    let (depth, reported) = depth_breach_and_report::<Top>("7", 2);
+    assert_eq!(depth, Some(3));
+    assert!(matches!(reported, Some(BudgetBreach::Depth { depth: 3 })));
+}
+
+#[test]
+fn nested_yaml_read_starts_from_its_own_depth() {
+    use serde::de::Error as _;
+    use serde_saphyr::{Spanned, from_str_with_options};
+
+    #[derive(Debug, Deserialize)]
+    #[serde(untagged)]
+    enum Choice {
+        Wrapped(Spanned<Outer>),
+    }
+
+    /// Reads a second YAML document while the first one is inside two sequences.
+    struct Embedded(Choice);
+
+    impl<'de> Deserialize<'de> for Embedded {
+        fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+            let yaml = String::deserialize(de)?;
+            // Outer and Inner use up the whole budget of the second document.
+            from_str_with_options(&yaml, with_max_depth(2))
+                .map(Embedded)
+                .map_err(D::Error::custom)
+        }
+    }
+
+    let items: Vec<Vec<Embedded>> = from_str_with_options("- - '7'\n", with_max_depth(8)).unwrap();
+    let Embedded(Choice::Wrapped(value)) = &items[0][0];
+    assert_eq!(value.value, Outer(Inner(7)));
+}
+
+#[test]
+fn buffered_newtype_charges_the_collection_it_contains() {
+    use serde_saphyr::{Spanned, from_str_with_options};
+    use std::collections::BTreeMap;
+
+    #[derive(Debug, Deserialize)]
+    struct Map(BTreeMap<u8, u8>);
+
+    #[derive(Debug, Deserialize)]
+    #[serde(untagged)]
+    enum Buffered {
+        Sequence(Spanned<W>),
+        Mapping(Spanned<Map>),
+    }
+
+    // Serde finishes buffering the collection before it asks for the newtype.
+    // The parser sees one level, but replay enters the collection at level two.
+    for yaml in ["[1]", "{1: 2}"] {
+        let parsed: Buffered = from_str_with_options(yaml, with_max_depth(2)).unwrap();
+        match parsed {
+            Buffered::Sequence(value) => assert_eq!(value.value.0, vec![1]),
+            Buffered::Mapping(value) => assert_eq!(value.value.0[&1], 2),
+        }
+        let (depth, reported) = depth_breach_and_report::<Buffered>(yaml, 1);
+        assert_eq!(depth, Some(2));
+        assert!(matches!(reported, Some(BudgetBreach::Depth { depth: 2 })));
+    }
+}
+
+#[test]
+fn trying_a_collection_against_a_scalar_does_not_spend_depth() {
+    use serde_saphyr::{Spanned, from_str_with_options};
+
+    #[derive(Debug, Deserialize)]
+    #[serde(untagged)]
+    enum Choice {
+        Sequence(Spanned<Vec<u32>>),
+        Mapping(Spanned<std::collections::BTreeMap<u32, u32>>),
+        Scalar(u32),
+    }
+
+    // The enclosing sequence has already used the whole budget.
+    let values: Vec<Choice> = from_str_with_options("[7]", with_max_depth(1)).unwrap();
+    match &values[0] {
+        Choice::Scalar(value) => assert_eq!(*value, 7),
+        Choice::Sequence(seq) => panic!("unexpected sequence {seq:?}"),
+        Choice::Mapping(map) => panic!("unexpected map {map:?}"),
+    }
+}
+
+#[test]
+fn repeated_wrappers_on_one_buffered_node_are_bounded_even_when_erased() {
+    use serde::de::{Error as _, Visitor};
+    use serde_saphyr::{Spanned, with_deserializer_from_str};
+    use std::collections::BTreeMap;
+
+    // Model both recursive shapes with a finite visitor. If the check regresses
+    // the 129th request ends in a successful read instead of a stack overflow.
+    #[derive(Debug)]
+    struct Requests<const NEWTYPE: bool>(u8);
+
+    impl<const NEWTYPE: bool> Requests<NEWTYPE> {
+        fn read<'de, D: serde::Deserializer<'de>>(self, de: D) -> Result<Self, D::Error> {
+            if self.0 == 0 {
+                return u32::deserialize(de).map(|_| self);
+            }
+            let next = Self(self.0 - 1);
+            if NEWTYPE {
+                de.deserialize_newtype_struct("Link", next)
+            } else {
+                de.deserialize_option(next)
+            }
+        }
+    }
+
+    impl<'de, const NEWTYPE: bool> Visitor<'de> for Requests<NEWTYPE> {
+        type Value = Self;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a wrapped number")
+        }
+
+        fn visit_some<D: serde::Deserializer<'de>>(self, de: D) -> Result<Self, D::Error> {
+            self.read(de)
+        }
+
+        fn visit_newtype_struct<D>(self, de: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            self.read(de)
+        }
+    }
+
+    impl<'de, const NEWTYPE: bool> Deserialize<'de> for Requests<NEWTYPE> {
+        fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+            Self(129).read(de)
+        }
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct Flat<T> {
+        #[serde(flatten)]
+        _items: BTreeMap<String, Spanned<T>>,
+    }
+
+    let yaml = "item: 7\n";
+    let some = serde_saphyr::from_str::<Flat<Requests<false>>>(yaml).unwrap_err();
+    let erased = with_deserializer_from_str(yaml, |de| {
+        erased_serde::deserialize::<Flat<Requests<true>>>(
+            &mut <dyn erased_serde::Deserializer>::erase(de),
+        )
+        .map_err(|err| Error::custom(err.to_string()))
+    })
+    .unwrap_err();
+    for error in [some, erased] {
+        assert!(error.to_string().contains("too many wrappers"), "{error:?}");
+    }
+}

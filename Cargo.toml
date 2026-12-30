@@ -15,8 +15,13 @@ exclude = ["Cargo.lock", ".github/**", ".idea/**"]
 [dependencies]
 granit-parser = { version = "3.1.1", optional = true, default-features = false, features = ["std", "error_messages"] }
 
-# Normal builds use core only, to allow building serde-saphyr in parallel with serde.
-# Complete serde is only used when serde_derived_types is enabled (off by default)
+# Normal builds use serde_core so they can compile in parallel with serde.
+# Only serde_derived_types needs serde's derives in a library build.
+# Keep the 1.x range for consumers locked to older Serde releases. Serde pins
+# serde_core to its own version. Its replay types moved from serde::__private
+# (1.0.220–224) to serde::private (1.0.225). On upgrades, check the visitor
+# names in src/de/deserializer.rs and the replay names and flattened Option
+# hook in src/spanned/buffered.rs against the Serde compatibility tests.
 serde_core = "1"
 serde = { version = "1", default-features = false, features = ["derive"], optional = true }
 smallvec = {  version = ">= 1.6.1, < 2", optional = true }

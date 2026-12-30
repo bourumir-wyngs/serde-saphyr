@@ -80,8 +80,15 @@ pub(crate) const INTERNAL_SPANNED_MARKER: &str = "__serde_saphyr_private_spanned
 /// retain their locations even when another field is flattened.
 ///
 /// The wrapped type reads the buffered value without a first-key restriction.
-/// Integer targets such as `u128` can still read smaller integers, but Serde's
-/// buffer cannot hold an integer that requires more than 64 bits.
+/// `Spanned<i128>` and `Spanned<u128>` can widen buffered integers in the
+/// `i64` and `u64` ranges. This works through options and newtypes and for
+/// map keys. Map values, sequence and tuple elements, and struct fields
+/// inside the wrapper use Serde's own integer handling.
+///
+/// During replay, newtypes and collections reached through these wrappers
+/// count against the active YAML depth budget. A separate limit of 128
+/// consecutive option and newtype requests on one buffered node prevents
+/// recursion without consuming input, even when YAML budgets are disabled.
 ///
 /// ## Workaround for untagged/internally-tagged enums: Wrap the entire enum
 ///
