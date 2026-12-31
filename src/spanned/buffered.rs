@@ -392,53 +392,60 @@ mod tests {
 
     #[test]
     fn transparent_preserves_each_scalar_callback() {
-        // Accept only the requested callback. Serde's defaults can otherwise hide
-        // a missing method by widening numbers or dropping a borrow or ownership.
+        // Check the callback as well as the payload. Serde's defaults can widen
+        // integers or fall back from borrowed and owned strings to visit_str.
         macro_rules! check {
-            ($method:ident, $ty:ty, $sample:expr) => {{
-                struct Exact;
+            ($($method:ident($ty:ty) => $sample:expr,)+) => {
+                struct Probe;
 
-                impl Visitor<'static> for Exact {
-                    type Value = ();
+                impl Visitor<'static> for Probe {
+                    type Value = &'static str;
 
                     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                        f.write_str(stringify!($method))
+                        f.write_str("a scalar")
                     }
 
-                    fn $method<E: de::Error>(self, actual: $ty) -> Result<(), E> {
-                        let expected: $ty = $sample;
-                        assert_eq!(actual, expected);
-                        Ok(())
-                    }
+                    $(
+                        fn $method<E: de::Error>(self, actual: $ty) -> Result<Self::Value, E> {
+                            let expected: $ty = $sample;
+                            assert_eq!(actual, expected);
+                            Ok(stringify!($method))
+                        }
+                    )+
                 }
 
                 let exhausted = Cell::new(false);
-                let mut de = Buffered::new((), &exhausted);
-                let visitor = de.wrapper::<_, Error>(Exact).unwrap();
-                visitor.$method::<Error>($sample).unwrap();
-            }};
+                $(
+                    let mut de = Buffered::new((), &exhausted);
+                    let visitor = de.wrapper::<_, Error>(Probe).unwrap();
+                    let received = visitor.$method::<Error>($sample).unwrap();
+                    assert_eq!(received, stringify!($method));
+                )+
+            };
         }
 
-        check!(visit_bool, bool, true);
-        check!(visit_char, char, 'λ');
-        check!(visit_i8, i8, i8::MIN);
-        check!(visit_i16, i16, i16::MIN);
-        check!(visit_i32, i32, i32::MIN);
-        check!(visit_i64, i64, i64::MIN);
-        check!(visit_i128, i128, i128::MIN);
-        check!(visit_u8, u8, u8::MAX);
-        check!(visit_u16, u16, u16::MAX);
-        check!(visit_u32, u32, u32::MAX);
-        check!(visit_u64, u64, u64::MAX);
-        check!(visit_u128, u128, u128::MAX);
-        check!(visit_f32, f32, 1.25);
-        check!(visit_f64, f64, -2.5);
-        check!(visit_str, &str, "temporary");
-        check!(visit_borrowed_str, &'static str, "borrowed");
-        check!(visit_string, String, String::from("owned"));
-        check!(visit_bytes, &[u8], b"\x00\xff");
-        check!(visit_borrowed_bytes, &'static [u8], b"\x80\x01");
-        check!(visit_byte_buf, Vec<u8>, vec![0, 255]);
+        check! {
+            visit_bool(bool) => true,
+            visit_char(char) => 'λ',
+            visit_i8(i8) => i8::MIN,
+            visit_i16(i16) => i16::MIN,
+            visit_i32(i32) => i32::MIN,
+            visit_i64(i64) => i64::MIN,
+            visit_i128(i128) => i128::MIN,
+            visit_u8(u8) => u8::MAX,
+            visit_u16(u16) => u16::MAX,
+            visit_u32(u32) => u32::MAX,
+            visit_u64(u64) => u64::MAX,
+            visit_u128(u128) => u128::MAX,
+            visit_f32(f32) => 1.25,
+            visit_f64(f64) => -2.5,
+            visit_str(&str) => "temporary",
+            visit_borrowed_str(&'static str) => "borrowed",
+            visit_string(String) => String::from("owned"),
+            visit_bytes(&[u8]) => b"\x00\xff",
+            visit_borrowed_bytes(&'static [u8]) => b"\x80\x01",
+            visit_byte_buf(Vec<u8>) => vec![0, 255],
+        }
     }
 
     #[test]
