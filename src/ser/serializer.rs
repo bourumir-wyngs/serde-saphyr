@@ -1761,7 +1761,7 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
                 return result;
             }
             crate::wrappers::NAME_OCTAL => {
-                let n = UnsignedCapture::capture(value)?;
+                let n = UnsignedCapture::octal(value)?;
                 return self.write_integer(format_args!("{n:#o}"));
             }
             NAME_DOUBLE_QUOTED => {

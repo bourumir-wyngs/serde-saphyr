@@ -28,16 +28,16 @@ impl Serializer for &mut UnsignedCapture {
     type SerializeStructVariant = ser::Impossible<(), Error>;
 
     fn serialize_i8(self, _v: i8) -> Result<()> {
-        unsigned_expected_err()
+        ptr_unsigned_err()
     }
     fn serialize_i16(self, _v: i16) -> Result<()> {
-        unsigned_expected_err()
+        ptr_unsigned_err()
     }
     fn serialize_i32(self, _v: i32) -> Result<()> {
-        unsigned_expected_err()
+        ptr_unsigned_err()
     }
     fn serialize_i64(self, _v: i64) -> Result<()> {
-        unsigned_expected_err()
+        ptr_unsigned_err()
     }
     fn serialize_u8(self, v: u8) -> Result<()> {
         self.serialize_u128(u128::from(v))
@@ -56,31 +56,31 @@ impl Serializer for &mut UnsignedCapture {
         Ok(())
     }
     fn serialize_f32(self, _v: f32) -> Result<()> {
-        unsigned_expected_err()
+        ptr_unsigned_err()
     }
     fn serialize_f64(self, _v: f64) -> Result<()> {
-        unsigned_expected_err()
+        ptr_unsigned_err()
     }
     fn serialize_bool(self, _v: bool) -> Result<()> {
-        unsigned_expected_err()
+        ptr_unsigned_err()
     }
     fn serialize_char(self, _v: char) -> Result<()> {
-        unsigned_expected_err()
+        Err(Error::unexpected("ptr expects number"))
     }
     fn serialize_str(self, _v: &str) -> Result<()> {
-        unsigned_expected_err()
+        Err(Error::unexpected("ptr expects number"))
     }
     fn serialize_bytes(self, _v: &[u8]) -> Result<()> {
-        unsigned_expected_err()
+        Err(Error::unexpected("ptr expects number"))
     }
     fn serialize_none(self) -> Result<()> {
-        unsigned_expected_err()
+        Err(Error::unexpected("ptr cannot be none"))
     }
     fn serialize_some<T: ?Sized + Serialize>(self, _value: &T) -> Result<()> {
-        unsigned_expected_err()
+        Err(Error::unexpected("ptr not option"))
     }
     fn serialize_unit(self) -> Result<()> {
-        unsigned_expected_err()
+        Err(Error::unexpected("ptr cannot be unit"))
     }
     fn serialize_unit_struct(self, _name: &'static str) -> Result<()> {
         unexpected_e()
@@ -153,17 +153,20 @@ impl Serializer for &mut UnsignedCapture {
     }
 }
 impl UnsignedCapture {
-    pub(super) fn capture<T: Serialize + ?Sized>(value: &T) -> Result<u128> {
+    pub(super) fn octal<T: Serialize + ?Sized>(value: &T) -> Result<u128> {
         let mut capture = Self::default();
-        value.serialize(&mut capture)?;
+        value
+            .serialize(&mut capture)
+            .map_err(|_| Error::unexpected("octal expects unsigned integer"))?;
         capture
             .v
-            .ok_or_else(|| Error::unexpected("missing integer"))
+            .ok_or_else(|| Error::unexpected("missing octal integer"))
     }
 
-    pub(super) fn pointer<T: Serialize + ?Sized>(value: &T) -> Result<usize> {
-        usize::try_from(Self::capture(value)?)
-            .map_err(|_| Error::unexpected("anchor pointer out of range"))
+    pub(super) fn finish(self) -> Result<usize> {
+        self.v
+            .map(|v| v as usize)
+            .ok_or_else(|| Error::unexpected("missing numeric ptr"))
     }
 }
 
@@ -604,7 +607,7 @@ impl<'a> Serializer for &'a mut KeyScalarSink<'a> {
             return Ok(());
         }
         if name == crate::wrappers::NAME_OCTAL {
-            write!(self.s, "{:#o}", UnsignedCapture::capture(value)?)?;
+            write!(self.s, "{:#o}", UnsignedCapture::octal(value)?)?;
             return Ok(());
         }
         // Treat newtype structs transparently. This allows common key wrappers like
@@ -670,8 +673,8 @@ impl<'a> Serializer for &'a mut KeyScalarSink<'a> {
 }
 
 #[cold]
-fn unsigned_expected_err() -> Result<()> {
-    Err(Error::unexpected("unsigned integer expected"))
+fn ptr_unsigned_err() -> Result<()> {
+    Err(Error::unexpected("ptr expects unsigned integer"))
 }
 
 #[cold]

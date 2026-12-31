@@ -297,7 +297,9 @@ impl<W: Write> SpecialTupleSer<'_, '_, W> {
                 match self.idx {
                     0 => {
                         // capture ptr, decide define vs alias
-                        let ptr = UnsignedCapture::pointer(value)?;
+                        let mut cap = UnsignedCapture::default();
+                        value.serialize(&mut cap)?;
+                        let ptr = cap.finish()?;
                         let (id, fresh) = self.ser.alloc_nested_anchor_for(ptr)?;
                         if fresh {
                             self.ser.anchors.pending_id = Some(id); // define before value
@@ -321,7 +323,10 @@ impl<W: Write> SpecialTupleSer<'_, '_, W> {
             TupleKind::AnchorWeak => {
                 match self.idx {
                     0 => {
-                        self.weak_anchor_ptr = UnsignedCapture::pointer(value)?;
+                        let mut cap = UnsignedCapture::default();
+                        value.serialize(&mut cap)?;
+                        let ptr = cap.finish()?;
+                        self.weak_anchor_ptr = ptr;
                     }
                     1 => {
                         let mut bc = BoolCapture::default();
