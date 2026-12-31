@@ -4,24 +4,16 @@
 
 ### Deserialization
 
-- Raised the minimum `serde_core` version to 1.0.225. Projects pinned to
-  Serde 1.0.220 through 1.0.224 need to update Serde to use this release.
-- Fixed `Spanned<T>` rejecting valid map keys (including numeric, borrowed and
-  tuple keys), options and newtypes in flattened fields and untagged or
-  internally tagged enums. Buffered values still have unknown locations.
-  Serde-buffered maps spelling the private location fields remain user data.
-  A flattened `Spanned<Struct>` now takes its fields, so a later flattened map
-  no longer sees them again.
-- Count ordinary newtypes and collections entered during buffered `Spanned<T>`
-  replay against `max_depth`, with the same wrapper exemptions as direct YAML.
-  Limit consecutive option and newtype requests to 128 for Serde buffers and
-  other formats such as JSON, including through `erased-serde`. Exceeding this
-  limit inside a flattened `Spanned<T>` returns an error even if an option
-  would otherwise hide it.
-- Readers using the private `__yaml_spanned` protocol need to accept the
-  synthesized map in the outer visitor's `visit_map` method. The YAML reader
-  previously called `visit_newtype_struct` first.
-- Fixed `serde_ignored` reporting the internal `Spanned<T>` marker as unused.
+- Fixed `Spanned<T>` rejecting numeric, borrowed or compound map keys, options
+  and newtypes in flattened fields and untagged or internally tagged enums.
+  A flattened `Spanned<Struct>` no longer duplicates fields in later maps.
+- `Spanned<T>` now counts ordinary newtypes and collections toward `max_depth`
+  during YAML replay. For Serde buffers and other formats such as JSON, it
+  limits consecutive option and newtype requests to 128 per value.
+- Buffered maps containing the private span marker now deserialize as user
+  data. `serde_ignored` no longer reports the synthetic marker. Custom
+  `__yaml_spanned` visitors now receive the map directly via `visit_map`.
+- Raised the minimum `serde_core` version to 1.0.225.
 - Avoid allocating a temporary string for the internal marker each time
   `Spanned<T>` reads a YAML node. This optimization was inspired by
   [Meow's YAML tree](https://github.com/meow-rs/meow-rs/pull/827).

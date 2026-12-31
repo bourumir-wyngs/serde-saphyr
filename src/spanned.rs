@@ -79,20 +79,16 @@ pub(crate) const INTERNAL_SPANNED_MARKER: &str = "__serde_saphyr_private_spanned
 /// are `Location::UNKNOWN` (line 0, column 0). Fields read directly from YAML
 /// retain their locations even when another field is flattened.
 ///
-/// The wrapped type reads the buffered value without a first-key restriction.
-/// `Spanned<i128>` and `Spanned<u128>` can widen buffered integers in the
-/// `i64` and `u64` ranges. This works through options and newtypes and for
-/// map keys. Map values, sequence and tuple elements, and struct fields
-/// inside the wrapper use Serde's own integer handling.
+/// A buffered map accepts the same key types in the first entry as in later
+/// entries, including borrowed strings, numbers and tuples. Keys matching the
+/// private span marker are ordinary data. A flattened `Spanned<Struct>` takes
+/// the same fields as the plain struct, leaving the rest for later fields.
 ///
-/// During replay, collections and ordinary newtypes count against the YAML
-/// depth budget. Internal wrappers follow the same rules as in the live reader.
-/// Serde buffers and other formats such as JSON can hand back the same value
-/// indefinitely. To bound recursion, `Spanned<T>` allows up to 128 consecutive
-/// option and newtype requests on their payloads. This also applies when YAML
-/// budgets are disabled or a format consumes input for each wrapper. Exceeding
-/// the limit is an error even if a flattened option inside `T` would return
-/// `None`.
+/// Serde's buffer stores integers from `i64::MIN` through `u64::MAX`.
+/// `Spanned<i128>` and `Spanned<u128>` can widen buffered integers that fit
+/// the target type. This works through options and newtypes and for map keys.
+/// Nested map values, struct fields and sequence or tuple elements use
+/// Serde's own integer handling without this extra widening.
 ///
 /// ## Workaround for untagged/internally-tagged enums: Wrap the entire enum
 ///
@@ -148,7 +144,8 @@ pub(crate) const INTERNAL_SPANNED_MARKER: &str = "__serde_saphyr_private_spanned
 ///
 /// ## Alternative: Use adjacently tagged enums
 ///
-/// Adjacently tagged enums also work with `Spanned<T>` inside variants:
+/// Put the tag before the content to keep locations inside the variant.
+/// If the content comes first, Serde buffers it until it knows the variant.
 ///
 /// ```rust
 /// # #[cfg(feature = "deserialize")]
@@ -174,6 +171,19 @@ pub(crate) const INTERNAL_SPANNED_MARKER: &str = "__serde_saphyr_private_spanned
 /// }
 /// # }
 /// ```
+///
+/// # Depth limits
+///
+/// During YAML replay, `Budget::max_depth` applies to ordinary newtypes and
+/// collections read by `Spanned<T>` unless an adapter replaces the YAML error
+/// type. The same internal wrapper exemptions apply as in direct YAML reads.
+///
+/// When reading from a Serde buffer or another format such as JSON,
+/// `Spanned<T>` limits consecutive option and newtype requests to 128 per
+/// value. Each buffered map key starts a fresh count. This bounds recursion
+/// even through `erased-serde` or with YAML budgets disabled. The limit also
+/// applies when the format consumes input for each wrapper. Exceeding it
+/// returns an error even if a flattened option would otherwise yield `None`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Spanned<T> {
     pub value: T,

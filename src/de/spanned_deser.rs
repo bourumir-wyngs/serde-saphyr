@@ -34,8 +34,8 @@ where
     let defined: Location = loc;
     let referenced: Location = de.ev.reference_location();
 
-    // Only the YAML deserializer supplies this map. A normal newtype callback
-    // leaves the wrapped type in charge of reading its own data.
+    // Deliver the synthetic fields directly. The Spanned visitor reserves
+    // visit_newtype_struct for ordinary payloads without YAML locations.
     visitor.visit_map(SpannedMapAccess {
         de,
         referenced,

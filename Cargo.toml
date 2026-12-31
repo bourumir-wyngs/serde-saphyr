@@ -17,10 +17,10 @@ granit-parser = { version = "3.1.1", optional = true, default-features = false, 
 
 # Normal builds use serde_core so they can compile in parallel with serde.
 # Only serde_derived_types needs serde's derives in a library build.
-# Serde pins serde_core to its own version. In 1.0.225 the buffer types
-# moved to serde::private::de. We use those paths to recognize tagged enums
-# and buffered Spanned<T> values. On 1.0.220 through 1.0.224 the checks
-# would silently skip integer widening and depth accounting during replay.
+# Serde pins serde_core to its own version. We rely on the serde::private::de
+# type paths introduced in 1.0.225 to recognize Serde's buffers. Versions
+# 1.0.220 through 1.0.224 use __private, so the checks for YAML tags,
+# integer widening and buffered depth would silently miss them.
 serde_core = "1.0.225"
 serde = { version = "1", default-features = false, features = ["derive"], optional = true }
 smallvec = {  version = ">= 1.6.1, < 2", optional = true }

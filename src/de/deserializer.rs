@@ -259,8 +259,8 @@ pub(crate) enum NewtypeKind {
 }
 
 impl AnchorClaims {
-    /// A second strong wrapper of the same kind on one node is an ordinary
-    /// newtype. It shares the outer allocation and spends a depth level.
+    /// Only the first strong wrapper of each kind can claim the node's anchor.
+    /// Further wrappers of that kind count as ordinary newtypes for depth checks.
     pub(crate) fn classify(&mut self, name: &str) -> NewtypeKind {
         let (claimed, kind) = match name {
             "__yaml_spanned" => return NewtypeKind::Spanned,
