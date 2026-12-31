@@ -12,6 +12,29 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  serde-compat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the minimum supported Serde version
+        shell: bash
+        run: |
+          # Isolate the consumer from the crate's lockfile and dev dependencies.
+          dir="$RUNNER_TEMP/serde-compat"
+          mkdir -p "$dir/tests"
+          cp .github/serde-compat.rs "$dir/tests/replay.rs"
+          cat > "$dir/Cargo.toml" <<EOF
+          [package]
+          name = "serde-compat"
+          version = "0.0.0"
+          edition = "2024"
+          [workspace]
+          [dependencies]
+          serde = { version = "=1.0.225", features = ["derive"] }
+          serde-saphyr = { path = "$GITHUB_WORKSPACE", default-features = false, features = ["deserialize"] }
+          EOF
+          cargo test --manifest-path "$dir/Cargo.toml" --test replay
+
   clippy:
     runs-on: ubuntu-latest
     steps:
@@ -41,6 +64,7 @@ jobs:
       - name: Run clippy (crate)
         run: |
           cargo clippy --offline --all-targets --all-features -- -D warnings
+          cargo clippy --offline --no-default-features --features serialize --lib -- -D warnings
 
       - name: Run clippy (fuzz)
         run: |

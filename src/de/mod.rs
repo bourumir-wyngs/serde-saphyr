@@ -21,6 +21,8 @@ pub(crate) mod base64;
 #[cfg(feature = "deserialize")]
 pub mod budget;
 #[cfg(feature = "deserialize")]
+pub(crate) mod buffered_depth;
+#[cfg(feature = "deserialize")]
 pub(crate) mod buffered_input;
 #[cfg(feature = "deserialize")]
 pub(crate) mod error;
@@ -95,5 +97,5 @@ pub use self::options::{
 pub use crate::location::Location;
 
 pub(crate) use self::cfg::Cfg;
-pub(crate) use self::deserializer::with_root_redaction;
+pub(crate) use self::deserializer::{AnchorClaims, NewtypeKind, with_root_redaction};
 pub(crate) use self::events::{Ev, Events};

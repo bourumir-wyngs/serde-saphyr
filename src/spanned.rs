@@ -25,14 +25,14 @@
 //! # }
 //! ```
 
-mod first_key;
+mod buffered;
 
-use serde_core::de::{self, Deserializer, IntoDeserializer};
+use serde_core::de::{self, Deserializer};
 use serde_core::{Deserialize, Serialize};
 
 use crate::Location;
-use first_key::FirstKey;
 
+/// Identifies the synthetic map supplied directly by the YAML deserializer.
 pub(crate) const INTERNAL_SPANNED_MARKER: &str = "__serde_saphyr_private_spanned";
 
 /// A value paired with source locations describing where it came from. Spanned locations
@@ -74,13 +74,21 @@ pub(crate) const INTERNAL_SPANNED_MARKER: &str = "__serde_saphyr_private_spanned
 ///
 /// # Limitation with `#[serde(flatten)]`, `#[serde(untagged)]`, and `#[serde(tag = "...")]`
 ///
-/// When `Spanned<T>` is used inside a struct with `#[serde(flatten)]`, or inside
-/// variants of `#[serde(untagged)]` or `#[serde(tag = "...")]` enums, deserialization
-/// **succeeds** but **location information is lost**: both `referenced` and `defined`
-/// will be `Location::UNKNOWN` (line 0, column 0).
+/// Serde buffers flattened fields and the contents of untagged and internally
+/// tagged enums. For values read from this buffer, both `referenced` and `defined`
+/// are `Location::UNKNOWN` (line 0, column 0). Fields read directly from YAML
+/// retain their locations even when another field is flattened.
 ///
-/// This is because serde buffers values through a generic `ContentDeserializer` in
-/// these cases, which discards the YAML deserializer context needed to capture spans.
+/// A buffered map accepts the same key types in the first entry as in later
+/// entries, including borrowed strings, numbers and tuples. Keys matching the
+/// private span marker are ordinary data. A flattened `Spanned<Struct>` takes
+/// the same fields as the plain struct, leaving the rest for later fields.
+///
+/// Serde's buffer stores integers from `i64::MIN` through `u64::MAX`.
+/// `Spanned<i128>` and `Spanned<u128>` can widen buffered integers that fit
+/// the target type. This works through options and newtypes and for map keys.
+/// Nested map values, struct fields and sequence or tuple elements use
+/// Serde's own integer handling without this extra widening.
 ///
 /// ## Workaround for untagged/internally-tagged enums: Wrap the entire enum
 ///
@@ -136,7 +144,8 @@ pub(crate) const INTERNAL_SPANNED_MARKER: &str = "__serde_saphyr_private_spanned
 ///
 /// ## Alternative: Use adjacently tagged enums
 ///
-/// Adjacently tagged enums also work with `Spanned<T>` inside variants:
+/// Put the tag before the content to keep locations inside the variant.
+/// If the content comes first, Serde buffers it until it knows the variant.
 ///
 /// ```rust
 /// # #[cfg(feature = "deserialize")]
@@ -162,6 +171,19 @@ pub(crate) const INTERNAL_SPANNED_MARKER: &str = "__serde_saphyr_private_spanned
 /// }
 /// # }
 /// ```
+///
+/// # Depth limits
+///
+/// During YAML replay, `Budget::max_depth` applies to ordinary newtypes and
+/// collections read by `Spanned<T>` unless an adapter replaces the YAML error
+/// type. The same internal wrapper exemptions apply as in direct YAML reads.
+///
+/// When reading from a Serde buffer or another format such as JSON,
+/// `Spanned<T>` limits consecutive option and newtype requests to 128 per
+/// value. Each buffered map key starts a fresh count. This bounds recursion
+/// even through `erased-serde` or with YAML budgets disabled. The limit also
+/// applies when the format consumes input for each wrapper. Exceeding it
+/// returns an error even if a flattened option would otherwise yield `None`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Spanned<T> {
     pub value: T,
@@ -204,243 +226,72 @@ where
             where
                 D: Deserializer<'de>,
             {
-                // Call deserialize_any so that:
-                // - Our YAML SpannedDeser calls deserialize_struct → visit_map with the
-                //   synthesized {value, referenced, defined} map → full location info.
-                // - serde's ContentDeserializer (used by #[serde(flatten)]) calls
-                //   visit_map with the buffered Content::Map → ReprOrPlainVisitor::visit_map.
-                // - serde's ContentDeserializer with a plain scalar calls visit_u64/visit_str/
-                //   etc. → ReprOrPlainVisitor plain-value fallbacks with Location::UNKNOWN.
-                deserializer.deserialize_any(ReprOrPlainVisitor::<T>(std::marker::PhantomData))
-            }
-        }
-
-        /// Visitor that handles both the normal YAML path (`visit_map` with synthesized
-        /// {value, referenced, defined} fields) and the flattened/content path where
-        /// serde's `ContentDeserializer` calls visit_* with a plain or map value.
-        struct ReprOrPlainVisitor<T>(std::marker::PhantomData<T>);
-
-        impl<'de, T> de::Visitor<'de> for ReprOrPlainVisitor<T>
-        where
-            T: Deserialize<'de>,
-        {
-            type Value = Spanned<T>;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a value or a span-aware map with value/referenced/defined fields")
+                // Serde buffers and other formats expose the payload here. Asking for a
+                // second newtype would consume another wrapper in formats such as RON.
+                buffered::deserialize(deserializer)
+                    .map(|value| Spanned::new(value, Location::UNKNOWN, Location::UNKNOWN))
             }
 
-            fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
             where
                 A: de::MapAccess<'de>,
             {
-                struct PrependMapAccess<A> {
-                    first_key: Option<String>,
-                    tail: A,
-                }
+                /// Checks the name of the next synthesized field in place, so that
+                /// recognizing it requires no owned string.
+                struct FieldName(&'static str);
 
-                impl<'de, A> de::MapAccess<'de> for PrependMapAccess<A>
-                where
-                    A: de::MapAccess<'de>,
-                {
-                    type Error = A::Error;
+                impl<'de> de::DeserializeSeed<'de> for FieldName {
+                    type Value = ();
 
-                    fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, A::Error>
-                    where
-                        K: de::DeserializeSeed<'de>,
-                    {
-                        if let Some(first_key) = self.first_key.take() {
-                            seed.deserialize(first_key.into_deserializer()).map(Some)
-                        } else {
-                            self.tail.next_key_seed(seed)
-                        }
-                    }
-
-                    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, A::Error>
-                    where
-                        V: de::DeserializeSeed<'de>,
-                    {
-                        self.tail.next_value_seed(seed)
-                    }
-                }
-
-                enum Field {
-                    Value,
-                    Referenced,
-                    Defined,
-                    Ignore,
-                }
-
-                impl<'de> Deserialize<'de> for Field {
-                    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+                    fn deserialize<D>(self, deserializer: D) -> Result<(), D::Error>
                     where
                         D: Deserializer<'de>,
                     {
-                        struct FieldVisitor;
-
-                        impl de::Visitor<'_> for FieldVisitor {
-                            type Value = Field;
-
-                            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                                f.write_str("a Spanned<T> field")
-                            }
-
-                            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-                            where
-                                E: de::Error,
-                            {
-                                Ok(match value {
-                                    "value" => Field::Value,
-                                    "referenced" => Field::Referenced,
-                                    "defined" => Field::Defined,
-                                    _ => Field::Ignore,
-                                })
-                            }
-                        }
-
-                        deserializer.deserialize_identifier(FieldVisitor)
+                        deserializer.deserialize_identifier(self)
                     }
                 }
 
-                let mut map = map;
-                // The YAML deserializer marks the synthetic Spanned<T> representation.
-                // Unmarked maps are user values buffered by serde, such as through flatten.
-                let Some(first_key) = map.next_key::<FirstKey>()? else {
-                    return T::deserialize(de::value::MapAccessDeserializer::new(map))
-                        .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN));
-                };
+                impl de::Visitor<'_> for FieldName {
+                    type Value = ();
 
-                if let FirstKey::User(first_key) = first_key {
-                    return T::deserialize(de::value::MapAccessDeserializer::new(
-                        PrependMapAccess {
-                            first_key: Some(first_key),
-                            tail: map,
-                        },
-                    ))
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN));
-                }
+                    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        write!(f, "the Spanned<T> field `{}`", self.0)
+                    }
 
-                let _ = map.next_value::<de::IgnoredAny>()?;
-                let mut value = None;
-                let mut referenced = None;
-                let mut defined = None;
-
-                while let Some(field) = map.next_key::<Field>()? {
-                    match field {
-                        Field::Value => {
-                            if value.is_some() {
-                                return Err(de::Error::duplicate_field("value"));
-                            }
-                            value = Some(map.next_value()?);
-                        }
-                        Field::Referenced => {
-                            if referenced.is_some() {
-                                return Err(de::Error::duplicate_field("referenced"));
-                            }
-                            referenced = Some(map.next_value()?);
-                        }
-                        Field::Defined => {
-                            if defined.is_some() {
-                                return Err(de::Error::duplicate_field("defined"));
-                            }
-                            defined = Some(map.next_value()?);
-                        }
-                        Field::Ignore => {
-                            let _ = map.next_value::<de::IgnoredAny>()?;
+                    fn visit_str<E>(self, name: &str) -> Result<(), E>
+                    where
+                        E: de::Error,
+                    {
+                        if name == self.0 {
+                            Ok(())
+                        } else {
+                            Err(E::invalid_value(de::Unexpected::Str(name), &self))
                         }
                     }
                 }
 
-                let value = value.ok_or_else(|| de::Error::missing_field("value"))?;
-                let referenced =
-                    referenced.ok_or_else(|| de::Error::missing_field("referenced"))?;
-                let defined = defined.ok_or_else(|| de::Error::missing_field("defined"))?;
+                fn field<'de, A>(map: &mut A, name: &'static str) -> Result<(), A::Error>
+                where
+                    A: de::MapAccess<'de>,
+                {
+                    map.next_key_seed(FieldName(name))?
+                        .ok_or_else(|| de::Error::missing_field(name))
+                }
+
+                // The YAML deserializer supplies these fields directly in a fixed order.
+                // Reading the marker as a bool keeps it out of serde_ignored callbacks.
+                field(&mut map, INTERNAL_SPANNED_MARKER)?;
+                if !map.next_value::<bool>()? {
+                    return Err(de::Error::custom("invalid Spanned<T> marker"));
+                }
+                field(&mut map, "value")?;
+                let value = map.next_value()?;
+                field(&mut map, "referenced")?;
+                let referenced = map.next_value()?;
+                field(&mut map, "defined")?;
+                let defined = map.next_value()?;
 
                 Ok(Spanned::new(value, referenced, defined))
-            }
-
-            // Fallback handlers for plain values arriving via ContentDeserializer
-            // when Spanned<T> is inside a #[serde(flatten)] struct.
-            // Location information is unavailable in this path; Location::UNKNOWN is used.
-
-            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
-                T::deserialize(v.into_deserializer())
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_i8<E: de::Error>(self, v: i8) -> Result<Self::Value, E> {
-                T::deserialize(v.into_deserializer())
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_i16<E: de::Error>(self, v: i16) -> Result<Self::Value, E> {
-                T::deserialize(v.into_deserializer())
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_i32<E: de::Error>(self, v: i32) -> Result<Self::Value, E> {
-                T::deserialize(v.into_deserializer())
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
-                T::deserialize(v.into_deserializer())
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_u8<E: de::Error>(self, v: u8) -> Result<Self::Value, E> {
-                T::deserialize(v.into_deserializer())
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_u16<E: de::Error>(self, v: u16) -> Result<Self::Value, E> {
-                T::deserialize(v.into_deserializer())
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_u32<E: de::Error>(self, v: u32) -> Result<Self::Value, E> {
-                T::deserialize(v.into_deserializer())
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
-                T::deserialize(v.into_deserializer())
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_f32<E: de::Error>(self, v: f32) -> Result<Self::Value, E> {
-                T::deserialize(v.into_deserializer())
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                T::deserialize(v.into_deserializer())
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_char<E: de::Error>(self, v: char) -> Result<Self::Value, E> {
-                T::deserialize(v.into_deserializer())
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                T::deserialize(v.into_deserializer())
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
-                T::deserialize(v.into_deserializer())
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
-                T::deserialize(de::value::BytesDeserializer::new(v))
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_byte_buf<E: de::Error>(self, v: Vec<u8>) -> Result<Self::Value, E> {
-                T::deserialize(de::value::BytesDeserializer::new(&v))
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                T::deserialize(().into_deserializer())
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                T::deserialize(().into_deserializer())
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
-            }
-            fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
-            where
-                A: de::SeqAccess<'de>,
-            {
-                T::deserialize(de::value::SeqAccessDeserializer::new(seq))
-                    .map(|val| Spanned::new(val, Location::UNKNOWN, Location::UNKNOWN))
             }
         }
 
@@ -467,12 +318,47 @@ where
 mod tests {
     use super::*;
 
+    /// Present a synthetic map directly to the newtype visitor, as YAML does.
+    struct Representation(&'static str);
+
+    impl<'de> Deserializer<'de> for Representation {
+        type Error = serde_json::Error;
+
+        fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+        where
+            V: de::Visitor<'de>,
+        {
+            serde_json::Deserializer::from_str(self.0).deserialize_any(visitor)
+        }
+
+        fn deserialize_newtype_struct<V>(
+            self,
+            name: &'static str,
+            visitor: V,
+        ) -> Result<V::Value, Self::Error>
+        where
+            V: de::Visitor<'de>,
+        {
+            assert_eq!(name, "__yaml_spanned");
+            self.deserialize_any(visitor)
+        }
+
+        serde_core::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    fn read(representation: &'static str) -> Result<Spanned<u32>, serde_json::Error> {
+        Spanned::deserialize(Representation(representation))
+    }
+
     #[test]
-    fn deserialize_spanned_accepts_named_fields_and_ignores_unknown_fields() {
-        let spanned: Spanned<u32> = serde_json::from_str(
+    fn deserialize_spanned_reads_the_synthesized_fields() {
+        let spanned = read(
             r#"{
                 "__serde_saphyr_private_spanned": true,
-                "unknown": true,
                 "value": 42,
                 "referenced": { "line": 1, "column": 2 },
                 "defined": { "line": 3, "column": 4 }
@@ -488,32 +374,113 @@ mod tests {
     }
 
     #[test]
-    fn deserialize_spanned_rejects_duplicate_fields() {
-        let err = serde_json::from_str::<Spanned<u32>>(
-            r#"{
-                "__serde_saphyr_private_spanned": true,
-                "value": 1,
-                "value": 2,
-                "referenced": { "line": 1, "column": 2 },
-                "defined": { "line": 3, "column": 4 }
-            }"#,
-        )
-        .unwrap_err();
+    fn deserialize_spanned_checks_the_marker_value() {
+        let err = read(r#"{ "__serde_saphyr_private_spanned": false }"#).unwrap_err();
+        assert!(err.to_string().contains("invalid Spanned<T> marker"));
+    }
 
-        assert!(err.to_string().contains("duplicate field `value`"));
+    #[test]
+    fn deserialize_spanned_rejects_fields_out_of_order() {
+        // A map without the marker, an unknown field, a duplicate and a swapped pair.
+        for (representation, expected) in [
+            (r#"{ "value": 1 }"#, "`__serde_saphyr_private_spanned`"),
+            (
+                r#"{ "__serde_saphyr_private_spanned": true, "unknown": true }"#,
+                "`value`",
+            ),
+            (
+                r#"{ "__serde_saphyr_private_spanned": true, "value": 1, "value": 2 }"#,
+                "`referenced`",
+            ),
+            (
+                r#"{
+                    "__serde_saphyr_private_spanned": true,
+                    "value": 1,
+                    "defined": { "line": 3, "column": 4 },
+                    "referenced": { "line": 1, "column": 2 }
+                }"#,
+                "`referenced`",
+            ),
+        ] {
+            let err = read(representation).unwrap_err().to_string();
+            let expected = format!("expected the Spanned<T> field {expected}");
+            assert!(err.contains(&expected), "{err}");
+        }
     }
 
     #[test]
     fn deserialize_spanned_rejects_missing_fields() {
-        let err = serde_json::from_str::<Spanned<u32>>(
-            r#"{
-                "__serde_saphyr_private_spanned": true,
-                "value": 1,
-                "referenced": { "line": 1, "column": 2 }
-            }"#,
-        )
-        .unwrap_err();
+        for (representation, missing) in [
+            ("{}", "__serde_saphyr_private_spanned"),
+            (r#"{ "__serde_saphyr_private_spanned": true }"#, "value"),
+            (
+                r#"{ "__serde_saphyr_private_spanned": true, "value": 1 }"#,
+                "referenced",
+            ),
+            (
+                r#"{
+                    "__serde_saphyr_private_spanned": true,
+                    "value": 1,
+                    "referenced": { "line": 1, "column": 2 }
+                }"#,
+                "defined",
+            ),
+        ] {
+            let err = read(representation).unwrap_err().to_string();
+            assert!(err.contains(&format!("missing field `{missing}`")), "{err}");
+        }
+    }
 
-        assert!(err.to_string().contains("missing field `defined`"));
+    #[test]
+    fn spanned_preserves_raw_json() {
+        use serde_json::value::RawValue;
+
+        // RawValue requests a newtype and receives its raw JSON via visit_map.
+        // Reconstructing the value would lose the spacing and exponent spelling.
+        let input = r#"{"n": 1.20e+03, "items": [ 1, 2 ]}"#;
+        let owned: Spanned<Box<RawValue>> = serde_json::from_str(input).unwrap();
+        assert_eq!(owned.value.get(), input);
+        assert_eq!(owned.referenced, Location::UNKNOWN);
+        assert_eq!(owned.defined, Location::UNKNOWN);
+
+        let borrowed: Spanned<&RawValue> = serde_json::from_str(input).unwrap();
+        assert!(std::ptr::eq(borrowed.value.get(), input));
+    }
+
+    #[test]
+    fn spanned_preserves_json_i128_extremes() {
+        for value in [i128::MIN, i128::MAX] {
+            let signed: Spanned<i128> = serde_json::from_str(&value.to_string()).unwrap();
+            assert_eq!(signed.value, value);
+        }
+    }
+
+    #[test]
+    fn deserialize_spanned_reads_plain_values_from_other_deserializers() {
+        // A non-YAML deserializer retains its own typed integer support.
+        let wide: Spanned<u128> = serde_json::from_str(&u128::MAX.to_string()).unwrap();
+        assert_eq!(wide.value, u128::MAX);
+        let some: Spanned<Option<u32>> = serde_json::from_str("42").unwrap();
+        assert_eq!(
+            some,
+            Spanned::new(Some(42), Location::UNKNOWN, Location::UNKNOWN)
+        );
+
+        let text: Spanned<&str> = serde_json::from_str(r#""borrowed""#).unwrap();
+        assert_eq!(text.value, "borrowed");
+
+        // Spelling the synthesized map in the data does not forge locations.
+        let json = r#"{
+            "__serde_saphyr_private_spanned": true,
+            "value": 42,
+            "referenced": { "line": 1, "column": 2 },
+            "defined": { "line": 3, "column": 4 }
+        }"#;
+        assert!(serde_json::from_str::<Spanned<u32>>(json).is_err());
+        let map: Spanned<serde_json::Value> = serde_json::from_str(json).unwrap();
+        assert_eq!(map.value["value"], 42);
+        assert_eq!(map.value.as_object().unwrap().len(), 4);
+        assert_eq!(map.referenced, Location::UNKNOWN);
+        assert_eq!(map.defined, Location::UNKNOWN);
     }
 }

@@ -4,6 +4,16 @@
 
 ### Deserialization
 
+- Fixed `Spanned<T>` rejecting numeric, borrowed or compound map keys, options
+  and newtypes in flattened fields and untagged or internally tagged enums.
+  A flattened `Spanned<Struct>` no longer duplicates fields in later maps.
+- `Spanned<T>` now counts ordinary newtypes and collections toward `max_depth`
+  during YAML replay. For Serde buffers and other formats such as JSON, it
+  limits consecutive option and newtype requests to 128 per value.
+- Buffered maps containing the private span marker now deserialize as user
+  data. `serde_ignored` no longer reports the synthetic marker. Custom
+  `__yaml_spanned` visitors now receive the map directly via `visit_map`.
+- Raised the minimum `serde_core` version to 1.0.225.
 - Avoid allocating a temporary string for the internal marker each time
   `Spanned<T>` reads a YAML node. This optimization was inspired by
   [Meow's YAML tree](https://github.com/meow-rs/meow-rs/pull/827).

@@ -213,8 +213,17 @@ pub struct Budget {
     ///
     /// The parser counts nested sequences and mappings. Deserialization counts the
     /// sequences and mappings it enters, including those reached through aliases, and
-    /// charges each newtype struct one level, since a newtype reads no YAML event.
+    /// charges each ordinary newtype struct one level. Options add no depth.
     /// Either count above this limit fails with [`BudgetBreach::Depth`].
+    ///
+    /// When Serde buffers YAML, [`crate::Spanned`] resumes counting at the
+    /// enclosing visitor's active depth. It counts ordinary newtypes and
+    /// collections it enters while reading the wrapped value and map keys.
+    /// A flattened field shares its parent mapping's level. A depth breach
+    /// fails the document even if a later untagged variant matches.
+    ///
+    /// Adapters such as `erased-serde` that replace the YAML error type skip
+    /// this additional replay check. The separate 128-wrapper limit still applies.
     ///
     /// This also raises the parser's block-collection nesting limit as needed.
     /// The separate [`Self::flow_nesting_limit`] remains an independent cap on

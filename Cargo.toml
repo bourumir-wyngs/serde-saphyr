@@ -15,9 +15,13 @@ exclude = ["Cargo.lock", ".github/**", ".idea/**"]
 [dependencies]
 granit-parser = { version = "3.1.1", optional = true, default-features = false, features = ["std", "error_messages"] }
 
-# Normal builds use core only, to allow building serde-saphyr in parallel with serde.
-# Complete serde is only used when serde_derived_types is enabled (off by default)
-serde_core = "1"
+# Normal builds use serde_core so they can compile in parallel with serde.
+# Only serde_derived_types needs serde's derives in a library build.
+# Serde pins serde_core to its own version. We rely on the serde::private::de
+# type paths introduced in 1.0.225 to recognize Serde's buffers. Versions
+# 1.0.220 through 1.0.224 use __private, so the checks for YAML tags,
+# integer widening and buffered depth would silently miss them.
+serde_core = "1.0.225"
 serde = { version = "1", default-features = false, features = ["derive"], optional = true }
 smallvec = {  version = ">= 1.6.1, < 2", optional = true }
 num-traits = { version = ">=0.2, <0.3", optional = true }
@@ -100,7 +104,7 @@ regex = { version = ">= 1.5.5, < 2.0"}
 serde-transcode = "1.1" # we only use in tests
 serde_ignored = "0.1"
 serde_path_to_error = "0.1"
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 miette = { version = "7", features = ["fancy"] }
 tempfile = "3.27"
 rstest = { version = ">=0.26, <0.30" }
