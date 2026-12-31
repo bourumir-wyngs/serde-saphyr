@@ -4,9 +4,9 @@
 
 ### Integer formatting
 
-- Added `Octal<T>` to write and require YAML octal integers. This keeps Unix
-  permissions readable as `0o700` instead of `448`, as requested in
-  [Pueue #642](https://github.com/Nukesor/pueue/issues/642).
+- Added `Octal<T>` and `Hex<T>` to read and write integers in octal and
+  hexadecimal notation. `Octal<T>` keeps Unix permissions readable as `0o700`
+  instead of `448` (see [Pueue #642](https://github.com/Nukesor/pueue/issues/642)).
 
 ### Deserialization
 

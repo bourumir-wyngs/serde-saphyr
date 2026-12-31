@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 #[cfg(feature = "comments")]
 use crate::Commented;
 use crate::{
-    ArcAnchor, ArcRecursion, ArcRecursive, ArcWeakAnchor, DoubleQuoted, FlowMap, FlowSeq,
+    ArcAnchor, ArcRecursion, ArcRecursive, ArcWeakAnchor, DoubleQuoted, FlowMap, FlowSeq, Hex,
     NullableTilde, Octal, RcAnchor, RcRecursion, RcRecursive, RcWeakAnchor, SingleQuoted,
     SpaceAfter, Tagged,
 };
@@ -178,15 +178,32 @@ impl<T: Serialize> Serialize for SpaceAfter<T> {
         s.serialize_newtype_struct(NAME_SPACE_AFTER, &self.0)
     }
 }
+
+/// Pass `value` to serializer `s` under the wrapper's `name`, returning its
+/// result or an error for negative values, which YAML 1.2 only allows in decimal.
+fn serialize_prefixed<S: Serializer, T: num_traits::PrimInt>(
+    s: S,
+    name: &'static str,
+    value: T,
+) -> Result<S::Ok, S::Error> {
+    let value = value
+        .to_u128()
+        .ok_or_else(|| ser::Error::custom("octal and hexadecimal integers cannot be negative"))?;
+    s.serialize_newtype_struct(name, &value)
+}
+
 impl<T: num_traits::PrimInt> Serialize for Octal<T> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let value = self
-            .0
-            .to_u128()
-            .ok_or_else(|| ser::Error::custom("YAML octal integers cannot be negative"))?;
-        s.serialize_newtype_struct(crate::wrappers::NAME_OCTAL, &value)
+        serialize_prefixed(s, crate::wrappers::NAME_OCTAL, self.0)
     }
 }
+
+impl<T: num_traits::PrimInt> Serialize for Hex<T> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        serialize_prefixed(s, crate::wrappers::NAME_HEX, self.0)
+    }
+}
+
 impl<T: AsRef<str>> Serialize for DoubleQuoted<T> {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         s.serialize_newtype_struct(NAME_DOUBLE_QUOTED, self.0.as_ref())

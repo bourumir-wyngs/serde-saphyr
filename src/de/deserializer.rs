@@ -46,8 +46,8 @@ use crate::location::{Location, Locations};
 use crate::parse_scalars::{
     NumericSyntax, decimal_literal_is_nonzero, is_signed_nan, maybe_not_string, parse_int_signed,
     parse_int_unsigned, parse_true_false_ignore_case, parse_yaml11_bool, parse_yaml12_bool,
-    parse_yaml12_float, scalar_is_null, scalar_is_nullish, try_parse_float_incl_overflow,
-    yaml_trim,
+    parse_yaml12_float, parse_yaml12_prefixed, scalar_is_null, scalar_is_nullish,
+    try_parse_float_incl_overflow, yaml_trim,
 };
 
 struct TupleLenExpected {
@@ -1833,21 +1833,33 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             #[cfg(feature = "comments")]
             "__yaml_commented" => commented_deser::deserialize_yaml_commented(self, visitor),
             "__yaml_tagged" => tagged_deser::deserialize_yaml_tagged(self, visitor),
-            crate::wrappers::NAME_OCTAL => {
-                // Check the spelling before integer conversion loses the radix.
-                let ty = "octal integer (expected 0o followed by digits 0-7)";
-                let view = self.take_typed_scalar_view(SfTag::Int, ty)?;
-                let location = view.location;
-                let invalid = || Error::InvalidScalar { ty, location };
-                // A source `!` was rejected above. Compose interpolation can
-                // add a synthetic one after the original tag has been checked.
-                let plain =
-                    view.style.is_plain() && matches!(view.tag, SfTag::None | SfTag::NonSpecific);
-                if !plain && view.tag != SfTag::Int {
-                    return Err(invalid());
+            crate::wrappers::NAME_OCTAL | crate::wrappers::NAME_HEX => {
+                let (prefix, radix, ty) = if n == crate::wrappers::NAME_OCTAL {
+                    ("0o", 8, "octal integer such as 0o700")
+                } else {
+                    ("0x", 16, "hexadecimal integer such as 0xff")
+                };
+                // Compose interpolation can replace the source tag. Check it first,
+                // then validate the spelling of the expanded value.
+                if let Some(Ev::Scalar {
+                    tag,
+                    style,
+                    location,
+                    ..
+                }) = self.ev.peek()?
+                {
+                    let plain = *tag == SfTag::None && style.is_plain();
+                    if !plain && *tag != SfTag::Int {
+                        return Err(Error::InvalidScalar {
+                            ty,
+                            location: *location,
+                        });
+                    }
                 }
-                let value = crate::parse_scalars::parse_yaml12_octal(&view.effective)
-                    .ok_or_else(invalid)?;
+                let view = self.take_scalar_view()?;
+                let location = view.location;
+                let value = parse_yaml12_prefixed(&view.effective, prefix, radix)
+                    .ok_or(Error::InvalidScalar { ty, location })?;
                 visitor
                     .visit_u128(value)
                     .map_err(|err: Error| err.with_location(location))

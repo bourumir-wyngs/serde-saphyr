@@ -1,4 +1,4 @@
-use serde_saphyr::Octal;
+use serde_saphyr::{Hex, Octal};
 #[cfg(feature = "deserialize")]
 use serde_saphyr::{from_str, from_str_with_options, options};
 #[cfg(feature = "serialize")]
@@ -6,13 +6,19 @@ use serde_saphyr::{to_string, to_string_with_options};
 
 #[cfg(feature = "serialize")]
 #[test]
-fn octal_is_a_plain_integer_even_when_strings_are_quoted() {
+fn prefixed_integers_stay_plain_even_when_strings_are_quoted() {
     let options = serde_saphyr::ser_options! { quote_all: true };
     let yaml = to_string_with_options(&Octal(0o700u32), options).unwrap();
     assert_eq!(yaml, "0o700\n");
     assert_eq!(to_string(&448u32).unwrap(), "448\n");
     assert_eq!(to_string(&Octal(0u8)).unwrap(), "0o0\n");
     assert!(to_string(&Octal(-1i32)).is_err());
+
+    let options = serde_saphyr::ser_options! { quote_all: true };
+    let yaml = to_string_with_options(&Hex(0xABu32), options).unwrap();
+    assert_eq!(yaml, "0xab\n");
+    assert_eq!(to_string(&Hex(0u8)).unwrap(), "0x0\n");
+    assert!(to_string(&Hex(-1i32)).is_err());
 }
 
 #[cfg(feature = "deserialize")]
@@ -69,19 +75,64 @@ fn accepts_octal_integers_and_checks_the_target_range() {
     assert!(from_str::<Octal<u128>>(&overflow).is_err());
 }
 
+#[cfg(feature = "deserialize")]
+#[test]
+fn hex_requires_lowercase_prefix_and_accepts_either_digit_case() {
+    assert_eq!(from_str::<Hex<u8>>("0x00aF").unwrap(), Hex(175));
+    assert_eq!(from_str::<Hex<i8>>("!!int '0x7F'").unwrap(), Hex(127));
+    assert!(from_str::<Hex<i8>>("0x80").is_err());
+    assert!(from_str::<Hex<u8>>("0x100").is_err());
+    let overflow = format!("{:#x}0", u128::MAX);
+    assert!(from_str::<Hex<u128>>(&overflow).is_err());
+
+    for input in [
+        "255",
+        "0o377",
+        "0XFF",
+        "0x",
+        "0xG",
+        "0xF_F",
+        "0x+1",
+        "+0xff",
+        "-0xff",
+        "'0xff'",
+        "!!str 0xff",
+        "! 0xff",
+        "!other 0xff",
+    ] {
+        let options = options! { coerce_quoted_scalars: true };
+        assert!(
+            from_str_with_options::<Hex<u32>>(input, options).is_err(),
+            "accepted {input:?}"
+        );
+    }
+}
+
 #[cfg(feature = "properties")]
 #[test]
-fn compose_expansions_still_require_octal() {
+fn compose_checks_the_source_tag_and_the_expanded_digits() {
     use serde_saphyr::PropertySyntax;
     use std::collections::HashMap;
 
-    let read = |mode: &str| {
-        let vars = HashMap::from([("MODE".to_owned(), mode.to_owned())]);
-        let opts = options! { property_syntax: PropertySyntax::DockerCompose };
-        from_str_with_options::<Octal<u32>>("$MODE", opts.with_properties(vars))
-    };
-    assert_eq!(read("0o755").unwrap(), Octal(0o755));
-    assert!(read("493").is_err());
+    for syntax in [
+        PropertySyntax::DockerCompose,
+        PropertySyntax::DockerComposeWithNulls,
+    ] {
+        let opts = |value: &str| {
+            let vars = HashMap::from([("N".to_owned(), value.to_owned())]);
+            let options = options! { property_syntax: syntax };
+            options.with_properties(vars)
+        };
+        let octal = |input, value| from_str_with_options::<Octal<u32>>(input, opts(value));
+        let hex = |input, value| from_str_with_options::<Hex<u32>>(input, opts(value));
+
+        assert_eq!(octal("$N", "0o755").unwrap(), Octal(0o755));
+        assert!(octal("$N", "493").is_err());
+        assert!(octal("!other $N", "0o755").is_err());
+        assert_eq!(hex("$N", "0xAf").unwrap(), Hex(0xaf));
+        assert!(hex("$N", "175").is_err());
+        assert!(hex("!other $N", "0xAf").is_err());
+    }
 }
 
 #[cfg(feature = "deserialize")]
@@ -133,6 +184,16 @@ mod round_trip {
         assert_eq!(flow.trim(), format!("{{{pair}}}"));
         assert_eq!(from_str::<Map>(&flow).unwrap(), map);
         assert!(from_str::<Map>("448: 0o644").is_err());
+    }
+
+    #[test]
+    fn hex_keys_and_octal_values_use_their_own_radix() {
+        type Map = BTreeMap<Hex<u128>, Octal<u16>>;
+        let map = Map::from([(Hex(u128::MAX), Octal(0o644))]);
+        let yaml = "{0xffffffffffffffffffffffffffffffff: 0o644}";
+        assert_eq!(from_str::<Map>(yaml).unwrap(), map);
+        assert_eq!(to_string(&FlowMap(&map)).unwrap().trim(), yaml);
+        assert!(from_str::<Map>("255: 0o644").is_err());
     }
 
     #[test]

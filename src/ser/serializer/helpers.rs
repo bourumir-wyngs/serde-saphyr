@@ -9,7 +9,7 @@ use super::super::{Error, NAME_NULLABLE_TILDE, Result};
 // Helpers for typed wrapper payloads
 // ------------------------------------------------------------
 
-/// Capture unsigned integers for octal scalars and anchor identities.
+/// Capture unsigned integers for prefixed scalars and anchor identities.
 /// Keep all 128 bits until the caller knows the required width.
 #[derive(Default)]
 pub(super) struct UnsignedCapture {
@@ -153,14 +153,14 @@ impl Serializer for &mut UnsignedCapture {
     }
 }
 impl UnsignedCapture {
-    pub(super) fn octal<T: Serialize + ?Sized>(value: &T) -> Result<u128> {
+    pub(super) fn integer<T: Serialize + ?Sized>(value: &T) -> Result<u128> {
         let mut capture = Self::default();
         value
             .serialize(&mut capture)
-            .map_err(|_| Error::unexpected("octal expects unsigned integer"))?;
+            .map_err(|_| Error::unexpected("expected an unsigned integer"))?;
         capture
             .v
-            .ok_or_else(|| Error::unexpected("missing octal integer"))
+            .ok_or_else(|| Error::unexpected("missing unsigned integer"))
     }
 
     pub(super) fn finish(self) -> Result<usize> {
@@ -607,7 +607,11 @@ impl<'a> Serializer for &'a mut KeyScalarSink<'a> {
             return Ok(());
         }
         if name == crate::wrappers::NAME_OCTAL {
-            write!(self.s, "{:#o}", UnsignedCapture::octal(value)?)?;
+            write!(self.s, "{:#o}", UnsignedCapture::integer(value)?)?;
+            return Ok(());
+        }
+        if name == crate::wrappers::NAME_HEX {
+            write!(self.s, "{:#x}", UnsignedCapture::integer(value)?)?;
             return Ok(());
         }
         // Treat newtype structs transparently. This allows common key wrappers like

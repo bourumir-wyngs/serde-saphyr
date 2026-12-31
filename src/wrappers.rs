@@ -11,6 +11,7 @@ pub struct FlowSeq<T>(pub T);
 pub struct FlowMap<T>(pub T);
 
 pub(crate) const NAME_OCTAL: &str = "__yaml_octal";
+pub(crate) const NAME_HEX: &str = "__yaml_hex";
 
 /// Read and write a nonnegative integer in YAML 1.2 octal notation.
 ///
@@ -38,6 +39,26 @@ pub(crate) const NAME_OCTAL: &str = "__yaml_octal";
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Octal<T>(pub T);
+
+/// Read and write a nonnegative integer in YAML 1.2 hexadecimal notation.
+///
+/// Like [`Octal`], this requires the indicated notation on input. The prefix
+/// must be `0x`, followed by one or more hexadecimal digits in either case.
+/// Output uses lowercase digits without leading zeros, as in `0xff`.
+///
+/// ```rust
+/// # #[cfg(all(feature = "serialize", feature = "deserialize"))]
+/// # {
+/// use serde_saphyr::{Hex, from_str, to_string};
+///
+/// let mask = from_str::<Hex<u16>>("0xFF").unwrap();
+/// assert_eq!(mask.0, 255);
+/// assert_eq!(to_string(&mask).unwrap(), "0xff\n");
+/// assert!(from_str::<Hex<u16>>("255").is_err());
+/// # }
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Hex<T>(pub T);
 
 /// Force a string value to be emitted in double-quoted style.
 ///
@@ -377,25 +398,37 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for FlowMap<T> {
 }
 
 #[cfg(feature = "deserialize")]
+struct IntegerVisitor<T>(&'static str, PhantomData<T>);
+
+#[cfg(feature = "deserialize")]
+impl<T: num_traits::PrimInt> Visitor<'_> for IntegerVisitor<T> {
+    type Value = T;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "a YAML {} integer", self.0)
+    }
+
+    fn visit_u128<E: de::Error>(self, value: u128) -> Result<T, E> {
+        num_traits::cast(value)
+            .ok_or_else(|| E::custom(format_args!("{} integer out of range", self.0)))
+    }
+}
+
+#[cfg(feature = "deserialize")]
 impl<'de, T: num_traits::PrimInt> Deserialize<'de> for Octal<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct OctalVisitor<T>(PhantomData<T>);
+        let visitor = IntegerVisitor("octal", PhantomData);
+        let value = deserializer.deserialize_newtype_struct(NAME_OCTAL, visitor)?;
+        Ok(Self(value))
+    }
+}
 
-        impl<T: num_traits::PrimInt> Visitor<'_> for OctalVisitor<T> {
-            type Value = Octal<T>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a YAML octal integer such as 0o700")
-            }
-
-            fn visit_u128<E: de::Error>(self, value: u128) -> Result<Self::Value, E> {
-                num_traits::cast(value)
-                    .map(Octal)
-                    .ok_or_else(|| E::custom("octal integer out of range"))
-            }
-        }
-
-        deserializer.deserialize_newtype_struct(NAME_OCTAL, OctalVisitor(PhantomData))
+#[cfg(feature = "deserialize")]
+impl<'de, T: num_traits::PrimInt> Deserialize<'de> for Hex<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let visitor = IntegerVisitor("hexadecimal", PhantomData);
+        let value = deserializer.deserialize_newtype_struct(NAME_HEX, visitor)?;
+        Ok(Self(value))
     }
 }
 

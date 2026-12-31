@@ -2145,59 +2145,13 @@ Serde-saphyr supports recursive structures, but Rust requires being very explici
 - Empty maps are serialized as {} and empty lists as [] by default.
 - Strings containing newlines and very long strings are serialized as appropriate block scalars, except when they contain characters that require escaping (such as carriage returns).
 - Indentation is configurable.
+- `Octal<T>` and `Hex<T>` write and require octal (`0o700`) and hexadecimal (`0xff`) notation, respectively.
 - The wrapper [SpaceAfter](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.SpaceAfter.html) adds an empty line after the wrapped value, useful for visually separating sections in the output YAML.
 - It is possible to request that all strings be **quoted** — using single quotes when no escape sequences are present, and double quotes otherwise. This is very explicit and unambiguous, but such YAML may be less readable for humans. Line wrapping is disabled in this mode.
 - YAML 1.1 booleans (`y`, `yes`, `on`, etc.) are normally quoted as both keys and values. If this is undesired (y is a coordinate), set `yaml_12` to true.
 - Set `no_lang_directive` to omit the `%YAML 1.2` directive. 
 
 These settings can be changed in [SerializerOptions](https://docs.rs/serde-saphyr/latest/serde_saphyr/ser/options/struct.SerializerOptions.html).
-
-#### Unix permissions in octal
-
-An ordinary `u32` can read `0o700`, but writing it back produces `448`. Unix
-permissions are clearest in octal because each digit shows the permissions for
-the owner, group or others. Use `Octal<T>` to write an unquoted octal integer
-and require that notation on input.
-
-```rust
-use serde::{Deserialize, Serialize};
-use serde_saphyr::{Octal, from_str, to_string};
-
-#[derive(Deserialize, Serialize)]
-struct Settings {
-    unix_socket_permissions: Octal<u32>,
-}
-
-let yaml = "unix_socket_permissions: 0o700\n";
-let settings: Settings = from_str(yaml).unwrap();
-assert_eq!(settings.unix_socket_permissions.0, 448);
-assert_eq!(to_string(&settings).unwrap(), yaml);
-```
-
-The YAML 1.2 spelling is `0o` followed by one or more digits from `0` to `7`.
-`Octal<T>` rejects decimal `448`, legacy `0700`, quoted strings, signs, separators
-and values outside the range of `T`. It writes zero as `0o0`.
-
-To keep reading existing decimal settings, leave the field as `Option<u32>`
-and apply the wrapper only when writing. This also preserves `None` as YAML null.
-
-```rust
-use serde::{Deserialize, Serialize, Serializer};
-use serde_saphyr::{Octal, from_str, to_string};
-
-#[derive(Deserialize, Serialize)]
-struct Settings {
-    #[serde(serialize_with = "write_mode")]
-    unix_socket_permissions: Option<u32>,
-}
-
-fn write_mode<S: Serializer>(mode: &Option<u32>, serializer: S) -> Result<S::Ok, S::Error> {
-    mode.map(Octal).serialize(serializer)
-}
-
-let settings: Settings = from_str("unix_socket_permissions: 448").unwrap();
-assert_eq!(to_string(&settings).unwrap(), "unix_socket_permissions: 0o700\n");
-```
 
 #### Keep long strings on one line
 
