@@ -4,7 +4,7 @@ mod helpers;
 #[doc(hidden)]
 pub use self::compound::{MapSer, SeqSer, StructVariantSer, TupleSer};
 
-use self::helpers::{StrCapture, scalar_key_to_string};
+use self::helpers::{StrCapture, UnsignedCapture, scalar_key_to_string};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use nohash_hasher::BuildNoHashHasher;
 use serde_core::ser::Error as _;
@@ -1114,6 +1114,16 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
         self.write_end_of_scalar()
     }
 
+    fn write_integer(&mut self, value: std::fmt::Arguments<'_>) -> Result<()> {
+        self.write_space_if_pending()?;
+        self.write_scalar_prefix_if_anchor()?;
+        if self.state.at_line_start {
+            self.write_indent(self.state.depth)?;
+        }
+        self.out.write_fmt(value)?;
+        self.write_end_of_scalar()
+    }
+
     fn serialize_double_quoted_scalar(&mut self, value: &str) -> Result<()> {
         self.write_space_if_pending()?;
         self.write_scalar_prefix_if_anchor()?;
@@ -1310,25 +1320,11 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
         self.serialize_i64(i64::from(v))
     }
     fn serialize_i64(self, v: i64) -> Result<()> {
-        self.write_space_if_pending()?;
-        self.write_scalar_prefix_if_anchor()?;
-        if self.state.at_line_start {
-            self.write_indent(self.state.depth)?;
-        }
-        write!(self.out, "{v}")?;
-        self.write_end_of_scalar()?;
-        Ok(())
+        self.write_integer(format_args!("{v}"))
     }
 
     fn serialize_i128(self, v: i128) -> Result<()> {
-        self.write_space_if_pending()?;
-        self.write_scalar_prefix_if_anchor()?;
-        if self.state.at_line_start {
-            self.write_indent(self.state.depth)?;
-        }
-        write!(self.out, "{v}")?;
-        self.write_end_of_scalar()?;
-        Ok(())
+        self.write_integer(format_args!("{v}"))
     }
 
     fn serialize_u8(self, v: u8) -> Result<()> {
@@ -1341,25 +1337,11 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
         self.serialize_u64(u64::from(v))
     }
     fn serialize_u64(self, v: u64) -> Result<()> {
-        self.write_space_if_pending()?;
-        self.write_scalar_prefix_if_anchor()?;
-        if self.state.at_line_start {
-            self.write_indent(self.state.depth)?;
-        }
-        write!(self.out, "{v}")?;
-        self.write_end_of_scalar()?;
-        Ok(())
+        self.write_integer(format_args!("{v}"))
     }
 
     fn serialize_u128(self, v: u128) -> Result<()> {
-        self.write_space_if_pending()?;
-        self.write_scalar_prefix_if_anchor()?;
-        if self.state.at_line_start {
-            self.write_indent(self.state.depth)?;
-        }
-        write!(self.out, "{v}")?;
-        self.write_end_of_scalar()?;
-        Ok(())
+        self.write_integer(format_args!("{v}"))
     }
 
     fn serialize_f32(self, v: f32) -> Result<()> {
@@ -1777,6 +1759,10 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
                     self.newline()?;
                 }
                 return result;
+            }
+            crate::wrappers::NAME_OCTAL => {
+                let n = UnsignedCapture::capture(value)?;
+                return self.write_integer(format_args!("{n:#o}"));
             }
             NAME_DOUBLE_QUOTED => {
                 let mut cap = StrCapture::default();

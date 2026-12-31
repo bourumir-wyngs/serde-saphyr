@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Integer formatting
+
+- Added `Octal<T>` to write and require YAML octal integers. This keeps Unix
+  permissions readable as `0o700` instead of `448`, as requested in
+  [Pueue #642](https://github.com/Nukesor/pueue/issues/642).
+
 ### Deserialization
 
 - Avoid allocating a temporary string for the internal marker each time

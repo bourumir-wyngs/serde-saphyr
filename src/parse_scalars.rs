@@ -65,6 +65,16 @@ pub(crate) fn parse_yaml11_bool(s: &str) -> Option<bool> {
     }
 }
 
+/// YAML 1.2 Core octal has a mandatory lowercase prefix and no digit separators.
+#[cfg(feature = "deserialize")]
+pub(crate) fn parse_yaml12_octal(s: &str) -> Option<u128> {
+    let digits = s.strip_prefix("0o")?;
+    if digits.contains('_') {
+        return None;
+    }
+    parse_digits_u128(digits, 8)
+}
+
 #[cfg(feature = "deserialize")]
 fn parse_digits_u128(digits: &str, radix: u32) -> Option<u128> {
     let mut val: u128 = 0;

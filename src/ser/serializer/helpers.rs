@@ -6,18 +6,16 @@ use super::super::zmij_format;
 use super::super::{Error, NAME_NULLABLE_TILDE, Result};
 
 // ------------------------------------------------------------
-// Helpers used for extracting ptr/bool inside tuple payloads
+// Helpers for typed wrapper payloads
 // ------------------------------------------------------------
 
-/// Minimal serializer that captures a numeric `usize` from a serialized field.
-///
-/// Used internally to read the raw pointer value encoded as the first field
-/// of our internal anchor tuple payloads.
+/// Capture unsigned integers for octal scalars and anchor identities.
+/// Keep all 128 bits until the caller knows the required width.
 #[derive(Default)]
-pub(super) struct UsizeCapture {
-    v: Option<usize>,
+pub(super) struct UnsignedCapture {
+    v: Option<u128>,
 }
-impl Serializer for &mut UsizeCapture {
+impl Serializer for &mut UnsignedCapture {
     type Ok = ();
     type Error = Error;
 
@@ -30,63 +28,59 @@ impl Serializer for &mut UsizeCapture {
     type SerializeStructVariant = ser::Impossible<(), Error>;
 
     fn serialize_i8(self, _v: i8) -> Result<()> {
-        ptr_unsigned_err()
+        unsigned_expected_err()
     }
     fn serialize_i16(self, _v: i16) -> Result<()> {
-        ptr_unsigned_err()
+        unsigned_expected_err()
     }
     fn serialize_i32(self, _v: i32) -> Result<()> {
-        ptr_unsigned_err()
+        unsigned_expected_err()
     }
     fn serialize_i64(self, _v: i64) -> Result<()> {
-        ptr_unsigned_err()
+        unsigned_expected_err()
     }
     fn serialize_u8(self, v: u8) -> Result<()> {
-        self.v = Some(v as usize);
-        Ok(())
+        self.serialize_u128(u128::from(v))
     }
     fn serialize_u16(self, v: u16) -> Result<()> {
-        self.v = Some(v as usize);
-        Ok(())
+        self.serialize_u128(u128::from(v))
     }
     fn serialize_u32(self, v: u32) -> Result<()> {
-        self.v = Some(v as usize);
-        Ok(())
+        self.serialize_u128(u128::from(v))
     }
     fn serialize_u64(self, v: u64) -> Result<()> {
-        self.v = Some(v as usize);
-        Ok(())
+        self.serialize_u128(u128::from(v))
     }
     fn serialize_u128(self, v: u128) -> Result<()> {
-        self.v = Some(v as usize);
+        self.v = Some(v);
         Ok(())
     }
     fn serialize_f32(self, _v: f32) -> Result<()> {
-        ptr_unsigned_err()
+        unsigned_expected_err()
     }
     fn serialize_f64(self, _v: f64) -> Result<()> {
-        ptr_unsigned_err()
+        unsigned_expected_err()
     }
     fn serialize_bool(self, _v: bool) -> Result<()> {
-        ptr_unsigned_err()
+        unsigned_expected_err()
     }
     fn serialize_char(self, _v: char) -> Result<()> {
-        Err(Error::unexpected("ptr expects number"))
+        unsigned_expected_err()
     }
     fn serialize_str(self, _v: &str) -> Result<()> {
-        Err(Error::unexpected("ptr expects number"))
+        unsigned_expected_err()
     }
     fn serialize_bytes(self, _v: &[u8]) -> Result<()> {
-        Err(Error::unexpected("ptr expects number"))
+        unsigned_expected_err()
     }
     fn serialize_none(self) -> Result<()> {
-        Err(Error::unexpected("ptr cannot be none"))
+        unsigned_expected_err()
     }
     fn serialize_some<T: ?Sized + Serialize>(self, _value: &T) -> Result<()> {
-        Err(Error::unexpected("ptr not option"))
+        unsigned_expected_err()
     }
     fn serialize_unit(self) -> Result<()> {
-        Err(Error::unexpected("ptr cannot be unit"))
+        unsigned_expected_err()
     }
     fn serialize_unit_struct(self, _name: &'static str) -> Result<()> {
         unexpected_e()
@@ -158,10 +152,16 @@ impl Serializer for &mut UsizeCapture {
         true
     }
 }
-impl UsizeCapture {
-    pub(super) fn finish(self) -> Result<usize> {
-        self.v
-            .ok_or_else(|| Error::unexpected("missing numeric ptr"))
+impl UnsignedCapture {
+    pub(super) fn capture<T: Serialize + ?Sized>(value: &T) -> Result<u128> {
+        let mut capture = Self::default();
+        value.serialize(&mut capture)?;
+        capture.v.ok_or_else(|| Error::unexpected("missing integer"))
+    }
+
+    pub(super) fn pointer<T: Serialize + ?Sized>(value: &T) -> Result<usize> {
+        usize::try_from(Self::capture(value)?)
+            .map_err(|_| Error::unexpected("anchor pointer out of range"))
     }
 }
 
@@ -601,6 +601,10 @@ impl<'a> Serializer for &'a mut KeyScalarSink<'a> {
             self.s.push('~');
             return Ok(());
         }
+        if name == crate::wrappers::NAME_OCTAL {
+            write!(self.s, "{:#o}", UnsignedCapture::capture(value)?)?;
+            return Ok(());
+        }
         // Treat newtype structs transparently. This allows common key wrappers like
         // `struct Key(String);` / `struct Id(u64);` to be emitted as scalar keys.
         value.serialize(self)
@@ -664,8 +668,8 @@ impl<'a> Serializer for &'a mut KeyScalarSink<'a> {
 }
 
 #[cold]
-fn ptr_unsigned_err() -> Result<()> {
-    Err(Error::unexpected("ptr expects unsigned integer"))
+fn unsigned_expected_err() -> Result<()> {
+    Err(Error::unexpected("unsigned integer expected"))
 }
 
 #[cold]
@@ -742,7 +746,7 @@ mod tests_internal {
 #[test]
 fn test_captures_coverage() {
     use serde::Serializer;
-    let mut u = UsizeCapture::default();
+    let mut u = UnsignedCapture::default();
     let _ = (&mut u).serialize_unit_struct("A");
     let _ = (&mut u).serialize_unit_variant("A", 0, "V");
     let _ = (&mut u).serialize_newtype_struct("A", &1);

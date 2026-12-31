@@ -10,6 +10,34 @@ pub struct FlowSeq<T>(pub T);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlowMap<T>(pub T);
 
+pub(crate) const NAME_OCTAL: &str = "__yaml_octal";
+
+/// Read and write a nonnegative integer in YAML 1.2 octal notation.
+///
+/// Ordinary integer fields can read `0o700` but write it as `448`. Unix permissions
+/// are easier to read in octal, where each digit describes one set of permissions.
+/// `Octal<T>` writes an unquoted integer with a lowercase `0o` prefix.
+///
+/// Input must be a YAML integer spelled `0o` followed by one or more digits from
+/// `0` to `7`. Decimal values, legacy octal, signs, separators and strings are
+/// rejected even when options relax ordinary integer parsing. The value must fit
+/// `T`. Use a directly deserialized field, since Serde buffering (for example
+/// in untagged enums) can discard the original spelling.
+///
+/// ```rust
+/// # #[cfg(all(feature = "serialize", feature = "deserialize"))]
+/// # {
+/// use serde_saphyr::{Octal, from_str, to_string};
+///
+/// let mode = from_str::<Octal<u32>>("0o700").unwrap();
+/// assert_eq!(mode.0, 448);
+/// assert_eq!(to_string(&mode).unwrap(), "0o700\n");
+/// assert!(from_str::<Octal<u32>>("448").is_err());
+/// # }
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Octal<T>(pub T);
+
 /// Force a string value to be emitted in double-quoted style.
 ///
 /// This wrapper is transparent during deserialization: the inner value is
@@ -344,6 +372,29 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for FlowSeq<T> {
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for FlowMap<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         T::deserialize(deserializer).map(FlowMap)
+    }
+}
+
+#[cfg(feature = "deserialize")]
+impl<'de, T: num_traits::PrimInt> Deserialize<'de> for Octal<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OctalVisitor<T>(PhantomData<T>);
+
+        impl<T: num_traits::PrimInt> Visitor<'_> for OctalVisitor<T> {
+            type Value = Octal<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a YAML octal integer such as 0o700")
+            }
+
+            fn visit_u128<E: de::Error>(self, value: u128) -> Result<Self::Value, E> {
+                num_traits::cast(value)
+                    .map(Octal)
+                    .ok_or_else(|| E::custom("octal integer out of range"))
+            }
+        }
+
+        deserializer.deserialize_newtype_struct(NAME_OCTAL, OctalVisitor(PhantomData))
     }
 }
 

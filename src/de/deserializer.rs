@@ -1833,6 +1833,23 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             #[cfg(feature = "comments")]
             "__yaml_commented" => commented_deser::deserialize_yaml_commented(self, visitor),
             "__yaml_tagged" => tagged_deser::deserialize_yaml_tagged(self, visitor),
+            crate::wrappers::NAME_OCTAL => {
+                // Check the spelling before integer conversion loses the radix.
+                let ty = "octal integer (expected 0o followed by digits 0-7)";
+                let view = self.take_typed_scalar_view(SfTag::Int, ty)?;
+                let location = view.location;
+                let invalid = || Error::InvalidScalar { ty, location };
+                // An explicit !!int can type quoted digits. Ordinary strings
+                // remain strings even when coerce_quoted_scalars is enabled.
+                if !(view.tag == SfTag::Int || view.tag == SfTag::None && view.style.is_plain()) {
+                    return Err(invalid());
+                }
+                let value = crate::parse_scalars::parse_yaml12_octal(&view.effective)
+                    .ok_or_else(invalid)?;
+                visitor
+                    .visit_u128(value)
+                    .map_err(|err: Error| err.with_location(location))
+            }
             // A second transparent wrapper would claim the very same event as
             // a recursive reference. Treat it as an ordinary newtype below,
             // including the depth check, and share the outer allocation.

@@ -2152,6 +2152,53 @@ Serde-saphyr supports recursive structures, but Rust requires being very explici
 
 These settings can be changed in [SerializerOptions](https://docs.rs/serde-saphyr/latest/serde_saphyr/ser/options/struct.SerializerOptions.html).
 
+#### Unix permissions in octal
+
+An ordinary `u32` can read `0o700`, but writing it back produces `448`. Unix
+permissions are clearest in octal because each digit shows the permissions for
+the owner, group or others. Use `Octal<T>` to write an unquoted octal integer
+and require that notation on input.
+
+```rust
+use serde::{Deserialize, Serialize};
+use serde_saphyr::{Octal, from_str, to_string};
+
+#[derive(Deserialize, Serialize)]
+struct Settings {
+    unix_socket_permissions: Octal<u32>,
+}
+
+let yaml = "unix_socket_permissions: 0o700\n";
+let settings: Settings = from_str(yaml).unwrap();
+assert_eq!(settings.unix_socket_permissions.0, 448);
+assert_eq!(to_string(&settings).unwrap(), yaml);
+```
+
+The YAML 1.2 spelling is `0o` followed by one or more digits from `0` to `7`.
+`Octal<T>` rejects decimal `448`, legacy `0700`, quoted strings, signs, separators
+and values outside the range of `T`. It writes zero as `0o0`.
+
+To keep reading existing decimal settings, leave the field as `Option<u32>`
+and apply the wrapper only when writing. This also preserves `None` as YAML null.
+
+```rust
+use serde::{Deserialize, Serialize, Serializer};
+use serde_saphyr::{Octal, from_str, to_string};
+
+#[derive(Deserialize, Serialize)]
+struct Settings {
+    #[serde(serialize_with = "write_mode")]
+    unix_socket_permissions: Option<u32>,
+}
+
+fn write_mode<S: Serializer>(mode: &Option<u32>, serializer: S) -> Result<S::Ok, S::Error> {
+    mode.map(Octal).serialize(serializer)
+}
+
+let settings: Settings = from_str("unix_socket_permissions: 448").unwrap();
+assert_eq!(to_string(&settings).unwrap(), "unix_socket_permissions: 0o700\n");
+```
+
 #### Keep long strings on one line
 
 Set `folded_wrap_chars` to `usize::MAX` to disable automatic folding of long
