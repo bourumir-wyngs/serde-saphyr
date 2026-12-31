@@ -104,7 +104,7 @@ regex = { version = ">= 1.5.5, < 2.0"}
 serde-transcode = "1.1" # we only use in tests
 serde_ignored = "0.1"
 serde_path_to_error = "0.1"
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 miette = { version = "7", features = ["fancy"] }
 tempfile = "3.27"
 rstest = { version = ">=0.26, <0.30" }

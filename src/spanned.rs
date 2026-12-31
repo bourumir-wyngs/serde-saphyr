@@ -422,6 +422,22 @@ mod tests {
     }
 
     #[test]
+    fn spanned_preserves_raw_json() {
+        use serde_json::value::RawValue;
+
+        // RawValue requests a newtype and receives its raw JSON via visit_map.
+        // Reconstructing the value would lose the spacing and exponent spelling.
+        let input = r#"{"n": 1.20e+03, "items": [ 1, 2 ]}"#;
+        let owned: Spanned<Box<RawValue>> = serde_json::from_str(input).unwrap();
+        assert_eq!(owned.value.get(), input);
+        assert_eq!(owned.referenced, Location::UNKNOWN);
+        assert_eq!(owned.defined, Location::UNKNOWN);
+
+        let borrowed: Spanned<&RawValue> = serde_json::from_str(input).unwrap();
+        assert!(std::ptr::eq(borrowed.value.get(), input));
+    }
+
+    #[test]
     fn deserialize_spanned_reads_plain_values_from_other_deserializers() {
         // A non-YAML deserializer retains its own typed integer support.
         let wide: Spanned<u128> = serde_json::from_str(&u128::MAX.to_string()).unwrap();

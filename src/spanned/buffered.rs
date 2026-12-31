@@ -359,7 +359,10 @@ impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for KeySeed<'_, S> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Replay, serde_replay};
+    use super::{Buffered, Replay, serde_replay};
+    use serde_core::de::value::Error;
+    use serde_core::de::{self, Visitor};
+    use std::cell::Cell;
 
     #[test]
     fn serde_replay_deserializers_are_recognized() {
@@ -385,5 +388,96 @@ mod tests {
         ] {
             assert_eq!(serde_replay(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn transparent_preserves_each_scalar_callback() {
+        // Accept only the requested callback. Serde's defaults can otherwise hide
+        // a missing method by widening numbers or dropping a borrow or ownership.
+        macro_rules! check {
+            ($method:ident, $ty:ty, $sample:expr) => {{
+                struct Exact;
+
+                impl Visitor<'static> for Exact {
+                    type Value = ();
+
+                    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        f.write_str(stringify!($method))
+                    }
+
+                    fn $method<E: de::Error>(self, actual: $ty) -> Result<(), E> {
+                        let expected: $ty = $sample;
+                        assert_eq!(actual, expected);
+                        Ok(())
+                    }
+                }
+
+                let exhausted = Cell::new(false);
+                let mut de = Buffered::new((), &exhausted);
+                let visitor = de.wrapper::<_, Error>(Exact).unwrap();
+                visitor.$method::<Error>($sample).unwrap();
+            }};
+        }
+
+        check!(visit_bool, bool, true);
+        check!(visit_char, char, 'λ');
+        check!(visit_i8, i8, i8::MIN);
+        check!(visit_i16, i16, i16::MIN);
+        check!(visit_i32, i32, i32::MIN);
+        check!(visit_i64, i64, i64::MIN);
+        check!(visit_i128, i128, i128::MIN);
+        check!(visit_u8, u8, u8::MAX);
+        check!(visit_u16, u16, u16::MAX);
+        check!(visit_u32, u32, u32::MAX);
+        check!(visit_u64, u64, u64::MAX);
+        check!(visit_u128, u128, u128::MAX);
+        check!(visit_f32, f32, 1.25);
+        check!(visit_f64, f64, -2.5);
+        check!(visit_str, &str, "temporary");
+        check!(visit_borrowed_str, &'static str, "borrowed");
+        check!(visit_string, String, String::from("owned"));
+        check!(visit_bytes, &[u8], b"\x00\xff");
+        check!(visit_borrowed_bytes, &'static [u8], b"\x80\x01");
+        check!(visit_byte_buf, Vec<u8>, vec![0, 255]);
+    }
+
+    #[test]
+    fn transparent_forwards_sequences_and_enums_from_newtypes() {
+        use serde_core::de::value::{EnumAccessDeserializer, SeqDeserializer, StrDeserializer};
+        use serde_core::de::{Deserializer, VariantAccess};
+
+        struct Payload;
+
+        impl<'de> Visitor<'de> for Payload {
+            type Value = ();
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a sequence or enum")
+            }
+
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                assert_eq!(seq.next_element::<u8>()?, Some(7));
+                assert_eq!(seq.next_element::<u8>()?, None);
+                Ok(())
+            }
+
+            fn visit_enum<A: de::EnumAccess<'de>>(self, data: A) -> Result<(), A::Error> {
+                let (name, variant) = data.variant::<String>()?;
+                assert_eq!(name, "Ready");
+                variant.unit_variant()
+            }
+        }
+
+        let exhausted = Cell::new(false);
+        let seq = SeqDeserializer::<_, Error>::new([7u8].into_iter());
+        Buffered::new(seq, &exhausted)
+            .deserialize_newtype_struct("List", Payload)
+            .unwrap();
+
+        let variant = StrDeserializer::<Error>::new("Ready");
+        let data = EnumAccessDeserializer::new(variant);
+        Buffered::new(data, &exhausted)
+            .deserialize_newtype_struct("State", Payload)
+            .unwrap();
     }
 }
