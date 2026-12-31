@@ -448,6 +448,14 @@ mod tests {
     }
 
     #[test]
+    fn spanned_preserves_json_i128_extremes() {
+        for value in [i128::MIN, i128::MAX] {
+            let signed: Spanned<i128> = serde_json::from_str(&value.to_string()).unwrap();
+            assert_eq!(signed.value, value);
+        }
+    }
+
+    #[test]
     fn deserialize_spanned_reads_plain_values_from_other_deserializers() {
         // A non-YAML deserializer retains its own typed integer support.
         let wide: Spanned<u128> = serde_json::from_str(&u128::MAX.to_string()).unwrap();

@@ -390,6 +390,55 @@ mod tests {
         }
     }
 
+    /// Report a type mismatch using the visitor supplied by the caller.
+    #[derive(Clone, Copy)]
+    struct RejectingFormat {
+        human_readable: bool,
+    }
+
+    impl<'de> de::Deserializer<'de> for RejectingFormat {
+        type Error = Error;
+
+        fn is_human_readable(&self) -> bool {
+            self.human_readable
+        }
+
+        fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+            Err(de::Error::invalid_type(de::Unexpected::Unit, &visitor))
+        }
+
+        serde_core::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    #[test]
+    fn buffered_forwards_is_human_readable() {
+        use serde_core::de::Deserializer;
+
+        let exhausted = Cell::new(false);
+        for human_readable in [false, true] {
+            let format = RejectingFormat { human_readable };
+            let buffered = Buffered::new(format, &exhausted);
+            assert_eq!(buffered.is_human_readable(), human_readable);
+        }
+    }
+
+    #[test]
+    fn transparent_forwards_expecting_in_type_errors() {
+        use serde_core::de::Deserialize;
+
+        let format = RejectingFormat {
+            human_readable: true,
+        };
+        // deserialize_option wraps the original visitor in Transparent.
+        let plain = Option::<u16>::deserialize(format).unwrap_err();
+        let buffered = super::deserialize::<Option<u16>, _>(format).unwrap_err();
+        assert_eq!(buffered.to_string(), plain.to_string());
+    }
+
     #[test]
     fn transparent_preserves_each_scalar_callback() {
         // Check the callback as well as the payload. Serde's defaults can widen
