@@ -1841,8 +1841,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 let invalid = || Error::InvalidScalar { ty, location };
                 // A source `!` was rejected above. Compose interpolation can
                 // add a synthetic one after the original tag has been checked.
-                let plain = view.style.is_plain()
-                    && matches!(view.tag, SfTag::None | SfTag::NonSpecific);
+                let plain =
+                    view.style.is_plain() && matches!(view.tag, SfTag::None | SfTag::NonSpecific);
                 if !plain && view.tag != SfTag::Int {
                     return Err(invalid());
                 }
