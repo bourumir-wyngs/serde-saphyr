@@ -28,6 +28,11 @@
   like [Bevy #27069](https://github.com/bevyengine/bevy/pull/27069), where
   an unquoted backtick in a title left CI reporting only the file name.
 
+### YAML serialization
+
+- Added `quote_scalar` to quote and escape a single string value in hand-formatted
+  YAML, as in [Bear’s configuration renderer](https://github.com/rizsotto/Bear/blob/22e4e50f117f1777719bff7531dceb0cd7d2b355/crates/bear/src/config/render.rs#L171-L187).
+
 ## 3.2.0
 
 ### Deserialization

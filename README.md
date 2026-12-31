@@ -2152,6 +2152,21 @@ Serde-saphyr supports recursive structures, but Rust requires being very explici
 
 These settings can be changed in [SerializerOptions](https://docs.rs/serde-saphyr/latest/serde_saphyr/ser/options/struct.SerializerOptions.html).
 
+#### Quote a single string value
+
+Use `quote_scalar` when you control the YAML layout and want to insert a
+string into a block or flow collection. It borrows plain values, quotes
+ambiguous strings and escapes line breaks. It adds no trailing newline.
+Use it for values only, and leave a space before a trailing comment.
+
+```rust
+use serde_saphyr::quote_scalar;
+
+let tools = ["gcc", "@cc", ".nan", "a,b"].map(quote_scalar);
+let yaml = format!("exclude: [{}]  # tools", tools.join(", "));
+assert_eq!(yaml, r#"exclude: [gcc, "@cc", ".nan", "a,b"]  # tools"#);
+```
+
 #### Keep long strings on one line
 
 Set `folded_wrap_chars` to `usize::MAX` to disable automatic folding of long
