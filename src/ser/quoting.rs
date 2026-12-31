@@ -1,5 +1,34 @@
 use crate::parse_scalars::parse_yaml11_bool;
+use std::borrow::Cow;
 use std::fmt::{self, Write};
+
+/// Render a string as one inline YAML value in a block or flow collection.
+///
+/// Uses the default serializer's quoting rules for flow values, including
+/// YAML 1.1 compatibility. Returns a borrowed string when plain text is safe
+/// and an owned, double-quoted string otherwise. Line breaks are escaped
+/// and no trailing newline is added.
+///
+/// Use this for values only. Mapping keys have different quoting rules.
+/// Leave a space before any trailing comment.
+///
+/// ```rust
+/// use serde_saphyr::quote_scalar;
+///
+/// let yaml = format!("exclude: [gcc, {}]  # tools", quote_scalar(".nan"));
+/// assert_eq!(yaml, r#"exclude: [gcc, ".nan"]  # tools"#);
+/// ```
+pub fn quote_scalar(value: &str) -> Cow<'_, str> {
+    if is_plain_value_safe(value, false, true) {
+        return Cow::Borrowed(value);
+    }
+
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    escape_double_quoted(value, &mut out).expect("writing to a String cannot fail");
+    out.push('"');
+    Cow::Owned(out)
+}
 
 /// Check numeric syntax without constructing a value: overflow and resolver errors
 /// must not turn a serialized string into a number or an unreadable document.
