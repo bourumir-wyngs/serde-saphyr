@@ -46,6 +46,7 @@ fn requires_yaml_octal_even_with_permissive_options() {
         "|-\n  0o7\n",
         "!!str 0o7",
         "! 0o7",
+        "!other 0o7",
         "!!int 7",
     ] {
         let options = options! { legacy_octal_numbers: true, coerce_quoted_scalars: true };
@@ -66,6 +67,21 @@ fn accepts_octal_integers_and_checks_the_target_range() {
     assert!(from_str::<Octal<u8>>("0o400").is_err());
     let overflow = format!("{:#o}0", u128::MAX);
     assert!(from_str::<Octal<u128>>(&overflow).is_err());
+}
+
+#[cfg(feature = "properties")]
+#[test]
+fn compose_expansions_still_require_octal() {
+    use serde_saphyr::PropertySyntax;
+    use std::collections::HashMap;
+
+    let read = |mode: &str| {
+        let vars = HashMap::from([("MODE".to_owned(), mode.to_owned())]);
+        let opts = options! { property_syntax: PropertySyntax::DockerCompose };
+        from_str_with_options::<Octal<u32>>("$MODE", opts.with_properties(vars))
+    };
+    assert_eq!(read("0o755").unwrap(), Octal(0o755));
+    assert!(read("493").is_err());
 }
 
 #[cfg(feature = "deserialize")]

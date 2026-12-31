@@ -156,7 +156,9 @@ impl UnsignedCapture {
     pub(super) fn capture<T: Serialize + ?Sized>(value: &T) -> Result<u128> {
         let mut capture = Self::default();
         value.serialize(&mut capture)?;
-        capture.v.ok_or_else(|| Error::unexpected("missing integer"))
+        capture
+            .v
+            .ok_or_else(|| Error::unexpected("missing integer"))
     }
 
     pub(super) fn pointer<T: Serialize + ?Sized>(value: &T) -> Result<usize> {

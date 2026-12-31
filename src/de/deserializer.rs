@@ -1839,9 +1839,11 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 let view = self.take_typed_scalar_view(SfTag::Int, ty)?;
                 let location = view.location;
                 let invalid = || Error::InvalidScalar { ty, location };
-                // An explicit !!int can type quoted digits. Ordinary strings
-                // remain strings even when coerce_quoted_scalars is enabled.
-                if !(view.tag == SfTag::Int || view.tag == SfTag::None && view.style.is_plain()) {
+                // A source `!` was rejected above. Compose interpolation can
+                // add a synthetic one after the original tag has been checked.
+                let plain = view.style.is_plain()
+                    && matches!(view.tag, SfTag::None | SfTag::NonSpecific);
+                if !plain && view.tag != SfTag::Int {
                     return Err(invalid());
                 }
                 let value = crate::parse_scalars::parse_yaml12_octal(&view.effective)

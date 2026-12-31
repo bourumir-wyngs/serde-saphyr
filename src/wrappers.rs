@@ -20,9 +20,10 @@ pub(crate) const NAME_OCTAL: &str = "__yaml_octal";
 ///
 /// Input must be a YAML integer spelled `0o` followed by one or more digits from
 /// `0` to `7`. Decimal values, legacy octal, signs, separators and strings are
-/// rejected even when options relax ordinary integer parsing. The value must fit
-/// `T`. Use a directly deserialized field, since Serde buffering (for example
-/// in untagged enums) can discard the original spelling.
+/// rejected even when options relax ordinary integer parsing. An explicit
+/// `!!int` tag allows quoted octal digits, as in `!!int '0o700'`.
+/// The value must fit `T`. Use a directly deserialized field, since Serde
+/// buffering in untagged enums or flattened fields can discard the spelling.
 ///
 /// ```rust
 /// # #[cfg(all(feature = "serialize", feature = "deserialize"))]
