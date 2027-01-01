@@ -4,7 +4,7 @@ use serde_core::ser::{
 };
 use std::fmt::Write;
 
-use super::helpers::{BoolCapture, StrCapture, UsizeCapture, scalar_key_to_string};
+use super::helpers::{BoolCapture, StrCapture, UnsignedCapture, scalar_key_to_string};
 use super::{AnchorId, YamlSerializer};
 #[cfg(feature = "comments")]
 use crate::ser::options::CommentPosition;
@@ -297,7 +297,7 @@ impl<W: Write> SpecialTupleSer<'_, '_, W> {
                 match self.idx {
                     0 => {
                         // capture ptr, decide define vs alias
-                        let mut cap = UsizeCapture::default();
+                        let mut cap = UnsignedCapture::default();
                         value.serialize(&mut cap)?;
                         let ptr = cap.finish()?;
                         let (id, fresh) = self.ser.alloc_nested_anchor_for(ptr)?;
@@ -323,7 +323,7 @@ impl<W: Write> SpecialTupleSer<'_, '_, W> {
             TupleKind::AnchorWeak => {
                 match self.idx {
                     0 => {
-                        let mut cap = UsizeCapture::default();
+                        let mut cap = UnsignedCapture::default();
                         value.serialize(&mut cap)?;
                         let ptr = cap.finish()?;
                         self.weak_anchor_ptr = ptr;

@@ -92,6 +92,9 @@ jobs:
           cargo fetch --locked
           cargo fetch --locked --manifest-path fuzz/Cargo.toml
 
+      - name: Test integer wrappers with only serialization enabled
+        run: cargo test --locked --offline --no-default-features --features serialize --test radix_wrappers
+
       - name: Test validating readers without robotics
         run: cargo test --locked --offline --no-default-features --features garde,validator --test reader_errors
 
