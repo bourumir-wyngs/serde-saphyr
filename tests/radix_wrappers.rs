@@ -51,6 +51,12 @@ fn both_wrappers_read_ordinary_integer_spellings() {
     ] {
         check_input(input, Options::default(), Some(448));
     }
+    for input in ["!!int '0o7 '", "!!int |\n  0o7\n"] {
+        let n = from_str::<u32>(input).unwrap();
+        assert_eq!(n, 7);
+        assert_eq!(from_str::<Octal<u32>>(input).unwrap(), Octal(n));
+        assert_eq!(from_str::<Hex<u32>>(input).unwrap(), Hex(n));
+    }
     for input in [
         "0o",
         "0o8",
@@ -155,6 +161,10 @@ fn compose_checks_the_source_tag_and_the_expanded_digits() {
         let octal = |input, value| from_str_with_options::<Octal<u32>>(input, opts(value));
         let hex = |input, value| from_str_with_options::<Hex<u32>>(input, opts(value));
 
+        let n = from_str_with_options::<u32>("$N", opts("0o7\n")).unwrap();
+        assert_eq!(n, 7);
+        assert_eq!(octal("$N", "0o7\n").unwrap(), Octal(n));
+        assert_eq!(hex("$N", "0o7\n").unwrap(), Hex(n));
         assert_eq!(octal("$N", "0o755").unwrap(), Octal(0o755));
         assert_eq!(octal("$N", "493").unwrap(), Octal(493));
         assert_eq!(octal("!other $N", "0o755").unwrap(), Octal(0o755));
