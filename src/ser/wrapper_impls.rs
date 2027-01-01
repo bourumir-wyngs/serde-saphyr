@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "comments")]
 use crate::Commented;
+use crate::wrappers::RadixInteger;
 use crate::{
     ArcAnchor, ArcRecursion, ArcRecursive, ArcWeakAnchor, DoubleQuoted, FlowMap, FlowSeq, Hex,
     NullableTilde, Octal, RcAnchor, RcRecursion, RcRecursive, RcWeakAnchor, SingleQuoted,
@@ -181,27 +182,24 @@ impl<T: Serialize> Serialize for SpaceAfter<T> {
 
 /// Return the result of serializing `value` with `s` using the wrapper's `name`.
 /// Use decimal for negative values so YAML 1.2 Core readers recognize integers.
-fn serialize_prefixed<S: Serializer, T: num_traits::PrimInt>(
+fn serialize_prefixed<S: Serializer, T: RadixInteger>(
     s: S,
     name: &'static str,
     value: T,
 ) -> Result<S::Ok, S::Error> {
-    if let Some(n) = value.to_u128() {
-        s.serialize_newtype_struct(name, &n)
-    } else if let Some(n) = value.to_i128() {
-        s.serialize_i128(n)
-    } else {
-        Err(ser::Error::custom("integer out of range"))
+    match TryInto::<u128>::try_into(value) {
+        Ok(n) => s.serialize_newtype_struct(name, &n),
+        Err(_) => value.serialize(s),
     }
 }
 
-impl<T: num_traits::PrimInt> Serialize for Octal<T> {
+impl<T: RadixInteger> Serialize for Octal<T> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         serialize_prefixed(s, crate::wrappers::NAME_OCTAL, self.0)
     }
 }
 
-impl<T: num_traits::PrimInt> Serialize for Hex<T> {
+impl<T: RadixInteger> Serialize for Hex<T> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         serialize_prefixed(s, crate::wrappers::NAME_HEX, self.0)
     }

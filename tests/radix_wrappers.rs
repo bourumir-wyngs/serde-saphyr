@@ -186,6 +186,20 @@ mod round_trip {
     use super::*;
 
     #[test]
+    fn all_primitive_integers_round_trip() {
+        macro_rules! check {
+            ($($ty:ty),+) => {
+                $(
+                    let pair = (Octal(<$ty>::MAX), Hex(<$ty>::MIN));
+                    let yaml = to_string(&pair).unwrap();
+                    assert_eq!(from_str::<(Octal<$ty>, Hex<$ty>)>(&yaml).unwrap(), pair);
+                )+
+            };
+        }
+        check!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize);
+    }
+
+    #[test]
     fn tagged_integers_preserve_the_tag_and_radix() {
         let mode = Tagged(Octal(0o700u32), Some("!mode".into()));
         let yaml = to_string(&mode).unwrap();

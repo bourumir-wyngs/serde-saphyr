@@ -15,7 +15,17 @@ pub(crate) const NAME_OCTAL: &str = "__yaml_octal";
 #[cfg(feature = "serialize")]
 pub(crate) const NAME_HEX: &str = "__yaml_hex";
 
-/// Write a nonnegative integer in octal, for example `0o700` for Unix permissions.
+// Keep the set of supported types closed without exposing a numeric dependency.
+pub(crate) trait RadixInteger: Copy + TryInto<u128> + serde_core::Serialize {}
+
+macro_rules! impl_radix_integer {
+    ($($ty:ty),+) => {
+        $(impl RadixInteger for $ty {})+
+    };
+}
+impl_radix_integer!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize);
+
+/// Write a primitive integer in octal, for example `0o700` for Unix permissions.
 ///
 /// Reads exactly like `T`, including decimal and hexadecimal input. Enable
 /// `legacy_octal_numbers` to read `0700` as octal. Negative values are
@@ -35,7 +45,7 @@ pub(crate) const NAME_HEX: &str = "__yaml_hex";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Octal<T>(pub T);
 
-/// Write a nonnegative integer in lowercase hexadecimal, for example `0xff`.
+/// Write a primitive integer in lowercase hexadecimal, for example `0xff`.
 ///
 /// Like [`Octal`], this reads exactly like `T` and writes negative values
 /// in decimal. Use `Tagged<Hex<T>>` to preserve the tag in `!mask 0xff`.
@@ -391,14 +401,14 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for FlowMap<T> {
 }
 
 #[cfg(feature = "deserialize")]
-impl<'de, T: num_traits::PrimInt + Deserialize<'de>> Deserialize<'de> for Octal<T> {
+impl<'de, T: RadixInteger + Deserialize<'de>> Deserialize<'de> for Octal<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         T::deserialize(deserializer).map(Self)
     }
 }
 
 #[cfg(feature = "deserialize")]
-impl<'de, T: num_traits::PrimInt + Deserialize<'de>> Deserialize<'de> for Hex<T> {
+impl<'de, T: RadixInteger + Deserialize<'de>> Deserialize<'de> for Hex<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         T::deserialize(deserializer).map(Self)
     }
