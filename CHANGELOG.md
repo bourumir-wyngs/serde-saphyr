@@ -11,6 +11,8 @@
 
 ### Deserialization
 
+- Applications that parse only strings or UTF-8 slices can now omit Granit's
+  reader scanner from the linked binary when `include` is disabled.
 - Fixed `Spanned<T>` rejecting numeric, borrowed or compound map keys, options
   and newtypes in flattened fields and untagged or internally tagged enums.
   A flattened `Spanned<Struct>` no longer duplicates fields in later maps.

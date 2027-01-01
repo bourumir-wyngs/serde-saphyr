@@ -53,7 +53,45 @@ use std::rc::Rc;
 type StreamParser<'a> = BaseParser<'a>;
 
 #[cfg(not(feature = "include"))]
-type StreamParser<'a> = granit_parser::Parser<'a, ReaderInput<'a>>;
+type ReaderParser<'a> = BaseParser<'a, ReaderInput<'a>>;
+
+#[cfg(not(feature = "include"))]
+type ReaderRecovery<'a> = fn(&mut ReaderParser<'a>) -> Result<bool, ScanError>;
+
+/// Bind reader operations when constructing a reader. Direct calls from
+/// the shared event loop (including error recovery) would keep Granit's entire
+/// reader scanner linked even in applications that only parse strings.
+/// The string path stays direct and the reader still lives inline.
+#[cfg(not(feature = "include"))]
+struct StreamParser<'a> {
+    inner: ReaderParser<'a>,
+    next_event: fn(&mut ReaderParser<'a>) -> Option<granit_parser::ParseResult<'a>>,
+    recover: Option<ReaderRecovery<'a>>,
+}
+
+#[cfg(not(feature = "include"))]
+impl<'a> StreamParser<'a> {
+    // Bind the method here, outside the generic reader constructor, so the
+    // parser is instantiated in this crate even for downstream reader types.
+    fn new(input: ReaderInput<'a>, options: granit_parser::Options) -> Self {
+        Self {
+            inner: ReaderParser::with_options(input, options),
+            next_event: ReaderParser::next_event,
+            recover: None,
+        }
+    }
+
+    fn next(&mut self) -> Option<granit_parser::ParseResult<'a>> {
+        (self.next_event)(&mut self.inner)
+    }
+
+    fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
+        match self.recover {
+            Some(recover) => recover(&mut self.inner),
+            None => Ok(false),
+        }
+    }
+}
 
 /// This is enough to hold a single scalar, which is a common case in YAML anchors.
 const SMALLVECT_INLINE: usize = 8;
@@ -218,7 +256,7 @@ enum TagContextFrame {
 }
 
 /// Handle input polymorphism
-pub(crate) enum GranitParser<'a> {
+enum GranitParser<'a> {
     #[cfg(feature = "include")]
     StringParser(BaseParser<'a>),
 
@@ -514,7 +552,7 @@ impl<'a> LiveEvents<'a> {
             resolver,
         );
         #[cfg(not(feature = "include"))]
-        let parser = granit_parser::Parser::with_options(input, parser_options);
+        let parser = StreamParser::new(input, parser_options);
         Self {
             stream_state: StreamState::Reading,
             skip_null_documents: options.skip_null_documents,
@@ -1971,6 +2009,15 @@ impl LiveEvents<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Only iterators can resume after an error. Keep recovery out of binaries
+    /// that only use single-document readers. Include stacks handle it directly.
+    pub(crate) fn enable_reader_recovery(&mut self) {
+        #[cfg(not(feature = "include"))]
+        if let GranitParser::StreamParser(parser) = &mut self.parser {
+            parser.recover = Some(ReaderParser::proceed_next_document);
+        }
     }
 
     /// Position a streaming iterator at its next document. Recovery is deferred until the

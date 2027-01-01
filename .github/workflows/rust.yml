@@ -35,6 +35,35 @@ jobs:
           EOF
           cargo test --manifest-path "$dir/Cargo.toml" --test replay
 
+      - name: Check reader isolation in linked executables
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/serde-compat"
+          mkdir -p src/bin
+          cat > src/bin/strings.rs <<'EOF'
+          fn main() {
+              let mut docs = serde_saphyr::iter_from_str::<u32>("@invalid\n---\n7\n");
+              assert!(docs.next().unwrap().is_err());
+              assert_eq!(docs.next().unwrap().unwrap(), 7);
+          }
+          EOF
+          cat > src/bin/reader.rs <<'EOF'
+          fn main() {
+              assert_eq!(serde_saphyr::from_reader::<_, u32>("7".as_bytes()).unwrap(), 7);
+          }
+          EOF
+          cargo build --release --bins
+          # Check the reader as a positive control for the symbol pattern.
+          for bin in strings reader; do
+            "target/release/$bin"
+            nm -C "target/release/$bin" | grep -v drop_in_place > "$bin.symbols"
+          done
+          grep -q 'granit_parser.*scanner.*ChunkedChars' reader.symbols
+          if grep 'granit_parser.*scanner.*ChunkedChars' strings.symbols; then
+            echo "String-only iteration linked the reader scanner"
+            exit 1
+          fi
+
   clippy:
     runs-on: ubuntu-latest
     steps:
