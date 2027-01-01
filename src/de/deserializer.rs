@@ -2076,77 +2076,10 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         })
     }
 
-    /// Deserialize a YAML mapping into a Serde map/struct field stream.
-    ///
-    /// Flow: We expose a `MapAccess` implementation (`MA`) that:
-    /// - Captures key/value nodes (able to replay them),
-    /// - Applies duplicate-key policy,
-    /// - Expands YAML merge keys (`<<`) in the correct precedence order.
-    ///
-    /// Caller: Serde field visitors for maps and for Rust structs
-    /// (which Serde also requests via `deserialize_map`).
-    fn deserialize_map<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        if let Some(locations) = self.take_empty_collection()? {
-            let _guards = Self::mapping_location_guards(locations);
-            struct EmptyMap {
-                location: Location,
-            }
-            impl<'de> de::MapAccess<'de> for EmptyMap {
-                type Error = Error;
-
-                fn next_key_seed<K>(&mut self, _seed: K) -> Result<Option<K::Value>, Error>
-                where
-                    K: de::DeserializeSeed<'de>,
-                {
-                    clear_ended_mapping_start();
-                    Ok(None)
-                }
-
-                fn next_value_seed<V>(&mut self, _seed: V) -> Result<V::Value, Error>
-                where
-                    V: de::DeserializeSeed<'de>,
-                {
-                    Err(Error::ValueRequestedBeforeKey {
-                        location: self.location,
-                    })
-                }
-            }
-            return visitor.visit_map(EmptyMap {
-                location: locations.defined_location,
-            });
-        }
-        let map_location = match self.ev.peek()? {
-            Some(ev) => ev.location(),
-            None => self.ev.last_location(),
-        };
-        let map_reference_location = self.ev.reference_location();
-        let child_cfg = self.cfg.enter_container(map_location)?;
-        let struct_mode = matches!(self.map_kind, MapKind::Struct);
-        let mut map_start_comments = Vec::new();
-        let tag_entry = match &mut self.map_kind {
-            MapKind::Tagged(name) => {
-                self.ev.strip_peeked_node_tag()?;
-                Some(TagEntry {
-                    name: Some(std::mem::take(name)),
-                    location: map_location,
-                    in_key: self.in_key,
-                })
-            }
-            _ => {
-                // Separator comments belong to the map itself. Leading comments
-                // inside the map belong to its first key, including on an alias.
-                self.pending_value_separator_comments.clear();
-                map_start_comments = std::mem::take(&mut self.pending_value_comments);
-                map_start_comments.extend(self.ev.take_leading_comments_for_next_node()?);
-                self.expect_map_start()?;
-                None
-            }
-        };
-        let _guards = Self::mapping_location_guards(Locations {
-            reference_location: map_reference_location,
-            defined_location: map_location,
-        });
-
+    /// Share mapping setup across Serde visitors. Both explicit mappings and
+    /// implicit empty collections use the same `MapAccess` type, so each struct
+    /// needs only one specialization of its generated `visit_map` method.
+    fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         fn collect_last_wins_entries<'de>(
             ev: &mut dyn Events<'de>,
             mut first_key_comments: Vec<Cow<'de, str>>,
@@ -2280,8 +2213,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             }
         }
 
-        /// Streaming `MapAccess` over the underlying `Events`.
-        struct MA<'de, 'e> {
+        /// Stream entries, apply the duplicate policy and replay merged values.
+        struct MapState<'de, 'e> {
             ev: &'e mut dyn Events<'de>,
             cfg: Cfg,
             struct_mode: bool,
@@ -2313,7 +2246,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             pending_first_key_comments: Vec<Cow<'de, str>>,
         }
 
-        impl<'de> MA<'de, '_> {
+        impl<'de> MapState<'de, '_> {
             /// Skip exactly one YAML node (scalar/sequence/mapping) in the live stream.
             ///
             /// Used by:
@@ -2486,7 +2419,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     );
                 }
 
-                if de::MapAccess::next_key::<de::IgnoredAny>(self)?.is_some() {
+                let mut slot = SeedSlot::new(std::marker::PhantomData::<de::IgnoredAny>);
+                self.visit_next_key(&mut slot)?;
+                if slot.value.is_some() {
                     return Err(
                         Error::unexpected("mapping end").with_location(self.ev.last_location())
                     );
@@ -2726,12 +2661,146 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             }
         }
 
-        impl<'de> de::MapAccess<'de> for MA<'de, '_> {
+        /// An empty stream or an omitted scalar has no entries or closing event.
+        /// Keep its location for diagnostics without starting a map reader.
+        struct Mapping<'de, 'e> {
+            // Fields drop in order. Restore the depth and the last key's
+            // fallback before restoring the enclosing mapping's locations.
+            _depth: Option<Depth>,
+            active: Option<MapState<'de, 'e>>,
+            start_location: Location,
+            _guards: (MissingFieldLocationGuard, MappingStartGuard),
+        }
+
+        impl<'de, 'e> Mapping<'de, 'e> {
+            /// Keep the mapping guards active during buffering, visiting and the final end check.
+            fn start(mut de: YamlDeserializer<'de, 'e>) -> Result<Self, Error> {
+                if let Some(locations) = de.take_empty_collection()? {
+                    return Ok(Self {
+                        _depth: None,
+                        active: None,
+                        start_location: locations.defined_location,
+                        _guards: YamlDeserializer::mapping_location_guards(locations),
+                    });
+                }
+                let map_location = match de.ev.peek()? {
+                    Some(ev) => ev.location(),
+                    None => de.ev.last_location(),
+                };
+                let map_reference_location = de.ev.reference_location();
+                let child_cfg = de.cfg.enter_container(map_location)?;
+                let struct_mode = matches!(de.map_kind, MapKind::Struct);
+                let mut map_start_comments = Vec::new();
+                let tag_entry = match &mut de.map_kind {
+                    MapKind::Tagged(name) => {
+                        de.ev.strip_peeked_node_tag()?;
+                        Some(TagEntry {
+                            name: Some(std::mem::take(name)),
+                            location: map_location,
+                            in_key: de.in_key,
+                        })
+                    }
+                    _ => {
+                        // Separator comments belong to the map itself. Leading comments
+                        // inside the map belong to its first key, including on an alias.
+                        de.pending_value_separator_comments.clear();
+                        map_start_comments = std::mem::take(&mut de.pending_value_comments);
+                        map_start_comments.extend(de.ev.take_leading_comments_for_next_node()?);
+                        de.expect_map_start()?;
+                        None
+                    }
+                };
+                let guards = YamlDeserializer::mapping_location_guards(Locations {
+                    reference_location: map_reference_location,
+                    defined_location: map_location,
+                });
+
+                let tagged = tag_entry.is_some();
+                let (pending, pending_first_key_comments, live_done) =
+                    if struct_mode && matches!(de.cfg.dup_policy, DuplicateKeyPolicy::LastWins) {
+                        (
+                            collect_last_wins_entries(
+                                de.ev,
+                                map_start_comments,
+                                de.cfg,
+                                None,
+                                &HashMap::new(),
+                                VecDeque::new(),
+                            )?,
+                            Vec::new(),
+                            true,
+                        )
+                    } else {
+                        (VecDeque::new(), map_start_comments, tagged)
+                    };
+
+                let access = MapState {
+                    ev: de.ev,
+                    cfg: child_cfg,
+                    struct_mode,
+                    have_key: false,
+                    tag_entry,
+
+                    fallback_guard: None,
+
+                    #[cfg(feature = "path_map")]
+                    path_recorder: de.path_recorder,
+                    #[cfg(feature = "path_map")]
+                    pending_path_segment: None,
+                    #[cfg(feature = "path_map")]
+                    synthetic_key: matches!(de.map_kind, MapKind::Tagged(_) | MapKind::BufferedTag),
+
+                    seen: if !tagged && remembers_seen_keys(&child_cfg) {
+                        HashMap::with_capacity(8)
+                    } else {
+                        HashMap::new()
+                    },
+                    pending,
+                    merge_stack: VecDeque::new(),
+                    flushing_merges: false,
+                    live_done,
+                    pending_value: None,
+                    pending_field_comments: de.pending_comments,
+                    pending_value_separator_comments: de.pending_value_separator_comments,
+                    pending_value_comments: de.pending_value_comments,
+                    pending_first_key_comments,
+                };
+
+                Ok(Self {
+                    _depth: Some(Depth::enter(child_cfg.depth)),
+                    active: Some(access),
+                    start_location: map_location,
+                    _guards: guards,
+                })
+            }
+
+            fn visit_next_key(&mut self, seed: &mut dyn MapSeed<'de>) -> Result<(), Error> {
+                match self.active.as_mut() {
+                    Some(map) => map.visit_next_key(seed),
+                    None => {
+                        clear_ended_mapping_start();
+                        Ok(())
+                    }
+                }
+            }
+
+            fn visit_next_value(&mut self, seed: &mut dyn MapSeed<'de>) -> Result<(), Error> {
+                match self.active.as_mut() {
+                    Some(map) => map.visit_next_value(seed),
+                    None => Err(Error::ValueRequestedBeforeKey {
+                        location: self.start_location,
+                    }),
+                }
+            }
+        }
+
+        impl<'de> de::MapAccess<'de> for Mapping<'de, '_> {
             type Error = Error;
 
             fn size_hint(&self) -> Option<usize> {
-                (self.live_done && self.pending.is_empty())
-                    .then(|| usize::from(self.tag_entry.as_ref().is_some_and(|e| e.name.is_some())))
+                let map = self.active.as_ref()?;
+                (map.live_done && map.pending.is_empty())
+                    .then(|| usize::from(map.tag_entry.as_ref().is_some_and(|e| e.name.is_some())))
             }
 
             fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Error>
@@ -2753,62 +2822,11 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             }
         }
 
-        let tagged = tag_entry.is_some();
-        let (pending, pending_first_key_comments, live_done) =
-            if struct_mode && matches!(self.cfg.dup_policy, DuplicateKeyPolicy::LastWins) {
-                (
-                    collect_last_wins_entries(
-                        self.ev,
-                        map_start_comments,
-                        self.cfg,
-                        None,
-                        &HashMap::new(),
-                        VecDeque::new(),
-                    )?,
-                    Vec::new(),
-                    true,
-                )
-            } else {
-                (VecDeque::new(), map_start_comments, tagged)
-            };
-
-        #[cfg(feature = "path_map")]
-        let path_recorder = self.path_recorder;
-
-        let mut access = MA {
-            ev: self.ev,
-            cfg: child_cfg,
-            struct_mode,
-            have_key: false,
-            tag_entry,
-
-            fallback_guard: None,
-
-            #[cfg(feature = "path_map")]
-            path_recorder,
-            #[cfg(feature = "path_map")]
-            pending_path_segment: None,
-            #[cfg(feature = "path_map")]
-            synthetic_key: matches!(self.map_kind, MapKind::Tagged(_) | MapKind::BufferedTag),
-
-            seen: if !tagged && remembers_seen_keys(&child_cfg) {
-                HashMap::with_capacity(8)
-            } else {
-                HashMap::new()
-            },
-            pending,
-            merge_stack: VecDeque::new(),
-            flushing_merges: false,
-            live_done,
-            pending_value: None,
-            pending_field_comments: self.pending_comments,
-            pending_value_separator_comments: self.pending_value_separator_comments,
-            pending_value_comments: self.pending_value_comments,
-            pending_first_key_comments,
-        };
-        let _depth = Depth::enter(child_cfg.depth);
-        let result = visitor.visit_map(&mut access)?;
-        access.finish()?;
+        let mut map = Mapping::start(self)?;
+        let result = visitor.visit_map(&mut map)?;
+        if let Some(access) = &mut map.active {
+            access.finish()?;
+        }
         Ok(result)
     }
 
