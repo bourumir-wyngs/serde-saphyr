@@ -1159,16 +1159,6 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         self.take_scalar_view()
     }
 
-    /// Read a numeric or boolean scalar, respecting its YAML tag and style.
-    fn take_typed_scalar(
-        &mut self,
-        expected: SfTag,
-        ty: &'static str,
-    ) -> Result<(Cow<'de, str>, SfTag, Location), Error> {
-        let view = self.take_typed_scalar_view(expected, ty)?;
-        Ok((view.effective, view.tag, view.location))
-    }
-
     /// Parse a direct `f32` or `f64` scalar, enforcing the configured float policy.
     fn parse_typed_float<T>(&mut self) -> Result<T, Error>
     where
@@ -1587,6 +1577,22 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
     }
 }
 
+// Keep the target type in the diagnostic in sync with the parser and visitor.
+macro_rules! deserialize_integer {
+    ($method:ident, $visit:ident, $ty:ty, $parse:ident) => {
+        fn $method<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Error> {
+            let view = self.take_typed_scalar_view(SfTag::Int, stringify!($ty))?;
+            let value = $parse::<$ty>(
+                &view.effective,
+                stringify!($ty),
+                view.location,
+                self.cfg.numeric_syntax(),
+            )?;
+            visitor.$visit(value)
+        }
+    };
+}
+
 impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     type Error = Error;
 
@@ -1684,71 +1690,20 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// Caller: Serde when target expects `bool`.
     /// Flow: scalar text → `Visitor::visit_bool`.
     fn deserialize_bool<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        let (s, _tag, location) = self.take_typed_scalar(SfTag::Bool, "boolean")?;
-        visitor.visit_bool(self.parse_typed_bool(&s, location)?)
+        let view = self.take_typed_scalar_view(SfTag::Bool, "boolean")?;
+        visitor.visit_bool(self.parse_typed_bool(&view.effective, view.location)?)
     }
 
-    /// Parse a signed 8-bit integer.
-    fn deserialize_i8<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        let (s, _tag, location) = self.take_typed_scalar(SfTag::Int, "i8")?;
-        let v: i8 = parse_int_signed(s.as_ref(), "i8", location, self.cfg.numeric_syntax())?;
-        visitor.visit_i8(v)
-    }
-    /// Parse a signed 16-bit integer.
-    fn deserialize_i16<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        let (s, _tag, location) = self.take_typed_scalar(SfTag::Int, "i16")?;
-        let v: i16 = parse_int_signed(s.as_ref(), "i16", location, self.cfg.numeric_syntax())?;
-        visitor.visit_i16(v)
-    }
-    /// Parse a signed 32-bit integer.
-    fn deserialize_i32<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        let (s, _tag, location) = self.take_typed_scalar(SfTag::Int, "i32")?;
-        let v: i32 = parse_int_signed(s.as_ref(), "i32", location, self.cfg.numeric_syntax())?;
-        visitor.visit_i32(v)
-    }
-    /// Parse a signed 64-bit integer.
-    fn deserialize_i64<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        let (s, _tag, location) = self.take_typed_scalar(SfTag::Int, "i64")?;
-        let v: i64 = parse_int_signed(s.as_ref(), "i64", location, self.cfg.numeric_syntax())?;
-        visitor.visit_i64(v)
-    }
-    /// Parse a signed 128-bit integer.
-    fn deserialize_i128<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        let (s, _tag, location) = self.take_typed_scalar(SfTag::Int, "i128")?;
-        let v: i128 = parse_int_signed(s.as_ref(), "i128", location, self.cfg.numeric_syntax())?;
-        visitor.visit_i128(v)
-    }
-
-    /// Parse an unsigned 8-bit integer.
-    fn deserialize_u8<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        let (s, _tag, location) = self.take_typed_scalar(SfTag::Int, "u8")?;
-        let v: u8 = parse_int_unsigned(s.as_ref(), "u8", location, self.cfg.numeric_syntax())?;
-        visitor.visit_u8(v)
-    }
-    /// Parse an unsigned 16-bit integer.
-    fn deserialize_u16<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        let (s, _tag, location) = self.take_typed_scalar(SfTag::Int, "u16")?;
-        let v: u16 = parse_int_unsigned(s.as_ref(), "u16", location, self.cfg.numeric_syntax())?;
-        visitor.visit_u16(v)
-    }
-    /// Parse an unsigned 32-bit integer.
-    fn deserialize_u32<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        let (s, _tag, location) = self.take_typed_scalar(SfTag::Int, "u32")?;
-        let v: u32 = parse_int_unsigned(s.as_ref(), "u32", location, self.cfg.numeric_syntax())?;
-        visitor.visit_u32(v)
-    }
-    /// Parse an unsigned 64-bit integer.
-    fn deserialize_u64<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        let (s, _tag, location) = self.take_typed_scalar(SfTag::Int, "u64")?;
-        let v: u64 = parse_int_unsigned(s.as_ref(), "u64", location, self.cfg.numeric_syntax())?;
-        visitor.visit_u64(v)
-    }
-    /// Parse an unsigned 128-bit integer.
-    fn deserialize_u128<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        let (s, _tag, location) = self.take_typed_scalar(SfTag::Int, "u128")?;
-        let v: u128 = parse_int_unsigned(s.as_ref(), "u128", location, self.cfg.numeric_syntax())?;
-        visitor.visit_u128(v)
-    }
+    deserialize_integer!(deserialize_i8, visit_i8, i8, parse_int_signed);
+    deserialize_integer!(deserialize_i16, visit_i16, i16, parse_int_signed);
+    deserialize_integer!(deserialize_i32, visit_i32, i32, parse_int_signed);
+    deserialize_integer!(deserialize_i64, visit_i64, i64, parse_int_signed);
+    deserialize_integer!(deserialize_i128, visit_i128, i128, parse_int_signed);
+    deserialize_integer!(deserialize_u8, visit_u8, u8, parse_int_unsigned);
+    deserialize_integer!(deserialize_u16, visit_u16, u16, parse_int_unsigned);
+    deserialize_integer!(deserialize_u32, visit_u32, u32, parse_int_unsigned);
+    deserialize_integer!(deserialize_u64, visit_u64, u64, parse_int_unsigned);
+    deserialize_integer!(deserialize_u128, visit_u128, u128, parse_int_unsigned);
 
     /// Parse a 32-bit float (supports YAML 1.2 `+.inf`, `-.inf`, `.nan`).
     fn deserialize_f32<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
