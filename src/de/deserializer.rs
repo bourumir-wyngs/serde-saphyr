@@ -1005,20 +1005,17 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         Ok(None)
     }
 
-    /// Deserialize a child using `seed`, attaching its alias use and definition
-    /// locations to visitor errors. Return lookahead errors to the caller too,
-    /// so it can pop the child's path even if property expansion fails.
-    fn deserialize_subtree_seed<T>(
+    /// Visit a child, attaching its alias use and definition locations to visitor
+    /// errors. Return lookahead errors too, so the caller can pop the child's
+    /// path even if property expansion fails.
+    fn visit_subtree<T>(
         mut self,
-        seed: T,
+        visit: impl FnOnce(Self) -> Result<T, Error>,
         alias_reference_location: Option<Location>,
         defined_location: Location,
-    ) -> Result<T::Value, Error>
-    where
-        T: de::DeserializeSeed<'de>,
-    {
+    ) -> Result<T, Error> {
         let redaction_ctx = self.peek_scalar_redaction_ctx()?;
-        with_subtree_redaction(redaction_ctx, || seed.deserialize(self)).map_err(|e| {
+        with_subtree_redaction(redaction_ctx, || visit(self)).map_err(|e| {
             attach_alias_locations_if_missing(e, alias_reference_location, defined_location)
         })
     }
@@ -2016,8 +2013,11 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     de.path_recorder = Some(recorder);
                 }
 
-                let result =
-                    de.deserialize_subtree_seed(seed, alias_reference_location, defined_location);
+                let result = de.visit_subtree(
+                    |de| seed.deserialize(de),
+                    alias_reference_location,
+                    defined_location,
+                );
 
                 #[cfg(feature = "path_map")]
                 if let Some(recorder) = self.path_recorder.as_deref_mut() {
@@ -2242,6 +2242,44 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             })
         }
 
+        /// A map supplies its own deserializer to a seed chosen by the visitor.
+        /// Keep just this one method in the vtable. A `dyn FnMut` also emits
+        /// an unused `FnOnce` shim for each distinct field or value type.
+        trait MapSeed<'de> {
+            fn deserialize(&mut self, de: YamlDeserializer<'de, '_>) -> Result<(), Error>;
+        }
+
+        /// Keep the seed and its typed result on the caller's stack. A skipped
+        /// key leaves the seed available, and end-of-map leaves the result empty.
+        struct SeedSlot<'de, S: de::DeserializeSeed<'de>> {
+            seed: Option<S>,
+            value: Option<S::Value>,
+        }
+
+        impl<'de, S: de::DeserializeSeed<'de>> SeedSlot<'de, S> {
+            fn new(seed: S) -> Self {
+                Self {
+                    seed: Some(seed),
+                    value: None,
+                }
+            }
+        }
+
+        impl<'de, S: de::DeserializeSeed<'de>> MapSeed<'de> for SeedSlot<'de, S> {
+            fn deserialize(&mut self, de: YamlDeserializer<'de, '_>) -> Result<(), Error> {
+                let Some(seed) = self.seed.take() else {
+                    let location = de.ev.reference_location();
+                    return Err(if de.in_key {
+                        Error::InternalSeedReusedForMapKey { location }
+                    } else {
+                        Error::ValueRequestedBeforeKey { location }
+                    });
+                };
+                self.value = Some(seed.deserialize(de)?);
+                Ok(())
+            }
+        }
+
         /// Streaming `MapAccess` over the underlying `Events`.
         struct MA<'de, 'e> {
             ev: &'e mut dyn Events<'de>,
@@ -2325,13 +2363,13 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 Ok(())
             }
 
-            /// Replay a captured key into `visit`. Return false for a suppressed
+            /// Replay a captured key into `seed`. Return false for a suppressed
             /// duplicate so the caller can discard its live or buffered value
             /// without consuming the seed.
             fn visit_recorded_key(
                 &mut self,
                 key: &mut KeyNode<'de>,
-                visit: &mut dyn FnMut(YamlDeserializer<'de, '_>) -> Result<(), Error>,
+                seed: &mut dyn MapSeed<'de>,
             ) -> Result<bool, Error> {
                 let location = key.location();
                 let mut key_empty_map_node = false;
@@ -2401,7 +2439,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     key_empty_map_node,
                     ..YamlDeserializer::new(&mut replay, self.cfg)
                 };
-                visit(de).map_err(|e| {
+                seed.deserialize(de).map_err(|e| {
                     if e.location().is_none() {
                         e.with_location(location)
                     } else {
@@ -2457,13 +2495,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 Ok(())
             }
 
-            /// Call `visit` once for the next visible key, or leave it untouched at
-            /// the end of the map. Erasing the callback here shares the entire
-            /// selection loop across Serde's per-struct field seeds.
-            fn visit_next_key(
-                &mut self,
-                visit: &mut dyn FnMut(YamlDeserializer<'de, '_>) -> Result<(), Error>,
-            ) -> Result<(), Error> {
+            /// Consume `seed` once for the next visible key, or leave it untouched
+            /// at the end of the map. All field seeds share this selection loop.
+            fn visit_next_key(&mut self, seed: &mut dyn MapSeed<'de>) -> Result<(), Error> {
                 clear_ended_mapping_start();
                 if let Some(entry) = self.tag_entry.as_mut()
                     && let Some(tag) = entry.name.take()
@@ -2475,7 +2509,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         events: RecordedEvents::from_event(event, self.ev.node_origin()),
                         location,
                     };
-                    self.visit_recorded_key(&mut key, visit)?;
+                    self.visit_recorded_key(&mut key, seed)?;
                     return Ok(());
                 }
 
@@ -2489,7 +2523,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             value_separator_comments,
                             value_comments,
                         } = entry;
-                        if !self.visit_recorded_key(&mut key, visit)? {
+                        if !self.visit_recorded_key(&mut key, seed)? {
                             self.validate_skipped_node(&value)?;
                             continue;
                         }
@@ -2586,7 +2620,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                                 continue;
                             }
 
-                            if !self.visit_recorded_key(&mut key_node, visit)? {
+                            if !self.visit_recorded_key(&mut key_node, seed)? {
                                 self.skip_one_node()?;
                                 continue;
                             }
@@ -2599,39 +2633,11 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     }
                 }
             }
-        }
 
-        impl<'de> de::MapAccess<'de> for MA<'de, '_> {
-            type Error = Error;
-
-            fn size_hint(&self) -> Option<usize> {
-                (self.live_done && self.pending.is_empty())
-                    .then(|| usize::from(self.tag_entry.as_ref().is_some_and(|e| e.name.is_some())))
-            }
-
-            fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Error>
-            where
-                K: de::DeserializeSeed<'de>,
-            {
-                let mut seed = Some(seed);
-                let mut key = None;
-                self.visit_next_key(&mut |de| {
-                    let Some(seed) = seed.take() else {
-                        return Err(Error::InternalSeedReusedForMapKey {
-                            location: de.ev.reference_location(),
-                        });
-                    };
-                    key = Some(seed.deserialize(de)?);
-                    Ok(())
-                })?;
-                Ok(key)
-            }
-
-            /// Provide the value corresponding to the most recently yielded key.
-            fn next_value_seed<Vv>(&mut self, seed: Vv) -> Result<Vv::Value, Error>
-            where
-                Vv: de::DeserializeSeed<'de>,
-            {
+            /// Visit the value of the last delivered key exactly once. Keep the
+            /// replay buffer and path recorder here so all value seeds share
+            /// the same stream setup, location handling and cleanup.
+            fn visit_next_value(&mut self, seed: &mut dyn MapSeed<'de>) -> Result<(), Error> {
                 if !self.have_key {
                     return Err(Error::ValueRequestedBeforeKey {
                         location: self.ev.last_location(),
@@ -2647,136 +2653,103 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     std::mem::take(&mut self.pending_value_separator_comments);
                 let mut value_comments = std::mem::take(&mut self.pending_value_comments);
 
-                if let Some(events) = self.pending_value.take() {
-                    let (events, fallback_reference_location) = *events;
-                    // Each captured node retains its own origin. Fixing the reference to
-                    // the outer value would mistake ordinary descendants for aliases.
-                    let mut replay = ReplayEvents::new(
-                        events,
-                        #[cfg(feature = "properties")]
-                        self.ev.property_interpolation().clone(),
-                    );
-
-                    // Definition-site location: where the node is defined in the YAML.
-                    // For aliases, this will point at the anchor definition.
-                    let defined_location = match replay.peek()? {
-                        Some(ev) => ev.location(),
-                        None => replay.last_location(),
-                    };
-                    let alias_reference_location = replay.alias_reference_location();
-                    #[cfg(feature = "path_map")]
-                    let reference_location = if defined_location == Location::UNKNOWN {
-                        fallback_reference_location
+                let mut replay;
+                let (events, in_key, replay_location): (&mut dyn Events<'de>, _, _) =
+                    if let Some(buffered) = self.pending_value.take() {
+                        let (events, fallback) = *buffered;
+                        // Keep each node's own origin. The outer reference is only
+                        // a fallback for replayed values with no definition site.
+                        replay = ReplayEvents::new(
+                            events,
+                            #[cfg(feature = "properties")]
+                            self.ev.property_interpolation().clone(),
+                        );
+                        (&mut replay, false, Some(fallback))
                     } else {
-                        replay.reference_location()
-                    };
-                    #[cfg(not(feature = "path_map"))]
-                    let _ = fallback_reference_location;
-
-                    #[cfg(feature = "path_map")]
-                    {
-                        if let (Some(seg), Some(recorder)) =
-                            (pending_segment, self.path_recorder.as_deref_mut())
-                        {
-                            recorder.push(
-                                seg.segment,
-                                Some(Locations {
-                                    reference_location,
-                                    defined_location,
-                                }),
-                                seg.key,
-                            );
-
-                            let mut de = YamlDeserializer::new_with_path_recorder(
-                                &mut replay,
-                                self.cfg,
-                                recorder,
-                            );
-                            de.pending_comments = field_comments;
-                            de.pending_value_separator_comments = value_separator_comments;
-                            de.pending_value_comments = value_comments;
-                            let res = de.deserialize_subtree_seed(
-                                seed,
-                                alias_reference_location,
-                                defined_location,
-                            );
-                            recorder.pop();
-                            return res;
-                        }
-                    }
-
-                    let mut de = YamlDeserializer::new(&mut replay, self.cfg);
-                    de.pending_comments = field_comments;
-                    de.pending_value_separator_comments = value_separator_comments;
-                    de.pending_value_comments = value_comments;
-                    de.deserialize_subtree_seed(seed, alias_reference_location, defined_location)
-                } else {
-                    let in_key = if let Some(entry) = &self.tag_entry {
-                        // The synthetic tag key consumed no YAML event. The payload still
-                        // owns its leading comments, and there is no mapping separator.
-                        entry.in_key
-                    } else {
-                        value_separator_comments
-                            .extend(self.ev.take_separator_comments_before_mapping_value()?);
-                        value_comments.extend(self.ev.take_leading_comments_for_next_node()?);
-                        false
+                        let in_key = if let Some(entry) = &self.tag_entry {
+                            // A synthetic tag consumes no YAML event. Its payload
+                            // owns its leading comments and has no separator.
+                            entry.in_key
+                        } else {
+                            value_separator_comments
+                                .extend(self.ev.take_separator_comments_before_mapping_value()?);
+                            value_comments.extend(self.ev.take_leading_comments_for_next_node()?);
+                            false
+                        };
+                        (&mut *self.ev, in_key, None)
                     };
 
-                    // Live stream: get both locations for potential alias error reporting.
-                    let defined_location = match self.ev.peek()? {
-                        Some(ev) => ev.location(),
-                        None => self.ev.last_location(),
+                let defined_location = match events.peek()? {
+                    Some(ev) => ev.location(),
+                    None => events.last_location(),
+                };
+                let alias_reference_location = events.alias_reference_location();
+                let mut de = YamlDeserializer::new(events, self.cfg);
+                de.in_key = in_key;
+                de.pending_comments = field_comments;
+                de.pending_value_separator_comments = value_separator_comments;
+                de.pending_value_comments = value_comments;
+                let visit = |de| seed.deserialize(de);
+
+                #[cfg(feature = "path_map")]
+                if let (Some(seg), Some(recorder)) =
+                    (pending_segment, self.path_recorder.as_deref_mut())
+                {
+                    let reference_location = match replay_location {
+                        Some(fallback) if defined_location == Location::UNKNOWN => fallback,
+                        _ => de.ev.reference_location(),
                     };
-
-                    #[cfg(feature = "path_map")]
-                    let reference_location = self.ev.reference_location();
-                    let alias_reference_location = self.ev.alias_reference_location();
-
-                    #[cfg(feature = "path_map")]
-                    {
-                        if let (Some(seg), Some(recorder)) =
-                            (pending_segment, self.path_recorder.as_deref_mut())
-                        {
-                            recorder.push(
-                                seg.segment,
-                                Some(Locations {
-                                    reference_location,
-                                    defined_location,
-                                }),
-                                seg.key,
-                            );
-
-                            let mut de = YamlDeserializer::new_with_path_recorder(
-                                self.ev, self.cfg, recorder,
-                            );
-                            de.in_key = in_key;
-                            de.pending_comments = field_comments;
-                            de.pending_value_separator_comments = value_separator_comments;
-                            de.pending_value_comments = value_comments;
-                            let res = de.deserialize_subtree_seed(
-                                seed,
-                                alias_reference_location,
-                                defined_location,
-                            );
-                            recorder.pop();
-                            return res;
-                        }
-                    }
-
-                    let mut de = YamlDeserializer::new(self.ev, self.cfg);
-                    de.in_key = in_key;
-                    de.pending_comments = field_comments;
-                    de.pending_value_separator_comments = value_separator_comments;
-                    de.pending_value_comments = value_comments;
-                    let redaction_ctx = de.peek_scalar_redaction_ctx()?;
-                    with_scalar_redaction(redaction_ctx, || seed.deserialize(de)).map_err(|e| {
-                        attach_alias_locations_if_missing(
-                            e,
-                            alias_reference_location,
+                    recorder.push(
+                        seg.segment,
+                        Some(Locations {
+                            reference_location,
                             defined_location,
-                        )
-                    })
+                        }),
+                        seg.key,
+                    );
+                    de.path_recorder = Some(recorder);
+                    let result =
+                        de.visit_subtree(visit, alias_reference_location, defined_location);
+                    recorder.pop();
+                    return result;
                 }
+
+                // Replayed values get a subtree scope even without a path.
+                // Untracked live scalars contribute to the enclosing scope.
+                if replay_location.is_some() {
+                    return de.visit_subtree(visit, alias_reference_location, defined_location);
+                }
+                let redaction_ctx = de.peek_scalar_redaction_ctx()?;
+                with_scalar_redaction(redaction_ctx, || seed.deserialize(de)).map_err(|e| {
+                    attach_alias_locations_if_missing(e, alias_reference_location, defined_location)
+                })
+            }
+        }
+
+        impl<'de> de::MapAccess<'de> for MA<'de, '_> {
+            type Error = Error;
+
+            fn size_hint(&self) -> Option<usize> {
+                (self.live_done && self.pending.is_empty())
+                    .then(|| usize::from(self.tag_entry.as_ref().is_some_and(|e| e.name.is_some())))
+            }
+
+            fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Error>
+            where
+                K: de::DeserializeSeed<'de>,
+            {
+                let mut slot = SeedSlot::new(seed);
+                self.visit_next_key(&mut slot)?;
+                Ok(slot.value)
+            }
+
+            fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Error>
+            where
+                V: de::DeserializeSeed<'de>,
+            {
+                let mut slot = SeedSlot::new(seed);
+                self.visit_next_value(&mut slot)?;
+                slot.value.ok_or_else(|| Error::unexpected("mapping value"))
             }
         }
 

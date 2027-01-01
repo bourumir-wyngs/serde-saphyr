@@ -105,6 +105,44 @@ fn tagged_integer_keeps_its_yaml_spelling_and_child_paths() {
 }
 
 #[test]
+fn rejected_value_restores_the_parent_path_before_the_next_key() {
+    use serde::de::{Deserializer, MapAccess, Visitor};
+    use std::num::NonZeroU8;
+
+    struct RetryValue;
+
+    impl<'de> Visitor<'de> for RetryValue {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a mapping with two integer entries")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            assert_eq!(map.next_key::<u8>()?, Some(1));
+            // NonZeroU8 consumes the scalar before rejecting it. The failed
+            // seed must leave neither an active key nor an active child path.
+            assert!(map.next_value::<NonZeroU8>().is_err());
+            assert!(map.next_value::<u8>().is_err());
+            assert_eq!(map.next_entry::<u8, u8>()?, Some((2, 7)));
+            Ok(())
+        }
+    }
+
+    // Integer keys force buffering under LastWins. Error reads them live.
+    for policy in [DuplicateKeyPolicy::Error, DuplicateKeyPolicy::LastWins] {
+        let options = options! { duplicate_keys: policy };
+        let ((), paths) = with_deserializer_from_str_with_options("1: 0\n2: 7\n", options, |de| {
+            de.with_path_map(|de| de.deserialize_map(RetryValue))
+        })
+        .unwrap();
+        let second = paths.locations_exact(&PathKey::from("2")).unwrap();
+        assert_eq!(coordinates(second.defined_location), (2, 4));
+        assert!(!paths.contains_exact(&PathKey::from("1").join_key("2")));
+    }
+}
+
+#[test]
 fn distinct_tags_can_share_one_text_path() {
     #[derive(Deserialize, Eq, Ord, PartialEq, PartialOrd)]
     enum Key {
