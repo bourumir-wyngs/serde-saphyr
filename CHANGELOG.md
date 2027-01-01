@@ -42,6 +42,8 @@
 
 - Added `quote_scalar` to quote and escape a single string value in hand-formatted
   YAML, as in [Bear’s configuration renderer](https://github.com/rizsotto/Bear/blob/22e4e50f117f1777719bff7531dceb0cd7d2b355/crates/bear/src/config/render.rs#L171-L187).
+- Fixed `indent_step: 1` indenting the next value written with the same `Serializer`
+  after a list containing a map.
 
 ## 3.2.0
 

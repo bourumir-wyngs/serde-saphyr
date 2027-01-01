@@ -257,6 +257,25 @@ fn successful_tagged_value_does_not_tag_next_value_on_serializer_reuse() {
     assert_eq!(output, "!expected first\nsecond\n");
 }
 
+// With `indent_step: 1` a map in a list starts on its own line, one level below the dash. That
+// depth belongs to the map only.
+#[test]
+fn map_in_list_does_not_indent_next_value_on_serializer_reuse() {
+    let mut output = String::new();
+    let options = serde_saphyr::ser_options! { indent_step: 1 };
+    let mut serializer = serde_saphyr::Serializer::with_options(&mut output, options).unwrap();
+
+    let map = BTreeMap::from([("k", 1)]);
+    vec![&map].serialize(&mut serializer).unwrap();
+    // The tag is written at the depth of the map too.
+    vec![Tagged(&map, Some("!item".to_owned()))]
+        .serialize(&mut serializer)
+        .unwrap();
+    vec!["next"].serialize(&mut serializer).unwrap();
+
+    assert_eq!(output, "- \n k: 1\n- \n !item\n k: 1\n- next\n");
+}
+
 #[test]
 fn string_with_options_propagates_a_value_error() {
     let err =
