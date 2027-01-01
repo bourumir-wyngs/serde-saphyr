@@ -9,6 +9,20 @@ struct BorrowedStr<'a> {
 }
 
 #[test]
+fn decoded_field_names_and_owned_values_allow_borrowing_a_sibling() {
+    #[derive(Deserialize)]
+    struct Endpoint<'a> {
+        host: &'a str,
+        name: String,
+    }
+
+    let yaml = "name: !!binary d2Vi\n\"ho\\x73t\": localhost\n";
+    let endpoint: Endpoint<'_> = serde_saphyr::from_str(yaml).unwrap();
+    assert_eq!(endpoint.host, "localhost");
+    assert_eq!(endpoint.name, "web");
+}
+
+#[test]
 fn borrowed_str_respects_no_schema_quoting_rules() {
     let yaml = "s: true\n";
     let opts = serde_saphyr::options! { no_schema: true };

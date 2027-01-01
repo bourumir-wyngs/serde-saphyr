@@ -347,6 +347,13 @@ pub struct YamlDeserializer<'de, 'e> {
     path_recorder: Option<&'e mut PathRecorder>,
 }
 
+/// Keep the source of an owned string for diagnostics if a visitor requires a borrow.
+struct StringSource {
+    location: Location,
+    binary: bool,
+    interpolated: bool,
+}
+
 struct ScalarView<'de> {
     /// Source spelling retained only when it differs from the effective value.
     original: Option<Cow<'de, str>>,
@@ -847,12 +854,8 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         self.with_path_map(|de| T::deserialize(de))
     }
 
-    /// Visit a string scalar, preserving the source borrow when available.
-    fn visit_string_scalar<V: Visitor<'de>>(
-        mut self,
-        visitor: V,
-        borrowed_target: bool,
-    ) -> Result<V::Value, Error> {
+    /// Share scalar checks and conversion across string and field-name visitors.
+    fn take_string_scalar(&mut self) -> Result<(Cow<'de, str>, StringSource), Error> {
         let view = self.take_scalar_view()?;
         let location = view.location;
         if !view.tag.forces_string() {
@@ -877,8 +880,8 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
 
         let binary = view.tag == SfTag::Binary && !self.cfg.ignore_binary_tag_for_string;
         let interpolated = view.original.is_some();
-        let result = if binary {
-            visitor.visit_string(decode_binary_string(&view.effective, location)?)
+        let value = if binary {
+            Cow::Owned(decode_binary_string(&view.effective, location)?)
         } else {
             // Preserve timestamp text for string visitors without changing deserialize_any.
             if !(view.tag.can_parse_into_string()
@@ -886,29 +889,50 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
             {
                 return Err(Error::TaggedScalarCannotDeserializeIntoString { location });
             }
-            let ctx = view.redaction_ctx();
-            match view.into_string_value(self.cfg.null_as_string) {
-                Cow::Borrowed(value) => return visitor.visit_borrowed_str(value),
-                Cow::Owned(value) => with_scalar_redaction(ctx, || visitor.visit_string(value)),
+            if let Some(ctx) = view.redaction_ctx() {
+                record_scalar_redaction(ctx);
             }
+            view.into_string_value(self.cfg.null_as_string)
         };
-        if borrowed_target {
-            result.map_err(|err: Error| {
-                if err.to_string().contains("expected a borrowed string") {
-                    let reason = if interpolated {
-                        TransformReason::VariableInterpolation
-                    } else if !binary && self.ev.input_for_borrowing().is_none() {
-                        TransformReason::InputNotBorrowable
-                    } else {
-                        TransformReason::ParserReturnedOwned
-                    };
-                    Error::cannot_borrow_transformed(reason).with_location(location)
-                } else {
-                    err
-                }
-            })
+        Ok((
+            value,
+            StringSource {
+                location,
+                binary,
+                interpolated,
+            },
+        ))
+    }
+
+    /// Only reclassify failures from a visitor that explicitly requires a borrowed string.
+    #[cold]
+    fn borrowed_string_error(&self, err: Error, source: StringSource) -> Error {
+        if !err.to_string().contains("expected a borrowed string") {
+            return err;
+        }
+        let reason = if source.interpolated {
+            TransformReason::VariableInterpolation
+        } else if !source.binary && self.ev.input_for_borrowing().is_none() {
+            TransformReason::InputNotBorrowable
         } else {
-            result
+            TransformReason::ParserReturnedOwned
+        };
+        Error::cannot_borrow_transformed(reason).with_location(source.location)
+    }
+
+    /// Visit a string scalar, preserving the source borrow when available.
+    fn visit_string_scalar<V: Visitor<'de>>(
+        mut self,
+        visitor: V,
+        borrowed_target: bool,
+    ) -> Result<V::Value, Error> {
+        let (value, source) = self.take_string_scalar()?;
+        match value {
+            Cow::Borrowed(value) => visitor.visit_borrowed_str(value),
+            Cow::Owned(value) if borrowed_target => visitor
+                .visit_string(value)
+                .map_err(|e| self.borrowed_string_error(e, source)),
+            Cow::Owned(value) => visitor.visit_string(value),
         }
     }
 
