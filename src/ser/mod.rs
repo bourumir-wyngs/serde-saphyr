@@ -75,11 +75,13 @@ fn checked_depth_add(depth: usize, additional_levels: usize) -> Result<usize> {
 
 pub use crate::long_strings::{FoldStr, FoldString, LitStr, LitString};
 
-// Flow hints and block-string hints: we use newtype-struct names.
+// Internal Serde names for formatting hints, anchors and tags.
 const NAME_TUPLE_ANCHOR: &str = "__yaml_anchor";
 const NAME_TUPLE_WEAK: &str = "__yaml_weak_anchor";
 const NAME_FLOW_SEQ: &str = "__yaml_flow_seq";
 const NAME_FLOW_MAP: &str = "__yaml_flow_map";
+const NAME_OCTAL: &str = "__yaml_octal";
+const NAME_HEX: &str = "__yaml_hex";
 #[cfg(feature = "comments")]
 const NAME_TUPLE_COMMENTED: &str = "__yaml_commented";
 const NAME_TUPLE_TAGGED: &str = "__yaml_tagged";

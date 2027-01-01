@@ -4,6 +4,45 @@ use serde_saphyr::{Options, from_str, from_str_with_options, options};
 #[cfg(feature = "serialize")]
 use serde_saphyr::{to_string, to_string_with_options};
 
+#[derive(Debug, PartialEq, serde::Deserialize)]
+struct Permissions {
+    mode: Octal<u32>,
+    mask: Hex<u16>,
+}
+
+// This must also compile when only the YAML serializer is enabled.
+#[test]
+fn json_input_uses_decimal_integers() {
+    let p: Permissions = serde_json::from_str(r#"{"mode":440,"mask":255}"#).unwrap();
+    assert_eq!(p.mode, Octal(0o670));
+    assert_eq!(p.mask, Hex(0xff));
+}
+
+#[cfg(feature = "deserialize")]
+#[test]
+fn flattened_fields_and_untagged_variants_read_prefixed_integers() {
+    #[derive(serde::Deserialize)]
+    struct Flat {
+        #[serde(flatten)]
+        permissions: Permissions,
+    }
+
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(untagged)]
+    enum Entry {
+        Name(String),
+        Bits(Permissions),
+    }
+
+    let yaml = "mode: 0o440\nmask: 0xff\n";
+    let expected = Permissions {
+        mode: Octal(0o440),
+        mask: Hex(0xff),
+    };
+    assert_eq!(from_str::<Flat>(yaml).unwrap().permissions, expected);
+    assert_eq!(from_str::<Entry>(yaml).unwrap(), Entry::Bits(expected));
+}
+
 #[cfg(feature = "serialize")]
 #[test]
 fn prefixed_integers_stay_plain_even_when_strings_are_quoted() {
@@ -36,6 +75,7 @@ fn check_input(input: &str, options: Options, expected: Option<u16>) {
 #[cfg(feature = "deserialize")]
 #[test]
 fn both_wrappers_read_ordinary_integer_spellings() {
+    check_input("440", Options::default(), Some(0o670));
     for input in [
         "448",
         "0o700",

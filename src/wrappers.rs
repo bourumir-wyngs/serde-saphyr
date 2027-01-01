@@ -10,11 +10,6 @@ pub struct FlowSeq<T>(pub T);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlowMap<T>(pub T);
 
-#[cfg(feature = "serialize")]
-pub(crate) const NAME_OCTAL: &str = "__yaml_octal";
-#[cfg(feature = "serialize")]
-pub(crate) const NAME_HEX: &str = "__yaml_hex";
-
 // Keep the set of supported types closed without exposing a numeric dependency.
 pub(crate) trait RadixInteger: Copy + TryInto<u128> + serde_core::Serialize {}
 
@@ -29,10 +24,14 @@ impl_radix_integer!(
 
 /// Write a primitive integer in octal, for example `0o700` for Unix permissions.
 ///
-/// Reads exactly like `T`, including decimal and hexadecimal input. Enable
-/// `legacy_octal_numbers` to read `0700` as octal. Negative values are
-/// written in decimal.
+/// Reads integers like `T`. Unprefixed digits are decimal, so `440` becomes
+/// `0o670`. For Unix mode 440, write `0o440`. Enable `legacy_octal_numbers`
+/// to read `0700` as octal. Negative values are written in decimal.
 /// Use `Tagged<Octal<T>>` to preserve the tag in `!mode 0o700`.
+///
+/// The `0o` prefix is YAML 1.2 syntax. Some YAML 1.1 readers, including
+/// PyYAML's `safe_load`, read `0o700` as a string and `0xff` as an integer.
+/// Use a plain integer field for decimal output when targeting these readers.
 ///
 /// ```rust
 /// # #[cfg(all(feature = "serialize", feature = "deserialize"))]
@@ -49,8 +48,8 @@ pub struct Octal<T>(pub T);
 
 /// Write a primitive integer in lowercase hexadecimal, for example `0xff`.
 ///
-/// Like [`Octal`], this reads exactly like `T` and writes negative values
-/// in decimal. Use `Tagged<Hex<T>>` to preserve the tag in `!mask 0xff`.
+/// Like [`Octal`], this reads unprefixed digits as decimal and writes negative
+/// values in decimal. Use `Tagged<Hex<T>>` to preserve the tag in `!mask 0xff`.
 ///
 /// ```rust
 /// # #[cfg(all(feature = "serialize", feature = "deserialize"))]
@@ -402,14 +401,12 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for FlowMap<T> {
     }
 }
 
-#[cfg(feature = "deserialize")]
 impl<'de, T: RadixInteger + Deserialize<'de>> Deserialize<'de> for Octal<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         T::deserialize(deserializer).map(Self)
     }
 }
 
-#[cfg(feature = "deserialize")]
 impl<'de, T: RadixInteger + Deserialize<'de>> Deserialize<'de> for Hex<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         T::deserialize(deserializer).map(Self)

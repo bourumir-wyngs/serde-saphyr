@@ -15,8 +15,8 @@ use crate::{
 #[cfg(feature = "comments")]
 use super::NAME_TUPLE_COMMENTED;
 use super::{
-    NAME_DOUBLE_QUOTED, NAME_FLOW_MAP, NAME_FLOW_SEQ, NAME_NULLABLE_TILDE, NAME_SINGLE_QUOTED,
-    NAME_SPACE_AFTER, NAME_TUPLE_ANCHOR, NAME_TUPLE_TAGGED, NAME_TUPLE_WEAK,
+    NAME_DOUBLE_QUOTED, NAME_FLOW_MAP, NAME_FLOW_SEQ, NAME_HEX, NAME_NULLABLE_TILDE, NAME_OCTAL,
+    NAME_SINGLE_QUOTED, NAME_SPACE_AFTER, NAME_TUPLE_ANCHOR, NAME_TUPLE_TAGGED, NAME_TUPLE_WEAK,
 };
 
 // ------------------------------------------------------------
@@ -196,13 +196,13 @@ fn serialize_prefixed<S: Serializer, T: RadixInteger>(
 
 impl<T: RadixInteger> Serialize for Octal<T> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        serialize_prefixed(s, crate::wrappers::NAME_OCTAL, self.0)
+        serialize_prefixed(s, NAME_OCTAL, self.0)
     }
 }
 
 impl<T: RadixInteger> Serialize for Hex<T> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        serialize_prefixed(s, crate::wrappers::NAME_HEX, self.0)
+        serialize_prefixed(s, NAME_HEX, self.0)
     }
 }
 

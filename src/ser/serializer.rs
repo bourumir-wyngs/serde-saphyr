@@ -27,10 +27,10 @@ use super::quoting::{
     is_controll_which_needs_escaping, is_plain_value_safe,
 };
 use super::{
-    Error, NAME_DOUBLE_QUOTED, NAME_FLOW_MAP, NAME_FLOW_SEQ, NAME_NULLABLE_TILDE,
-    NAME_SINGLE_QUOTED, NAME_SPACE_AFTER, NAME_TUPLE_ANCHOR, NAME_TUPLE_TAGGED, NAME_TUPLE_WEAK,
-    Result, checked_column_after_dash, checked_depth_add, checked_indentation, wrapping,
-    zmij_format,
+    Error, NAME_DOUBLE_QUOTED, NAME_FLOW_MAP, NAME_FLOW_SEQ, NAME_HEX, NAME_NULLABLE_TILDE,
+    NAME_OCTAL, NAME_SINGLE_QUOTED, NAME_SPACE_AFTER, NAME_TUPLE_ANCHOR, NAME_TUPLE_TAGGED,
+    NAME_TUPLE_WEAK, Result, checked_column_after_dash, checked_depth_add, checked_indentation,
+    wrapping, zmij_format,
 };
 
 // ------------------------------------------------------------
@@ -1760,11 +1760,11 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
                 }
                 return result;
             }
-            crate::wrappers::NAME_OCTAL => {
+            NAME_OCTAL => {
                 let n = UnsignedCapture::integer(value)?;
                 return self.write_integer(format_args!("{n:#o}"));
             }
-            crate::wrappers::NAME_HEX => {
+            NAME_HEX => {
                 let n = UnsignedCapture::integer(value)?;
                 return self.write_integer(format_args!("{n:#x}"));
             }

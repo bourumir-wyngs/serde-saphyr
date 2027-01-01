@@ -3,7 +3,7 @@ use std::fmt::{self, Write};
 
 use super::super::quoting::{escape_double_quoted, is_plain_safe, is_plain_value_safe};
 use super::super::zmij_format;
-use super::super::{Error, NAME_NULLABLE_TILDE, Result};
+use super::super::{Error, NAME_HEX, NAME_NULLABLE_TILDE, NAME_OCTAL, Result};
 
 // ------------------------------------------------------------
 // Helpers for typed wrapper payloads
@@ -619,11 +619,11 @@ impl<'a> Serializer for &'a mut KeyScalarSink<'a> {
             self.s.push('~');
             return Ok(());
         }
-        if name == crate::wrappers::NAME_OCTAL {
+        if name == NAME_OCTAL {
             write!(self.s, "{:#o}", UnsignedCapture::integer(value)?)?;
             return Ok(());
         }
-        if name == crate::wrappers::NAME_HEX {
+        if name == NAME_HEX {
             write!(self.s, "{:#x}", UnsignedCapture::integer(value)?)?;
             return Ok(());
         }
