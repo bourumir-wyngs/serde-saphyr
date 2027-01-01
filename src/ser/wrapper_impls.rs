@@ -5,18 +5,18 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "comments")]
 use crate::Commented;
-use crate::wrappers::NAME_BINARY;
+use crate::wrappers::{NAME_BINARY, RadixInteger};
 use crate::{
     ArcAnchor, ArcRecursion, ArcRecursive, ArcWeakAnchor, Binary, DoubleQuoted, FlowMap, FlowSeq,
-    NullableTilde, RcAnchor, RcRecursion, RcRecursive, RcWeakAnchor, SingleQuoted, SpaceAfter,
-    Tagged,
+    Hex, NullableTilde, Octal, RcAnchor, RcRecursion, RcRecursive, RcWeakAnchor, SingleQuoted,
+    SpaceAfter, Tagged,
 };
 
 #[cfg(feature = "comments")]
 use super::NAME_TUPLE_COMMENTED;
 use super::{
-    NAME_DOUBLE_QUOTED, NAME_FLOW_MAP, NAME_FLOW_SEQ, NAME_NULLABLE_TILDE, NAME_SINGLE_QUOTED,
-    NAME_SPACE_AFTER, NAME_TUPLE_ANCHOR, NAME_TUPLE_TAGGED, NAME_TUPLE_WEAK,
+    NAME_DOUBLE_QUOTED, NAME_FLOW_MAP, NAME_FLOW_SEQ, NAME_HEX, NAME_NULLABLE_TILDE, NAME_OCTAL,
+    NAME_SINGLE_QUOTED, NAME_SPACE_AFTER, NAME_TUPLE_ANCHOR, NAME_TUPLE_TAGGED, NAME_TUPLE_WEAK,
 };
 
 // ------------------------------------------------------------
@@ -194,6 +194,33 @@ impl<T: Serialize> Serialize for SpaceAfter<T> {
         s.serialize_newtype_struct(NAME_SPACE_AFTER, &self.0)
     }
 }
+
+/// Return the result of serializing `value` with `s` using the wrapper's `name`.
+/// Use decimal for negative values so YAML 1.2 Core readers recognize integers.
+fn serialize_prefixed<S: Serializer, T: RadixInteger>(
+    s: S,
+    name: &'static str,
+    value: T,
+) -> Result<S::Ok, S::Error> {
+    match TryInto::<u128>::try_into(value) {
+        // Binary formats need the same width and signedness that T deserializes.
+        Ok(_) => s.serialize_newtype_struct(name, &value),
+        Err(_) => value.serialize(s),
+    }
+}
+
+impl<T: RadixInteger> Serialize for Octal<T> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        serialize_prefixed(s, NAME_OCTAL, self.0)
+    }
+}
+
+impl<T: RadixInteger> Serialize for Hex<T> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        serialize_prefixed(s, NAME_HEX, self.0)
+    }
+}
+
 impl<T: AsRef<str>> Serialize for DoubleQuoted<T> {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         s.serialize_newtype_struct(NAME_DOUBLE_QUOTED, self.0.as_ref())

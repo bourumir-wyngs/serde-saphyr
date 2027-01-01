@@ -75,7 +75,8 @@ pub use spanned::Spanned;
 pub use wrappers::Commented;
 #[cfg(any(feature = "serialize", feature = "deserialize"))]
 pub use wrappers::{
-    Binary, DoubleQuoted, FlowMap, FlowSeq, NullableTilde, SingleQuoted, SpaceAfter, Tagged,
+    Binary, DoubleQuoted, FlowMap, FlowSeq, Hex, NullableTilde, Octal, SingleQuoted, SpaceAfter,
+    Tagged,
 };
 
 #[cfg(all(feature = "deserialize", feature = "include"))]
@@ -93,6 +94,8 @@ pub use self::ser::api::{
     to_fmt_writer, to_fmt_writer_with_options, to_io_writer, to_io_writer_with_options, to_string,
     to_string_multiple, to_string_multiple_with_options, to_string_with_options,
 };
+#[cfg(feature = "serialize")]
+pub use self::ser::quoting::quote_scalar;
 
 #[cfg(feature = "deserialize")]
 mod anchor_store;

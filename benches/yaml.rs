@@ -142,6 +142,39 @@ fn build_multi_doc_yaml(docs: usize) -> String {
     yaml
 }
 
+/// Match the section sizes in uap-core f2159241, used by Wasmtime's Wizer benchmark.
+fn build_user_agent_yaml(include_ignored: bool) -> String {
+    let mut yaml = String::from("user_agent_parsers:\n");
+    for i in 0..323 {
+        let _ = writeln!(
+            yaml,
+            r"  - regex: '(Browser{i}|Client{i})/(\d+)\.(\d+)(?:\.(\d+))?'"
+        );
+        if include_ignored && i % 2 == 0 {
+            yaml.push_str("    family_replacement: '$1'\n");
+        }
+    }
+    if !include_ignored {
+        return yaml;
+    }
+
+    yaml.push_str("os_parsers:\n");
+    for i in 0..164 {
+        let _ = writeln!(yaml, r"  - regex: '(System{i})[ /](\d+)[._](\d+)'");
+        yaml.push_str("    os_replacement: '$1'\n    os_v1_replacement: '$2'\n");
+    }
+    yaml.push_str("device_parsers:\n");
+    for i in 0..616 {
+        let _ = writeln!(
+            yaml,
+            r"  - regex: '(Phone|Tablet)[ _-](Series{i})[ /]([A-Z]+\d+)(?: Build/.*)?'"
+        );
+        yaml.push_str("    device_replacement: '$1 $2'\n");
+        yaml.push_str("    brand_replacement: 'Example'\n    model_replacement: '$3'\n");
+    }
+    yaml
+}
+
 mod deserialize {
     use super::*;
 
@@ -198,6 +231,33 @@ mod deserialize {
             let value: serde_json::Value = serde_saphyr::from_str(black_box(&yaml)).unwrap();
             value
         });
+    }
+
+    /// Both inputs produce the same rules. The full input also makes Serde
+    /// discard replacement fields and the entire OS and device sequences.
+    #[divan::bench(args = ["regex_only", "full"])]
+    fn user_agent_rules(bencher: Bencher, input: &str) {
+        #[derive(Deserialize)]
+        struct Rules {
+            user_agent_parsers: Vec<Rule>,
+        }
+
+        #[derive(Deserialize)]
+        struct Rule {
+            regex: String,
+        }
+
+        let yaml = build_user_agent_yaml(input == "full");
+        let parse = || serde_saphyr::from_str::<Rules>(black_box(&yaml)).unwrap();
+        {
+            let rules = parse().user_agent_parsers;
+            assert_eq!(rules.len(), 323);
+            assert_eq!(
+                rules[322].regex,
+                r"(Browser322|Client322)/(\d+)\.(\d+)(?:\.(\d+))?"
+            );
+        }
+        bencher.bench(parse);
     }
 
     /// Ordinary plain strings reject the YAML 1.1 boolean probe. Strict mode

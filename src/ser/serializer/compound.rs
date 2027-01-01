@@ -4,7 +4,7 @@ use serde_core::ser::{
 };
 use std::fmt::Write;
 
-use super::helpers::{BoolCapture, StrCapture, UsizeCapture, scalar_key_to_string};
+use super::helpers::{BoolCapture, StrCapture, UnsignedCapture, scalar_key_to_string};
 use super::{AnchorId, YamlSerializer};
 #[cfg(feature = "comments")]
 use crate::ser::options::CommentPosition;
@@ -297,7 +297,7 @@ impl<W: Write> SpecialTupleSer<'_, '_, W> {
                 match self.idx {
                     0 => {
                         // capture ptr, decide define vs alias
-                        let mut cap = UsizeCapture::default();
+                        let mut cap = UnsignedCapture::default();
                         value.serialize(&mut cap)?;
                         let ptr = cap.finish()?;
                         let (id, fresh) = self.ser.alloc_nested_anchor_for(ptr)?;
@@ -323,7 +323,7 @@ impl<W: Write> SpecialTupleSer<'_, '_, W> {
             TupleKind::AnchorWeak => {
                 match self.idx {
                     0 => {
-                        let mut cap = UsizeCapture::default();
+                        let mut cap = UnsignedCapture::default();
                         value.serialize(&mut cap)?;
                         let ptr = cap.finish()?;
                         self.weak_anchor_ptr = ptr;
@@ -392,12 +392,26 @@ impl<W: Write> SpecialTupleSer<'_, '_, W> {
                             }
                             CommentPosition::Above => {
                                 let saved_depth = self.ser.state.depth;
+                                let already_on_own_line = self.ser.state.at_line_start;
+                                let saved_map_depth = self.ser.state.current_map_depth;
+                                let saved_key_column = self.ser.state.current_map_key_column;
                                 let target_depth = self.ser.write_above_comment(&sanitized)?;
-                                if let Some(depth) = target_depth {
+                                if let Some(depth) = target_depth
+                                    && !already_on_own_line
+                                {
+                                    // The comment moved the value to its own line at `depth`: the
+                                    // dash or key before it no longer controls the layout.
                                     self.ser.state.depth = depth;
+                                    self.ser.state.pending_layout.pending_inline_map = false;
+                                    self.ser.state.after_dash_depth = None;
+                                    self.ser.state.current_map_depth = Some(depth);
+                                    self.ser.state.current_map_key_column = None;
                                 }
                                 let result = value.serialize(&mut *self.ser);
                                 self.ser.state.depth = saved_depth;
+                                self.ser.state.current_map_depth = saved_map_depth;
+                                self.ser.state.current_map_key_column = saved_key_column;
+                                self.ser.state.parent_column_above_comment = None;
                                 result?;
                                 self.ser.state.pending_inline_comment = None;
                             }

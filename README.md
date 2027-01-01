@@ -108,7 +108,8 @@ The default features are `serialize` for writing YAML, `deserialize` for reading
 - `properties` interpolates values in YAML scalars. `robotics` supports angle and time expressions.
 - `path_map` enables recording YAML locations for custom diagnostics. Both `garde` and `validator` enable this feature.
 - `garde` and `validator` provide declarative validation. `miette` adds graphical diagnostics.
-- `figment` and `figment2` provide YAML configuration sources for the corresponding crates.
+- `figment2` provides a YAML source for Figment2. The `figment` adapter for Figment 0.10
+  is deprecated. [Figment 0.11](#figment) uses serde-saphyr directly.
 - `huge_documents` tracks byte spans in YAML inputs larger than 4 GiB.
 - `serde_derived_types` adds Serde support to the crate’s configuration, budget, and report types.
 
@@ -962,6 +963,11 @@ assert_eq!(docs.next().unwrap().unwrap(), "apple");
 assert_eq!(docs.next().unwrap().unwrap(), first);
 assert!(docs.next().is_none());
 ```
+
+Run `cargo run --example kubeconfig` to read `current-context` from the first
+YAML document in a kubeconfig file. The [example](examples/kubeconfig.rs)
+shows how to preserve an empty first document and check the alias-to-anchor
+ratio before stopping after one call to `next()`.
 
 For a `std::io::Read` source, use `read` or `read_with_options` with owned
 values. After a syntax error, both string and reader iterators attempt to
@@ -1947,6 +1953,12 @@ with `cargo run --example path_map_ignored --features path_map`. It keeps
 `old.tls` as a single key and points to line 4, where the key appears,
 even though its value starts on line 5.
 
+To catch moved or removed keys in one pass, run the [configuration migration example](examples/path_map_migration.rs)
+with `cargo run --example path_map_migration --features path_map`. It uses a
+simplified [Dufs configuration](https://github.com/sigoden/dufs/blob/09e2f5f58bdff73ac3f0d8492df795d7c1f2e8fe/README.md#configuration-file).
+It reports both `sort: null` at the root and the removed `allow-symlink` key,
+points to each key's line and column, and accepts `sort` under `set`.
+
 To apply user overrides on top of built-in defaults, run [the settings example](examples/path_map_settings.rs)
 with `cargo run --example path_map_settings --features path_map`. It decodes
 an intermediate map into typed settings using `serde_path_to_error`, then
@@ -2032,6 +2044,15 @@ To keep a location on an individual field, use [`Spanned<T>`](https://docs.rs/se
 Its inner value keeps the same path. See the [limitations](#unsupported-features)
 for cases where Serde buffers values.
 
+### Surgical editing with `Spanned<T>`
+
+Run `cargo run --example surgical_editing` to update a revision in a pre-commit
+configuration. The [example](examples/surgical_editing.rs) uses `byte_offset()`
+and `byte_len()` to replace just the scalar in the original UTF-8 string.
+It keeps the surrounding whitespace, comments and anchor. Editing an anchor
+definition changes the value seen by all its aliases, so the example asks you
+to select the definition directly.
+
 ### Custom messages
 
 The default error messages are **developer-oriented**. They may mention `serde-saphyr` APIs and
@@ -2093,7 +2114,27 @@ For a complete custom formatter/localizer example, see `examples/pirate_formatte
 end-to-end `miette` example, see `examples/miette.rs`.
 
 ### Figment
-Both [figment](https://crates.io/crates/figment) and [figment2](https://crates.io/crates/figment2) are supported as optional features (see `examples/figment_yaml`).
+
+[Figment 0.11](https://github.com/SergioBenitez/Figment/blob/v0.11.0/CHANGELOG.md)
+uses serde-saphyr directly. Enable Figment's `yaml` feature in your `Cargo.toml`.
+
+```toml
+[dependencies]
+figment = { version = "0.11", features = ["yaml"] }
+```
+
+When migrating from the deprecated `serde_saphyr::figment::Yaml`, drop serde-saphyr's
+`figment` feature. You can remove the direct serde-saphyr dependency if you
+only used it for Figment. Import `figment::providers::{Format, YamlExtended}`
+and use `YamlExtended::file("config.yaml")` to keep `<<` merges and duplicate-key
+errors. Plain `figment::providers::Yaml` treats `<<` as a literal key and
+passes duplicate keys to the visitor. Both providers leave plain `yes`, `017`
+and `1_000` as strings in Figment's `Value`.
+
+The `figment` feature remains available for Figment 0.10 in serde-saphyr 3.x.
+For the separate [figment2](https://crates.io/crates/figment2) crate, keep
+using `serde_saphyr::figment2::Yaml` with the `figment2` feature.
+See [the example](https://github.com/bourumir-wyngs/serde-saphyr/blob/master/examples/figment_yaml.rs).
 
 ## Serialization and round-tripping
 
@@ -2169,12 +2210,28 @@ Serde-saphyr supports recursive structures, but Rust requires being very explici
 - Empty maps are serialized as {} and empty lists as [] by default.
 - Strings containing newlines and very long strings are serialized as appropriate block scalars, except when they contain characters that require escaping (such as carriage returns).
 - Indentation is configurable.
+- `Octal<T>` and `Hex<T>` read integers like `T` and write them in octal (`0o700`) or hexadecimal (`0xff`), with decimal output for negative values.
 - The wrapper [SpaceAfter](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.SpaceAfter.html) adds an empty line after the wrapped value, useful for visually separating sections in the output YAML.
 - It is possible to request that all strings be **quoted** — using single quotes when no escape sequences are present, and double quotes otherwise. This is very explicit and unambiguous, but such YAML may be less readable for humans. Line wrapping is disabled in this mode.
 - YAML 1.1 booleans (`y`, `yes`, `on`, etc.) are normally quoted as both keys and values. If this is undesired (y is a coordinate), set `yaml_12` to true.
 - Set `no_lang_directive` to omit the `%YAML 1.2` directive. 
 
 These settings can be changed in [SerializerOptions](https://docs.rs/serde-saphyr/latest/serde_saphyr/ser/options/struct.SerializerOptions.html).
+
+#### Quote a single string value
+
+Use `quote_scalar` when you control the YAML layout and want to insert a
+string into a block or flow collection. It borrows plain values, quotes
+ambiguous strings and escapes line breaks. It adds no trailing newline.
+Use it for values only, and leave a space before a trailing comment.
+
+```rust
+use serde_saphyr::quote_scalar;
+
+let tools = ["gcc", "@cc", ".nan", "a,b"].map(quote_scalar);
+let yaml = format!("exclude: [{}]  # tools", tools.join(", "));
+assert_eq!(yaml, r#"exclude: [gcc, "@cc", ".nan", "a,b"]  # tools"#);
+```
 
 #### Keep long strings on one line
 
@@ -2264,7 +2321,7 @@ Safety hardening measures with this feature enabled include limits on maximal ex
 ### Unsupported features
 
 - Common Serde renames made to follow naming conventions (case changes, snake_case, kebab-case, r# stripping) are supported in snippets, as long as they do not introduce ambiguity. Arbitrary renames, flattening, aliases and other complex manipulations possible with serde are not. Parsing and validation will still work, but error messages for arbitrarily renamed fields will only show the Rust path.
-- [`Spanned<T>`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Spanned.html) deserializes successfully within variants of untagged or internally tagged enums, but Serde buffers the values without preserving YAML location of the possible error. Values passing through `#[serde(flatten)]` buffering can also lose their locations. Wrap the entire enum in `Spanned<T>` to retain the enum's location, or use externally tagged enums (the default).
+- [`Spanned<T>`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Spanned.html) reports `Location::UNKNOWN` for values Serde buffers through `#[serde(flatten)]` or inside untagged and internally tagged enums. Buffered maps accept numeric, borrowed and compound keys, including the first key. Fields read directly from YAML keep their locations. Wrap the whole enum in `Spanned<T>` to retain its location, or use externally tagged enums (the default) to keep locations inside variants.
 - Anchors are not fully compatible with `#[serde(flatten)]` directive (this is Serde limitation we can't work around). Deserialization succeeds, but full strong-pointer identity may be lost for nested anchors inside flattened payloads.
 - Borrowing works for any scalar whose parsed value exists **verbatim** in the input. This includes plain scalars and simple quoted strings without escape sequences (e.g., `"hello world"` can be borrowed, but `"hello\nworld"` cannot because `\n` is transformed to a newline). To allow both borrowed and owned strings, use a Cow<'a, str> field annotated with #[serde(borrow)]. It borrows when the deserializer can provide borrowed data and otherwise owns the string, for example when transformation is required. Borrowing is explicit because it ties the result’s lifetime to the input. Without this annotation, Serde’s default deserialization of `Cow<str>` produces `Cow::Owned`, even when the input could be borrowed.
 - Reader-based entry points (`from_reader`) require `DeserializeOwned` and cannot return borrowed values.

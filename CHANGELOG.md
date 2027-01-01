@@ -16,8 +16,33 @@
   Existing string handling, UTF-8 validation and `serde_yaml!()` defaults
   are unchanged.
 
+### Integer formatting
+
+- Added `Octal<T>` and `Hex<T>` to format integers on output while keeping
+  the usual input rules. Both write negative values in decimal. `Octal<T>`
+  writes Unix permissions as `0o700` instead of `448` (see
+  [Pueue #642](https://github.com/Nukesor/pueue/issues/642)).
+
 ### Deserialization
 
+- Fixed `Spanned<T>` rejecting numeric, borrowed or compound map keys, options
+  and newtypes in flattened fields and untagged or internally tagged enums.
+  A flattened `Spanned<Struct>` no longer duplicates fields in later maps.
+- `Spanned<T>` now counts ordinary newtypes and collections toward `max_depth`
+  during YAML replay. For Serde buffers and other formats such as JSON, it
+  limits consecutive option and newtype requests to 128 per value.
+- Buffered maps containing the private span marker now deserialize as user
+  data. `serde_ignored` no longer reports the synthetic marker. Custom
+  `__yaml_spanned` visitors now receive the map directly via `visit_map`.
+- Raised the minimum `serde_core` version to 1.0.225.
+- Avoid allocating a temporary string for the internal marker each time
+  `Spanned<T>` reads a YAML node. This optimization was inspired by
+  [Meow's YAML tree](https://github.com/meow-rs/meow-rs/pull/827).
+- Deprecated `serde_saphyr::figment::Yaml` for Figment 0.10.
+  [Figment 0.11](https://github.com/SergioBenitez/Figment/blob/v0.11.0/CHANGELOG.md)
+  uses serde-saphyr directly. Enable Figment's `yaml` feature and use
+  `figment::providers::YamlExtended` to retain `<<` merges and duplicate-key
+  errors. The 0.10 adapter remains available in 3.x. Figment2 is unaffected.
 - Added `serde_yaml!()` for migration from `serde_yaml` 0.9. It accepts the
   same field overrides as `options!` and keeps the default resource limits.
   Existing `options!` and `Options::default()` behavior is unchanged.
@@ -33,6 +58,13 @@
   This lets diagnostics highlight the offending character, including in cases
   like [Bevy #27069](https://github.com/bevyengine/bevy/pull/27069), where
   an unquoted backtick in a title left CI reporting only the file name.
+
+### YAML serialization
+
+- Added `quote_scalar` to quote and escape a single string value in hand-formatted
+  YAML, as in [Bear’s configuration renderer](https://github.com/rizsotto/Bear/blob/22e4e50f117f1777719bff7531dceb0cd7d2b355/crates/bear/src/config/render.rs#L171-L187).
+- Fixed `indent_step: 1` indenting the next value written with the same `Serializer`
+  after a list containing a map.
 
 ## 3.2.0
 

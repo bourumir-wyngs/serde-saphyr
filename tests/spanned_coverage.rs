@@ -1,9 +1,5 @@
 #![cfg(all(feature = "serialize", feature = "deserialize"))]
-//! Tests to increase code coverage for `spanned.rs`.
-//!
-//! The fallback `visit_*` methods in `ReprOrPlainVisitor` are exercised when
-//! `Spanned<T>` appears inside a `#[serde(flatten)]` struct, because serde's
-//! `ContentDeserializer` dispatches plain scalars directly to the visitor.
+//! Native and buffered deserialization of `Spanned<T>`.
 
 use serde::Deserialize;
 use serde::de::{self, Deserializer, Visitor};
@@ -89,14 +85,8 @@ fn flatten_spanned_seq() {
     assert_eq!(v.inner["val"].value, vec![1, 2, 3]);
 }
 
-// ── Custom deserializer to exercise individual visit_* fallback methods ──────
-//
-// Spanned<T>::deserialize calls deserialize_newtype_struct("__yaml_spanned", SpannedVisitor).
-// SpannedVisitor::visit_newtype_struct calls deserializer.deserialize_any(ReprOrPlainVisitor).
-// We build a custom deserializer that, for deserialize_any, calls the specific visit_* we want.
-
-/// A deserializer whose `deserialize_any` calls a specific `visit_*` method.
-/// For `deserialize_newtype_struct`, it delegates to `visitor.visit_newtype_struct(self)`.
+/// Accept a single newtype request, then give the wrapped type the scalar.
+/// A second wrapper would consume extra syntax in formats such as RON.
 #[derive(Clone)]
 enum ScalarDeser {
     I8(i8),
@@ -133,9 +123,12 @@ impl<'de> Deserializer<'de> for ScalarDeser {
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(
         self,
-        _name: &'static str,
+        name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
+        if name != "__yaml_spanned" {
+            return Err(de::Error::custom("unexpected second newtype request"));
+        }
         visitor.visit_newtype_struct(self)
     }
 
@@ -145,62 +138,6 @@ impl<'de> Deserializer<'de> for ScalarDeser {
         map struct enum identifier ignored_any
     }
 }
-
-#[test]
-fn visit_i8_fallback() {
-    let s: Spanned<i8> = Spanned::deserialize(ScalarDeser::I8(-3)).unwrap();
-    assert_eq!(s.value, -3);
-}
-
-#[test]
-fn visit_i16_fallback() {
-    let s: Spanned<i16> = Spanned::deserialize(ScalarDeser::I16(-300)).unwrap();
-    assert_eq!(s.value, -300);
-}
-
-#[test]
-fn visit_i32_fallback() {
-    let s: Spanned<i32> = Spanned::deserialize(ScalarDeser::I32(-70000)).unwrap();
-    assert_eq!(s.value, -70000);
-}
-
-#[test]
-fn visit_u8_fallback() {
-    let s: Spanned<u8> = Spanned::deserialize(ScalarDeser::U8(200)).unwrap();
-    assert_eq!(s.value, 200);
-}
-
-#[test]
-fn visit_u16_fallback() {
-    let s: Spanned<u16> = Spanned::deserialize(ScalarDeser::U16(60000)).unwrap();
-    assert_eq!(s.value, 60000);
-}
-
-#[test]
-fn visit_u32_fallback() {
-    let s: Spanned<u32> = Spanned::deserialize(ScalarDeser::U32(100_000)).unwrap();
-    assert_eq!(s.value, 100_000);
-}
-
-#[test]
-fn visit_f32_fallback() {
-    let s: Spanned<f32> = Spanned::deserialize(ScalarDeser::F32(1.5)).unwrap();
-    assert!((s.value - 1.5).abs() < f32::EPSILON);
-}
-
-#[test]
-fn visit_char_fallback() {
-    let s: Spanned<char> = Spanned::deserialize(ScalarDeser::Char('Z')).unwrap();
-    assert_eq!(s.value, 'Z');
-}
-
-#[test]
-fn visit_none_fallback() {
-    let s: Spanned<()> = Spanned::deserialize(ScalarDeser::None).unwrap();
-    assert_eq!(s.value, ());
-}
-
-// ── visit_bytes / visit_byte_buf fallbacks ───────────────────────────────────
 
 /// A type that deserializes from bytes.
 #[derive(Debug, PartialEq)]
@@ -225,30 +162,56 @@ impl<'de> Deserialize<'de> for ByteVec {
     }
 }
 
-#[test]
-fn visit_bytes_fallback() {
-    let s: Spanned<ByteVec> = Spanned::deserialize(ScalarDeser::Bytes(vec![1, 2, 3])).unwrap();
-    assert_eq!(s.value, ByteVec(vec![1, 2, 3]));
+/// Read `T` through `Spanned<T>` and check that no location was invented.
+fn plain<'de, T: Deserialize<'de>>(deserializer: ScalarDeser) -> T {
+    let spanned = Spanned::<T>::deserialize(deserializer).unwrap();
+    assert_eq!(spanned.referenced, serde_saphyr::Location::UNKNOWN);
+    assert_eq!(spanned.defined, serde_saphyr::Location::UNKNOWN);
+    spanned.value
 }
 
 #[test]
-fn visit_byte_buf_fallback() {
-    let s: Spanned<ByteVec> = Spanned::deserialize(ScalarDeser::ByteBuf(vec![4, 5])).unwrap();
-    assert_eq!(s.value, ByteVec(vec![4, 5]));
+fn deserializer_without_locations_hands_integers_to_the_wrapped_type() {
+    assert_eq!(plain::<i8>(ScalarDeser::I8(-3)), -3);
+    assert_eq!(plain::<i16>(ScalarDeser::I16(-300)), -300);
+    assert_eq!(plain::<i32>(ScalarDeser::I32(-70000)), -70000);
+    assert_eq!(plain::<u8>(ScalarDeser::U8(200)), 200);
+    assert_eq!(plain::<u16>(ScalarDeser::U16(60000)), 60000);
+    assert_eq!(plain::<u32>(ScalarDeser::U32(100_000)), 100_000);
+    // The wrapped type applies its own checks, exactly as it would without the wrapper.
+    assert!(Spanned::<u8>::deserialize(ScalarDeser::U32(100_000)).is_err());
+}
+
+#[test]
+fn deserializer_without_locations_hands_other_scalars_to_the_wrapped_type() {
+    assert!((plain::<f32>(ScalarDeser::F32(1.5)) - 1.5).abs() < f32::EPSILON);
+    assert_eq!(plain::<char>(ScalarDeser::Char('Z')), 'Z');
+    assert_eq!(
+        plain::<ByteVec>(ScalarDeser::Bytes(vec![1, 2, 3])),
+        ByteVec(vec![1, 2, 3])
+    );
+    assert_eq!(
+        plain::<ByteVec>(ScalarDeser::ByteBuf(vec![4, 5])),
+        ByteVec(vec![4, 5])
+    );
+}
+
+#[test]
+fn deserializer_without_locations_keeps_the_option_hint() {
+    // `visit_none` reaches `Option<T>` itself. The unit type does not accept it.
+    assert_eq!(plain::<Option<u8>>(ScalarDeser::None), None);
+    assert!(Spanned::<()>::deserialize(ScalarDeser::None).is_err());
 }
 
 // ── expecting coverage via type mismatch ─────────────────────────────────────
 
-/// A deserializer that calls `deserialize_any` → `visit_enum` which is NOT
-/// implemented by `ReprOrPlainVisitor`, triggering the `expecting` error message.
+/// Pass an enum to the wrapped type, which expects a string.
 struct BadDeser;
 
 impl<'de> Deserializer<'de> for BadDeser {
     type Error = serde::de::value::Error;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        // visit_enum is not implemented by ReprOrPlainVisitor, so this will
-        // call expecting() to produce an error message.
         visitor.visit_enum(serde::de::value::MapAccessDeserializer::new(
             serde::de::value::MapDeserializer::new(std::iter::empty::<(String, String)>()),
         ))
@@ -274,14 +237,10 @@ fn expecting_is_called_on_type_mismatch() {
     let result = Spanned::<String>::deserialize(BadDeser);
     assert!(result.is_err());
     let msg = result.unwrap_err().to_string();
-    assert!(
-        msg.contains("value or a span-aware map"),
-        "expected ReprOrPlainVisitor expecting message, got: {msg}"
-    );
+    assert!(msg.contains("expected a string"), "{msg}");
 }
 
-/// A deserializer that calls `visit_map` on the `SpannedVisitor` (outer), which
-/// doesn't implement `visit_map`, triggering its `expecting` method.
+/// Give the outer visitor a scalar where it expects a wrapper.
 struct BadOuterDeser;
 
 impl<'de> Deserializer<'de> for BadOuterDeser {
@@ -296,12 +255,7 @@ impl<'de> Deserializer<'de> for BadOuterDeser {
         _name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        // Call visit_map instead of visit_newtype_struct — SpannedVisitor doesn't
-        // implement visit_map, so serde's default will call expecting().
-        visitor.visit_map(serde::de::value::MapDeserializer::new(std::iter::empty::<(
-            String,
-            String,
-        )>()))
+        visitor.visit_u32(42)
     }
 
     serde::forward_to_deserialize_any! {
@@ -320,6 +274,42 @@ fn spanned_visitor_expecting_is_called() {
         msg.contains("span-aware newtype wrapper"),
         "expected SpannedVisitor expecting message, got: {msg}"
     );
+}
+
+// ── Deserializer adapters ────────────────────────────────────────────────────
+
+/// Adapters forward the newtype request to the YAML deserializer, so `Spanned<T>`
+/// still receives the synthesized map and keeps its locations.
+#[test]
+fn spanned_keeps_locations_behind_deserializer_adapters() {
+    #[derive(Debug, Deserialize)]
+    struct Cfg {
+        port: Spanned<u16>,
+    }
+
+    let yaml = "port: 8080\n";
+    let tracked: Cfg = serde_saphyr::with_deserializer_from_str(yaml, |de| {
+        serde_path_to_error::deserialize(de).map_err(|err| err.into_inner())
+    })
+    .unwrap();
+    let mut paths = Vec::new();
+    let ignored: Cfg = serde_saphyr::with_deserializer_from_str(yaml, |de| {
+        serde_ignored::deserialize(de, |path| paths.push(path.to_string()))
+    })
+    .unwrap();
+    assert!(paths.is_empty(), "{paths:?}");
+    let erased: Cfg = serde_saphyr::with_deserializer_from_str(yaml, |de| {
+        erased_serde::deserialize(&mut <dyn erased_serde::Deserializer>::erase(de))
+            .map_err(|err| de::Error::custom(err.to_string()))
+    })
+    .unwrap();
+
+    for cfg in [tracked, ignored, erased] {
+        assert_eq!(cfg.port.value, 8080);
+        assert_eq!(cfg.port.referenced.line(), 1);
+        assert_eq!(cfg.port.referenced.column(), 7);
+        assert_eq!(cfg.port.defined, cfg.port.referenced);
+    }
 }
 
 // ── Serialization round-trip ─────────────────────────────────────────────────

@@ -49,6 +49,60 @@ pub(crate) const BINARY_AS_TEXT: &str = "a string";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Binary<T>(pub T);
 
+// Keep the set of supported types closed without exposing a numeric dependency.
+pub(crate) trait RadixInteger: Copy + TryInto<u128> + serde_core::Serialize {}
+
+macro_rules! impl_radix_integer {
+    ($($ty:ty),+) => {
+        $(impl RadixInteger for $ty {})+
+    };
+}
+impl_radix_integer!(
+    u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize
+);
+
+/// Write a primitive integer in octal, for example `0o700` for Unix permissions.
+///
+/// Reads integers like `T`. Unprefixed digits are decimal, so `440` becomes
+/// `0o670`. For Unix mode 440, write `0o440`. Enable `legacy_octal_numbers`
+/// to read `0700` as octal. Negative values are written in decimal.
+/// Use `Tagged<Octal<T>>` to preserve the tag in `!mode 0o700`.
+///
+/// The `0o` prefix is YAML 1.2 syntax. Some YAML 1.1 readers, including
+/// PyYAML's `safe_load`, read `0o700` as a string and `0xff` as an integer.
+/// Use a plain integer field for decimal output when targeting these readers.
+///
+/// ```rust
+/// # #[cfg(all(feature = "serialize", feature = "deserialize"))]
+/// # {
+/// use serde_saphyr::{Octal, from_str, to_string};
+///
+/// let mode = from_str::<Octal<u32>>("448").unwrap();
+/// assert_eq!(mode.0, 0o700);
+/// assert_eq!(to_string(&mode).unwrap(), "0o700\n");
+/// # }
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Octal<T>(pub T);
+
+/// Write a primitive integer in lowercase hexadecimal, for example `0xff`.
+///
+/// Like [`Octal`], this reads unprefixed digits as decimal and writes negative
+/// values in decimal. Use `Tagged<Hex<T>>` to preserve the tag in `!mask 0xff`.
+///
+/// ```rust
+/// # #[cfg(all(feature = "serialize", feature = "deserialize"))]
+/// # {
+/// use serde_saphyr::{Hex, from_str, to_string};
+///
+/// let mask = from_str::<Hex<u16>>("0o377").unwrap();
+/// assert_eq!(mask.0, 255);
+/// assert_eq!(to_string(&mask).unwrap(), "0xff\n");
+/// # }
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Hex<T>(pub T);
+
 /// Force a string value to be emitted in double-quoted style.
 ///
 /// This wrapper is transparent during deserialization: the inner value is
@@ -443,6 +497,18 @@ impl<'de, T: TryFrom<Vec<u8>>> Deserialize<'de> for Binary<T> {
         }
 
         deserializer.deserialize_newtype_struct(NAME_BINARY, BinaryVisitor(PhantomData))
+    }
+}
+
+impl<'de, T: RadixInteger + Deserialize<'de>> Deserialize<'de> for Octal<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        T::deserialize(deserializer).map(Self)
+    }
+}
+
+impl<'de, T: RadixInteger + Deserialize<'de>> Deserialize<'de> for Hex<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        T::deserialize(deserializer).map(Self)
     }
 }
 

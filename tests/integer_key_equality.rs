@@ -171,7 +171,12 @@ fn quoted_and_explicit_string_keys_remain_strings() {
 
 #[test]
 fn explicit_integer_tags_use_integer_key_equality() {
-    for integer_key in ["!!int 0xB", "!!int '0xB'", "!<tag:yaml.org,2002:int> 0xB"] {
+    for integer_key in [
+        "!!int 0xB",
+        "!!int '0xB'",
+        "!!int ' 0xB '",
+        "!<tag:yaml.org,2002:int> 0xB",
+    ] {
         let yaml = format!("{integer_key}: first\n11: second\n");
         let error = from_str::<BTreeMap<i32, String>>(&yaml)
             .expect_err("explicit and implicit integers must have the same key identity");
@@ -541,4 +546,29 @@ fn last_wins_preserves_trailing_comments_in_ordinary_string_key_maps() {
             ("b".to_owned(), Commented(3, "third".to_owned())),
         ])
     );
+}
+
+#[test]
+fn rejected_merge_key_does_not_shadow_a_later_equivalent_key() {
+    use serde::de::{Deserializer, MapAccess, Visitor};
+
+    struct RetryKey;
+
+    impl<'de> Visitor<'de> for RetryKey {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a mapping with two merge sources")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            // The first key is too large for u8. Its value is buffered with it.
+            assert!(map.next_key::<u8>().is_err());
+            assert_eq!(map.next_entry::<u16, u8>()?, Some((256, 2)));
+            Ok(())
+        }
+    }
+
+    let yaml = "<<: [{0x100: 1}, {256: 2}]";
+    serde_saphyr::with_deserializer_from_str(yaml, |de| de.deserialize_map(RetryKey)).unwrap();
 }

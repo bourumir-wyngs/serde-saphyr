@@ -34,71 +34,14 @@ where
     let defined: Location = loc;
     let referenced: Location = de.ev.reference_location();
 
-    visitor.visit_newtype_struct(SpannedDeser {
+    // Deliver the synthetic fields directly. The Spanned visitor reserves
+    // visit_newtype_struct for ordinary payloads without YAML locations.
+    visitor.visit_map(SpannedMapAccess {
         de,
         referenced,
         defined,
         state: 0,
     })
-}
-
-/// Internal deserializer used to implement `__yaml_spanned`.
-///
-/// Serde represents a newtype struct (`struct Wrapper(T);`) by calling
-/// `Deserializer::deserialize_newtype_struct`, then asking the returned
-/// deserializer for *some* representation of the wrapper.
-///
-/// For `Spanned<T>` we synthesize a struct-like view:
-/// `{ __serde_saphyr_private_spanned: true, value: T, referenced: Location, defined: Location }`.
-///
-/// Why:
-/// - It lets `Spanned<T>` be implemented without building an intermediate YAML AST.
-/// - It keeps the heavy state machine out of the main deserializer.
-///
-/// Lifetime note:
-/// - This owns a `Deser<'a>` by value. When deserializing `value`, we must
-///   *reborrow* `&mut dyn Events` from inside `Deser` rather than moving it out.
-struct SpannedDeser<'de, 'e> {
-    /// The underlying YAML deserializer we delegate `value: T` to.
-    de: Deserializer<'de, 'e>,
-    /// Use-site location: where the next node is referenced (e.g. `*a` token).
-    referenced: Location,
-    /// Definition-site location: where the node is defined (e.g. anchored scalar).
-    defined: Location,
-    /// Field iterator state for [`SpannedMapAccess`].
-    state: u8,
-}
-
-impl<'de> de::Deserializer<'de> for SpannedDeser<'de, '_> {
-    type Error = Error;
-
-    fn deserialize_any<Vv: Visitor<'de>>(self, visitor: Vv) -> Result<Vv::Value, Self::Error> {
-        self.deserialize_struct(
-            "Spanned",
-            &[INTERNAL_SPANNED_MARKER, "value", "referenced", "defined"],
-            visitor,
-        )
-    }
-
-    fn deserialize_struct<Vv: Visitor<'de>>(
-        self,
-        _name: &'static str,
-        _fields: &'static [&'static str],
-        visitor: Vv,
-    ) -> Result<Vv::Value, Self::Error> {
-        visitor.visit_map(SpannedMapAccess {
-            de: self.de,
-            referenced: self.referenced,
-            defined: self.defined,
-            state: self.state,
-        })
-    }
-
-    serde_core::forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-        bytes byte_buf option unit unit_struct newtype_struct seq tuple
-        tuple_struct map enum identifier ignored_any
-    }
 }
 
 /// Map-access state machine that yields the synthesized `Spanned<T>` fields.
@@ -109,9 +52,7 @@ impl<'de> de::Deserializer<'de> for SpannedDeser<'de, '_> {
 /// 3) `referenced`
 /// 4) `defined`
 ///
-/// This is intentionally a map/struct view (rather than a tuple) so the public
-/// `Spanned<T>` `Deserialize` implementation can parse the same named fields in
-/// both YAML-backed and buffered-content paths.
+/// The `Spanned<T>` visitor checks these private fields in the same order.
 struct SpannedMapAccess<'de, 'e> {
     /// Underlying YAML deserializer.
     de: Deserializer<'de, 'e>,

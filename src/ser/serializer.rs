@@ -4,7 +4,7 @@ mod helpers;
 #[doc(hidden)]
 pub use self::compound::{MapSer, SeqSer, StructVariantSer, TupleSer};
 
-use self::helpers::{StrCapture, scalar_key_to_string};
+use self::helpers::{StrCapture, UnsignedCapture, scalar_key_to_string};
 use base64::{Engine as _, display::Base64Display, engine::general_purpose::STANDARD as B64};
 use nohash_hasher::BuildNoHashHasher;
 use serde_core::ser::Error as _;
@@ -28,10 +28,10 @@ use super::quoting::{
     is_controll_which_needs_escaping, is_plain_value_safe,
 };
 use super::{
-    Error, NAME_DOUBLE_QUOTED, NAME_FLOW_MAP, NAME_FLOW_SEQ, NAME_NULLABLE_TILDE,
-    NAME_SINGLE_QUOTED, NAME_SPACE_AFTER, NAME_TUPLE_ANCHOR, NAME_TUPLE_TAGGED, NAME_TUPLE_WEAK,
-    Result, checked_column_after_dash, checked_depth_add, checked_indentation, wrapping,
-    zmij_format,
+    Error, NAME_DOUBLE_QUOTED, NAME_FLOW_MAP, NAME_FLOW_SEQ, NAME_HEX, NAME_NULLABLE_TILDE,
+    NAME_OCTAL, NAME_SINGLE_QUOTED, NAME_SPACE_AFTER, NAME_TUPLE_ANCHOR, NAME_TUPLE_TAGGED,
+    NAME_TUPLE_WEAK, Result, checked_column_after_dash, checked_depth_add, checked_indentation,
+    wrapping, zmij_format,
 };
 
 // ------------------------------------------------------------
@@ -542,6 +542,9 @@ struct SerializerState {
     /// `current_map_depth * indent_step` (a map opened after `- ` aligns its keys two columns
     /// past the dash). Block scalar indentation indicators are relative to this column.
     current_map_key_column: Option<usize>,
+    /// Column of the parent node when an above-value comment moved the next node to its own
+    /// line. Block scalar indentation indicators are relative to this column.
+    parent_column_above_comment: Option<usize>,
     /// Whether emission of the current document has begun.
     doc_started: bool,
 }
@@ -564,6 +567,7 @@ impl Default for SerializerState {
             after_dash_depth: None,
             current_map_depth: None,
             current_map_key_column: None,
+            parent_column_above_comment: None,
             doc_started: false,
         }
     }
@@ -775,8 +779,13 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
             return Ok(None);
         }
 
+        let mut parent_column = self.state.parent_column_above_comment;
         let target_depth = if self.state.pending_layout.pending_space_after_colon {
             let base = self.state.current_map_depth.unwrap_or(self.state.depth);
+            parent_column = Some(match self.state.current_map_key_column {
+                Some(column) => column,
+                None => checked_indentation(self.settings.indent_step, base)?,
+            });
             self.state.pending_layout.pending_space_after_colon = false;
             if !self.state.at_line_start {
                 self.newline()?;
@@ -784,7 +793,7 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
             checked_depth_add(base, 1)?
         } else if !self.state.at_line_start {
             let base = self.state.after_dash_depth.unwrap_or(self.state.depth);
-            self.state.pending_layout.pending_inline_map = false;
+            parent_column = Some(checked_indentation(self.settings.indent_step, base)?);
             self.newline()?;
             checked_depth_add(base, 1)?
         } else {
@@ -795,6 +804,7 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
         self.out.write_str("# ")?;
         self.out.write_str(comment)?;
         self.newline()?;
+        self.state.parent_column_above_comment = parent_column;
         Ok(Some(target_depth))
     }
 
@@ -920,6 +930,7 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
     #[inline]
     fn write_indent_spaces(&mut self, depth: usize) -> Result<()> {
         self.state.ends_with_keep_scalar = false;
+        self.state.parent_column_above_comment = None;
         let spaces = checked_indentation(self.settings.indent_step, depth)?;
         for _ in 0..spaces {
             self.out.write_char(' ')?;
@@ -1127,6 +1138,16 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
         self.write_end_of_scalar()
     }
 
+    fn write_integer(&mut self, value: std::fmt::Arguments<'_>) -> Result<()> {
+        self.write_space_if_pending()?;
+        self.write_scalar_prefix_if_anchor()?;
+        if self.state.at_line_start {
+            self.write_indent(self.state.depth)?;
+        }
+        self.out.write_fmt(value)?;
+        self.write_end_of_scalar()
+    }
+
     fn serialize_double_quoted_scalar(&mut self, value: &str) -> Result<()> {
         self.write_space_if_pending()?;
         self.write_scalar_prefix_if_anchor()?;
@@ -1323,25 +1344,11 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
         self.serialize_i64(i64::from(v))
     }
     fn serialize_i64(self, v: i64) -> Result<()> {
-        self.write_space_if_pending()?;
-        self.write_scalar_prefix_if_anchor()?;
-        if self.state.at_line_start {
-            self.write_indent(self.state.depth)?;
-        }
-        write!(self.out, "{v}")?;
-        self.write_end_of_scalar()?;
-        Ok(())
+        self.write_integer(format_args!("{v}"))
     }
 
     fn serialize_i128(self, v: i128) -> Result<()> {
-        self.write_space_if_pending()?;
-        self.write_scalar_prefix_if_anchor()?;
-        if self.state.at_line_start {
-            self.write_indent(self.state.depth)?;
-        }
-        write!(self.out, "{v}")?;
-        self.write_end_of_scalar()?;
-        Ok(())
+        self.write_integer(format_args!("{v}"))
     }
 
     fn serialize_u8(self, v: u8) -> Result<()> {
@@ -1354,25 +1361,11 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
         self.serialize_u64(u64::from(v))
     }
     fn serialize_u64(self, v: u64) -> Result<()> {
-        self.write_space_if_pending()?;
-        self.write_scalar_prefix_if_anchor()?;
-        if self.state.at_line_start {
-            self.write_indent(self.state.depth)?;
-        }
-        write!(self.out, "{v}")?;
-        self.write_end_of_scalar()?;
-        Ok(())
+        self.write_integer(format_args!("{v}"))
     }
 
     fn serialize_u128(self, v: u128) -> Result<()> {
-        self.write_space_if_pending()?;
-        self.write_scalar_prefix_if_anchor()?;
-        if self.state.at_line_start {
-            self.write_indent(self.state.depth)?;
-        }
-        write!(self.out, "{v}")?;
-        self.write_end_of_scalar()?;
-        Ok(())
+        self.write_integer(format_args!("{v}"))
     }
 
     fn serialize_f32(self, v: f32) -> Result<()> {
@@ -1497,6 +1490,7 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
                 // regardless of at_line_start (which is false after writing "- ").
                 self.state.after_dash_depth.unwrap_or(self.state.depth)
             };
+            let parent_above_comment = self.state.parent_column_above_comment.take();
             if self.state.at_line_start {
                 self.write_indent(base)?;
             }
@@ -1517,7 +1511,8 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             let body_column = parent_column
                 .checked_add(self.settings.indent_step)
                 .ok_or_else(|| Error::custom("serializer indentation exceeds usize"))?;
-            let indent_n = self.settings.indent_step;
+            // A comment above the value puts the header one level below the parent already.
+            let indent_n = body_column - parent_above_comment.unwrap_or(parent_column);
 
             // Resolve the indicator digit up front. If the helper rejects `indent_n`
             // (i.e. outside the YAML 1.2 `[1-9]` grammar), fall back to quoting.
@@ -1785,6 +1780,14 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
                     self.newline()?;
                 }
                 return result;
+            }
+            NAME_OCTAL => {
+                let n = UnsignedCapture::integer(value)?;
+                return self.write_integer(format_args!("{n:#o}"));
+            }
+            NAME_HEX => {
+                let n = UnsignedCapture::integer(value)?;
+                return self.write_integer(format_args!("{n:#x}"));
             }
             NAME_DOUBLE_QUOTED => {
                 let mut cap = StrCapture::default();
@@ -2120,6 +2123,8 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             Ok(MapSer::flow(self, depth_next))
         } else {
             let node_properties_broke_line = self.has_pending_node_properties();
+            // Depth of this map's node properties and keys.
+            let mut map_depth = self.state.depth;
             // A map opened right after `- ` has its keys two columns past the dash, but its
             // nested values are indented by levels from the dash: with a one-column
             // `indent_step` a nested value would land left of its key. Start such a map on its
@@ -2133,7 +2138,7 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
                 self.state.pending_layout.pending_inline_map = false;
                 self.newline()?;
                 if let Some(d) = self.state.after_dash_depth {
-                    self.state.depth = checked_depth_add(d, 1)?;
+                    map_depth = checked_depth_add(d, 1)?;
                 }
             }
             let inline_first = self.state.pending_layout.pending_inline_map;
@@ -2162,7 +2167,12 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
                 self.state.last_value_was_block = false;
             }
 
-            self.write_anchor_for_complex_node()?;
+            // Node properties are indented by `state.depth`. Restore it right after them, even on
+            // error: the next value written with this serializer must not inherit this map's depth.
+            let saved_depth = std::mem::replace(&mut self.state.depth, map_depth);
+            let result = self.write_anchor_for_complex_node();
+            self.state.depth = saved_depth;
+            result?;
             if inline_first {
                 // Suppress newline after a list dash for inline map first key.
                 self.state.pending_layout.pending_inline_map = false;
@@ -2202,7 +2212,7 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             } else if was_inline_value && self.state.current_map_depth.is_some() {
                 self.state.current_map_depth.unwrap_or(self.state.depth)
             } else {
-                self.state.depth
+                map_depth
             };
             let depth_next = if inline_first || was_inline_value {
                 checked_depth_add(base, 1)?
