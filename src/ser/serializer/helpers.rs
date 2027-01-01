@@ -41,7 +41,9 @@ impl Serializer for &mut UnsignedCapture {
         self.serialize_i128(i128::from(v))
     }
     fn serialize_i128(self, v: i128) -> Result<()> {
-        if self.allow_signed && let Ok(n) = u128::try_from(v) {
+        if self.allow_signed
+            && let Ok(n) = u128::try_from(v)
+        {
             self.serialize_u128(n)
         } else {
             ptr_unsigned_err()
