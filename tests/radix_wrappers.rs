@@ -196,6 +196,32 @@ mod round_trip {
     use super::*;
 
     #[test]
+    fn bincode_preserves_integer_width_and_signedness() {
+        use bincode::Options as _;
+
+        type Record = (Octal<u32>, u32, u32, Hex<i32>);
+        let record: Record = (Octal(0o700), 1000, 1001, Hex(448));
+        let plain = (0o700u32, 1000u32, 1001u32, 448i32);
+
+        // Widening the mode shifts the two IDs in a fixed-width record.
+        let bytes = bincode::serialize(&record).unwrap();
+        assert_eq!(bytes, bincode::serialize(&plain).unwrap());
+        assert_eq!(bincode::deserialize::<Record>(&bytes).unwrap(), record);
+
+        // Signed varints use ZigZag even for positive values.
+        let varint = bincode::DefaultOptions::new();
+        let bytes = varint.serialize(&record).unwrap();
+        assert_eq!(bytes, varint.serialize(&plain).unwrap());
+        assert_eq!(varint.deserialize::<Record>(&bytes).unwrap(), record);
+    }
+
+    #[test]
+    fn nonnegative_signed_keys_and_values_keep_their_prefixes() {
+        let map = BTreeMap::from([(Hex(255i16), Octal(448i32))]);
+        assert_eq!(to_string(&map).unwrap(), "0xff: 0o700\n");
+    }
+
+    #[test]
     fn all_primitive_integers_round_trip() {
         macro_rules! check {
             ($($ty:ty),+) => {

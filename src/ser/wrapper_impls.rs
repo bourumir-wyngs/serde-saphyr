@@ -188,7 +188,8 @@ fn serialize_prefixed<S: Serializer, T: RadixInteger>(
     value: T,
 ) -> Result<S::Ok, S::Error> {
     match TryInto::<u128>::try_into(value) {
-        Ok(n) => s.serialize_newtype_struct(name, &n),
+        // Binary formats need the same width and signedness that T deserializes.
+        Ok(_) => s.serialize_newtype_struct(name, &value),
         Err(_) => value.serialize(s),
     }
 }

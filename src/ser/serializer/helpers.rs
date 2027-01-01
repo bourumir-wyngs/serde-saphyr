@@ -9,11 +9,12 @@ use super::super::{Error, NAME_NULLABLE_TILDE, Result};
 // Helpers for typed wrapper payloads
 // ------------------------------------------------------------
 
-/// Capture unsigned integers for prefixed scalars and anchor identities.
+/// Capture nonnegative integers for prefixed scalars and unsigned anchor identities.
 /// Keep all 128 bits until the caller knows the required width.
 #[derive(Default)]
 pub(super) struct UnsignedCapture {
     v: Option<u128>,
+    allow_signed: bool,
 }
 impl Serializer for &mut UnsignedCapture {
     type Ok = ();
@@ -27,17 +28,24 @@ impl Serializer for &mut UnsignedCapture {
     type SerializeStruct = ser::Impossible<(), Error>;
     type SerializeStructVariant = ser::Impossible<(), Error>;
 
-    fn serialize_i8(self, _v: i8) -> Result<()> {
-        ptr_unsigned_err()
+    fn serialize_i8(self, v: i8) -> Result<()> {
+        self.serialize_i128(i128::from(v))
     }
-    fn serialize_i16(self, _v: i16) -> Result<()> {
-        ptr_unsigned_err()
+    fn serialize_i16(self, v: i16) -> Result<()> {
+        self.serialize_i128(i128::from(v))
     }
-    fn serialize_i32(self, _v: i32) -> Result<()> {
-        ptr_unsigned_err()
+    fn serialize_i32(self, v: i32) -> Result<()> {
+        self.serialize_i128(i128::from(v))
     }
-    fn serialize_i64(self, _v: i64) -> Result<()> {
-        ptr_unsigned_err()
+    fn serialize_i64(self, v: i64) -> Result<()> {
+        self.serialize_i128(i128::from(v))
+    }
+    fn serialize_i128(self, v: i128) -> Result<()> {
+        if self.allow_signed && let Ok(n) = u128::try_from(v) {
+            self.serialize_u128(n)
+        } else {
+            ptr_unsigned_err()
+        }
     }
     fn serialize_u8(self, v: u8) -> Result<()> {
         self.serialize_u128(u128::from(v))
@@ -154,13 +162,16 @@ impl Serializer for &mut UnsignedCapture {
 }
 impl UnsignedCapture {
     pub(super) fn integer<T: Serialize + ?Sized>(value: &T) -> Result<u128> {
-        let mut capture = Self::default();
+        let mut capture = Self {
+            v: None,
+            allow_signed: true,
+        };
         value
             .serialize(&mut capture)
-            .map_err(|_| Error::unexpected("expected an unsigned integer"))?;
+            .map_err(|_| Error::unexpected("expected a nonnegative integer"))?;
         capture
             .v
-            .ok_or_else(|| Error::unexpected("missing unsigned integer"))
+            .ok_or_else(|| Error::unexpected("missing integer"))
     }
 
     pub(super) fn finish(self) -> Result<usize> {
@@ -719,6 +730,14 @@ fn non_scalar_key_e() -> Result<()> {
 #[cfg(test)]
 mod tests_internal {
     use super::*;
+
+    #[test]
+    fn only_prefixed_scalars_accept_nonnegative_signed_integers() {
+        assert_eq!(UnsignedCapture::integer(&0i128).unwrap(), 0);
+        assert!(UnsignedCapture::integer(&-1i128).is_err());
+        let mut anchor = UnsignedCapture::default();
+        assert!(anchor.serialize_i32(1).is_err());
+    }
 
     #[test]
     fn test_push_float_string_coverage() {
