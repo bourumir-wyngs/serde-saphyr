@@ -2153,6 +2153,21 @@ Serde-saphyr supports recursive structures, but Rust requires being very explici
 
 These settings can be changed in [SerializerOptions](https://docs.rs/serde-saphyr/latest/serde_saphyr/ser/options/struct.SerializerOptions.html).
 
+#### Quote a single string value
+
+Use `quote_scalar` when you control the YAML layout and want to insert a
+string into a block or flow collection. It borrows plain values, quotes
+ambiguous strings and escapes line breaks. It adds no trailing newline.
+Use it for values only, and leave a space before a trailing comment.
+
+```rust
+use serde_saphyr::quote_scalar;
+
+let tools = ["gcc", "@cc", ".nan", "a,b"].map(quote_scalar);
+let yaml = format!("exclude: [{}]  # tools", tools.join(", "));
+assert_eq!(yaml, r#"exclude: [gcc, "@cc", ".nan", "a,b"]  # tools"#);
+```
+
 #### Keep long strings on one line
 
 Set `folded_wrap_chars` to `usize::MAX` to disable automatic folding of long
@@ -2241,7 +2256,7 @@ Safety hardening measures with this feature enabled include limits on maximal ex
 ### Unsupported features
 
 - Common Serde renames made to follow naming conventions (case changes, snake_case, kebab-case, r# stripping) are supported in snippets, as long as they do not introduce ambiguity. Arbitrary renames, flattening, aliases and other complex manipulations possible with serde are not. Parsing and validation will still work, but error messages for arbitrarily renamed fields will only show the Rust path.
-- [`Spanned<T>`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Spanned.html) deserializes successfully within variants of untagged or internally tagged enums, but Serde buffers the values without preserving YAML location of the possible error. Values passing through `#[serde(flatten)]` buffering can also lose their locations. Wrap the entire enum in `Spanned<T>` to retain the enum's location, or use externally tagged enums (the default).
+- [`Spanned<T>`](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.Spanned.html) reports `Location::UNKNOWN` for values Serde buffers through `#[serde(flatten)]` or inside untagged and internally tagged enums. Buffered maps accept numeric, borrowed and compound keys, including the first key. Fields read directly from YAML keep their locations. Wrap the whole enum in `Spanned<T>` to retain its location, or use externally tagged enums (the default) to keep locations inside variants.
 - Anchors are not fully compatible with `#[serde(flatten)]` directive (this is Serde limitation we can't work around). Deserialization succeeds, but full strong-pointer identity may be lost for nested anchors inside flattened payloads.
 - Borrowing works for any scalar whose parsed value exists **verbatim** in the input. This includes plain scalars and simple quoted strings without escape sequences (e.g., `"hello world"` can be borrowed, but `"hello\nworld"` cannot because `\n` is transformed to a newline). To allow both borrowed and owned strings, use a Cow<'a, str> field annotated with #[serde(borrow)]. It borrows when the deserializer can provide borrowed data and otherwise owns the string, for example when transformation is required. Borrowing is explicit because it ties the result’s lifetime to the input. Without this annotation, Serde’s default deserialization of `Cow<str>` produces `Cow::Owned`, even when the input could be borrowed.
 - Reader-based entry points (`from_reader`) require `DeserializeOwned` and cannot return borrowed values.

@@ -10,6 +10,16 @@
 
 ### Deserialization
 
+- Fixed `Spanned<T>` rejecting numeric, borrowed or compound map keys, options
+  and newtypes in flattened fields and untagged or internally tagged enums.
+  A flattened `Spanned<Struct>` no longer duplicates fields in later maps.
+- `Spanned<T>` now counts ordinary newtypes and collections toward `max_depth`
+  during YAML replay. For Serde buffers and other formats such as JSON, it
+  limits consecutive option and newtype requests to 128 per value.
+- Buffered maps containing the private span marker now deserialize as user
+  data. `serde_ignored` no longer reports the synthetic marker. Custom
+  `__yaml_spanned` visitors now receive the map directly via `visit_map`.
+- Raised the minimum `serde_core` version to 1.0.225.
 - Avoid allocating a temporary string for the internal marker each time
   `Spanned<T>` reads a YAML node. This optimization was inspired by
   [Meow's YAML tree](https://github.com/meow-rs/meow-rs/pull/827).
@@ -33,6 +43,11 @@
   This lets diagnostics highlight the offending character, including in cases
   like [Bevy #27069](https://github.com/bevyengine/bevy/pull/27069), where
   an unquoted backtick in a title left CI reporting only the file name.
+
+### YAML serialization
+
+- Added `quote_scalar` to quote and escape a single string value in hand-formatted
+  YAML, as in [Bear’s configuration renderer](https://github.com/rizsotto/Bear/blob/22e4e50f117f1777719bff7531dceb0cd7d2b355/crates/bear/src/config/render.rs#L171-L187).
 
 ## 3.2.0
 

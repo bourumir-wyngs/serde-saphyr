@@ -5,6 +5,7 @@ use granit_parser::ScalarStyle;
 use serde_core::de::{self, Deserializer as _, IntoDeserializer, Visitor};
 
 use super::base64::decode_base64_yaml;
+use super::buffered_depth::{self, Depth};
 use super::cfg::Cfg;
 #[cfg(feature = "comments")]
 use super::commented_deser;
@@ -49,6 +50,7 @@ use crate::parse_scalars::{
     parse_yaml12_float, parse_yaml12_prefixed, scalar_is_null, scalar_is_nullish,
     try_parse_float_incl_overflow, yaml_trim,
 };
+use crate::wrappers::{NAME_HEX, NAME_OCTAL};
 
 struct TupleLenExpected {
     len: usize,
@@ -197,13 +199,13 @@ fn is_serde_content_buffer<V>() -> bool {
     let bare_name = name
         .split_once('<')
         .map_or(name, |(bare_name, _)| bare_name);
-    name.contains("::private::de::") && bare_name.ends_with("::ContentVisitor")
+    bare_name == "serde::private::de::content::ContentVisitor"
 }
 
 /// Recognize Serde's internally tagged enum visitor in the concrete type name.
 /// Adapters such as `serde_path_to_error` retain the visitor as a type argument.
 pub(super) fn is_serde_internal_tag_visitor<V>() -> bool {
-    std::any::type_name::<V>().contains("::private::de::content::TaggedContentVisitor<")
+    std::any::type_name::<V>().contains("serde::private::de::content::TaggedContentVisitor<")
 }
 
 /// The single map entry that stands in for a local tag.
@@ -240,11 +242,51 @@ struct PendingPathSegment {
 /// Only the outermost strong wrapper of each kind owns a YAML node's identity.
 /// Transparent wrappers and YAML tags preserve these claims. Children start fresh.
 #[derive(Clone, Copy, Default)]
-struct AnchorClaims {
+pub(crate) struct AnchorClaims {
     rc: bool,
     arc: bool,
     rc_recursive: bool,
     arc_recursive: bool,
+}
+
+/// The same newtype rules apply to the live reader and buffered Spanned values.
+pub(crate) enum NewtypeKind {
+    Spanned,
+    #[cfg(feature = "comments")]
+    Commented,
+    Tagged,
+    PrefixedInteger,
+    Anchor(AnchorKind),
+    Ordinary,
+}
+
+impl AnchorClaims {
+    /// Only the first strong wrapper of each kind can claim the node's anchor.
+    /// Further wrappers of that kind count as ordinary newtypes for depth checks.
+    pub(crate) fn classify(&mut self, name: &str) -> NewtypeKind {
+        let (claimed, kind) = match name {
+            "__yaml_spanned" => return NewtypeKind::Spanned,
+            #[cfg(feature = "comments")]
+            "__yaml_commented" => return NewtypeKind::Commented,
+            "__yaml_tagged" => return NewtypeKind::Tagged,
+            NAME_OCTAL | NAME_HEX => return NewtypeKind::PrefixedInteger,
+            "__yaml_rc_weak_anchor" => return NewtypeKind::Anchor(AnchorKind::Rc),
+            "__yaml_arc_weak_anchor" => return NewtypeKind::Anchor(AnchorKind::Arc),
+            "__yaml_rc_recursion" => return NewtypeKind::Anchor(AnchorKind::RcRecursive),
+            "__yaml_arc_recursion" => return NewtypeKind::Anchor(AnchorKind::ArcRecursive),
+            "__yaml_rc_anchor" => (&mut self.rc, AnchorKind::Rc),
+            "__yaml_arc_anchor" => (&mut self.arc, AnchorKind::Arc),
+            "__yaml_rc_recursive" => (&mut self.rc_recursive, AnchorKind::RcRecursive),
+            "__yaml_arc_recursive" => (&mut self.arc_recursive, AnchorKind::ArcRecursive),
+            _ => return NewtypeKind::Ordinary,
+        };
+        if *claimed {
+            NewtypeKind::Ordinary
+        } else {
+            *claimed = true;
+            NewtypeKind::Anchor(kind)
+        }
+    }
 }
 
 /// The streaming Serde deserializer.
@@ -550,7 +592,9 @@ pub(crate) fn with_root_redaction<'de, 'e, T>(
     f: impl FnOnce(YamlDeserializer<'de, 'e>) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let redaction_ctx = de.peek_scalar_redaction_ctx()?;
-    with_subtree_redaction(redaction_ctx, || f(de))
+    buffered_depth::with_limit(de.cfg.max_depth, || {
+        with_subtree_redaction(redaction_ctx, || f(de))
+    })
 }
 
 #[cfg(not(feature = "properties"))]
@@ -558,7 +602,7 @@ pub(crate) fn with_root_redaction<'de, 'e, T>(
     de: YamlDeserializer<'de, 'e>,
     f: impl FnOnce(YamlDeserializer<'de, 'e>) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    f(de)
+    buffered_depth::with_limit(de.cfg.max_depth, || f(de))
 }
 
 /// Deserialize a document unless its root denotes a null document.
@@ -591,7 +635,11 @@ pub(crate) fn with_root_redaction_unless_null<'de, 'e, T>(
                     let _ = de.ev.next()?;
                     return Ok(None);
                 }
-                return with_subtree_redaction(view.redaction_ctx(), || f(de)).map(Some);
+                let redaction_ctx = view.redaction_ctx();
+                return buffered_depth::with_limit(de.cfg.max_depth, || {
+                    with_subtree_redaction(redaction_ctx, || f(de))
+                })
+                .map(Some);
             }
         }
     }
@@ -1827,14 +1875,13 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         n: &'static str,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        match n {
-            // Internal wrapper types use `__yaml_*` names (see `__yaml_rc_anchor`, etc.).
-            "__yaml_spanned" => spanned_deser::deserialize_yaml_spanned(self, visitor),
+        match self.anchor_claims.classify(n) {
+            NewtypeKind::Spanned => spanned_deser::deserialize_yaml_spanned(self, visitor),
             #[cfg(feature = "comments")]
-            "__yaml_commented" => commented_deser::deserialize_yaml_commented(self, visitor),
-            "__yaml_tagged" => tagged_deser::deserialize_yaml_tagged(self, visitor),
-            crate::wrappers::NAME_OCTAL | crate::wrappers::NAME_HEX => {
-                let (prefix, radix, ty) = if n == crate::wrappers::NAME_OCTAL {
+            NewtypeKind::Commented => commented_deser::deserialize_yaml_commented(self, visitor),
+            NewtypeKind::Tagged => tagged_deser::deserialize_yaml_tagged(self, visitor),
+            NewtypeKind::PrefixedInteger => {
+                let (prefix, radix, ty) = if n == NAME_OCTAL {
                     ("0o", 8, "octal integer such as 0o700")
                 } else {
                     ("0x", 16, "hexadecimal integer such as 0xff")
@@ -1864,62 +1911,13 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     .visit_u128(value)
                     .map_err(|err: Error| err.with_location(location))
             }
-            // A second transparent wrapper would claim the very same event as
-            // a recursive reference. Treat it as an ordinary newtype below,
-            // including the depth check, and share the outer allocation.
-            "__yaml_rc_anchor" if !self.anchor_claims.rc => {
+            NewtypeKind::Anchor(kind) => {
                 let anchor = self.peek_anchor_id()?;
-                self.anchor_claims.rc = true;
-                anchor_store::with_anchor_context(AnchorKind::Rc, anchor, || {
+                anchor_store::with_anchor_context(kind, anchor, || {
                     visitor.visit_newtype_struct(self)
                 })
             }
-            "__yaml_arc_anchor" if !self.anchor_claims.arc => {
-                let anchor = self.peek_anchor_id()?;
-                self.anchor_claims.arc = true;
-                anchor_store::with_anchor_context(AnchorKind::Arc, anchor, || {
-                    visitor.visit_newtype_struct(self)
-                })
-            }
-            "__yaml_rc_recursive" if !self.anchor_claims.rc_recursive => {
-                let anchor = self.peek_anchor_id()?;
-                self.anchor_claims.rc_recursive = true;
-                anchor_store::with_anchor_context(AnchorKind::RcRecursive, anchor, || {
-                    visitor.visit_newtype_struct(self)
-                })
-            }
-            "__yaml_arc_recursive" if !self.anchor_claims.arc_recursive => {
-                let anchor = self.peek_anchor_id()?;
-                self.anchor_claims.arc_recursive = true;
-                anchor_store::with_anchor_context(AnchorKind::ArcRecursive, anchor, || {
-                    visitor.visit_newtype_struct(self)
-                })
-            }
-            "__yaml_rc_weak_anchor" => {
-                let anchor = self.peek_anchor_id()?;
-                anchor_store::with_anchor_context(AnchorKind::Rc, anchor, || {
-                    visitor.visit_newtype_struct(self)
-                })
-            }
-            "__yaml_arc_weak_anchor" => {
-                let anchor = self.peek_anchor_id()?;
-                anchor_store::with_anchor_context(AnchorKind::Arc, anchor, || {
-                    visitor.visit_newtype_struct(self)
-                })
-            }
-            "__yaml_rc_recursion" => {
-                let anchor = self.peek_anchor_id()?;
-                anchor_store::with_anchor_context(AnchorKind::RcRecursive, anchor, || {
-                    visitor.visit_newtype_struct(self)
-                })
-            }
-            "__yaml_arc_recursion" => {
-                let anchor = self.peek_anchor_id()?;
-                anchor_store::with_anchor_context(AnchorKind::ArcRecursive, anchor, || {
-                    visitor.visit_newtype_struct(self)
-                })
-            }
-            _ => {
+            NewtypeKind::Ordinary => {
                 // A newtype consumes no event, so `Newtype(Option<Box<Newtype>>)` re-reads
                 // the same node forever. Count it against the depth budget, as serde_yaml
                 // charged `remaining_depth` for every newtype struct.
@@ -1928,6 +1926,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     None => self.ev.last_location(),
                 };
                 self.cfg = self.cfg.enter_container(location)?;
+                let _depth = Depth::enter(self.cfg.depth);
                 visitor.visit_newtype_struct(self)
             }
         }
@@ -2067,6 +2066,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         #[cfg(feature = "path_map")]
         let path_recorder = self.path_recorder;
 
+        let _depth = Depth::enter(child_cfg.depth);
         let result = visitor.visit_seq(SA {
             ev: self.ev,
             cfg: child_cfg,
@@ -2862,6 +2862,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             pending_value_comments: self.pending_value_comments,
             pending_first_key_comments,
         };
+        let _depth = Depth::enter(child_cfg.depth);
         let result = visitor.visit_map(&mut access)?;
         access.finish()?;
         Ok(result)
