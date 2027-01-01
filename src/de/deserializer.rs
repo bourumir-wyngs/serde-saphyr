@@ -868,29 +868,57 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         }
     }
 
+    /// Validate the variant name for both bare scalars and mapping keys.
+    fn take_enum_scalar(&mut self) -> Result<ScalarView<'de>, Error> {
+        let view = self.take_scalar_view()?;
+        Self::validate_scalar_tag(view.tag, SfTag::String, "enum variant", view.location)?;
+        self.check_scalar_quoting(&view)?;
+        Ok(view)
+    }
+
+    /// Replay a tagged scalar or sequence without its variant tag. Preserve nested
+    /// tags and the original source of every event, including alias expansions.
+    fn take_enum_replay(&mut self) -> Result<Box<ReplayEvents<'de>>, Error> {
+        let origin = self.ev.node_origin();
+        let Some(mut first) = self.ev.next()? else {
+            return Err(eof_with_loc(self.ev));
+        };
+        first.strip_node_tag();
+        let mut depth = usize::from(matches!(first, Ev::SeqStart { .. }));
+        let mut events = RecordedEvents::from_event(first, origin);
+        while depth > 0 {
+            self.ev.peek()?;
+            let origin = self.ev.node_origin();
+            let Some(event) = self.ev.next()? else {
+                return Err(eof_with_loc(self.ev));
+            };
+            match event {
+                Ev::SeqStart { .. } | Ev::MapStart { .. } => depth += 1,
+                Ev::SeqEnd { .. } | Ev::MapEnd { .. } => depth -= 1,
+                _ => {}
+            }
+            events.push(event, origin);
+        }
+        Ok(Box::new(ReplayEvents::new(
+            events,
+            #[cfg(feature = "properties")]
+            self.ev.property_interpolation().clone(),
+        )))
+    }
+
     /// Share scalar checks and conversion across string and field-name visitors.
     fn take_string_scalar(&mut self) -> Result<(Cow<'de, str>, StringSource), Error> {
         let view = self.take_scalar_view()?;
         let location = view.location;
-        if !view.tag.forces_string() {
-            if view.tag == SfTag::Null
+        if !view.tag.forces_string()
+            && (view.tag == SfTag::Null
                 || (!self.cfg.null_as_string
                     && view.original.is_none()
-                    && scalar_is_nullish(&view.effective, &view.style))
-            {
-                return Err(Error::NullIntoString { location });
-            }
-            if self.cfg.no_schema
-                && maybe_not_string(
-                    &view.effective,
-                    &view.style,
-                    self.cfg.strict_booleans,
-                    self.cfg.numeric_syntax(),
-                )
-            {
-                return Err(self.quoting_required_for_scalar(&view));
-            }
+                    && scalar_is_nullish(&view.effective, &view.style)))
+        {
+            return Err(Error::NullIntoString { location });
         }
+        self.check_scalar_quoting(&view)?;
 
         let binary = view.tag == SfTag::Binary && !self.cfg.ignore_binary_tag_for_string;
         let interpolated = view.original.is_some();
@@ -1004,14 +1032,26 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         }
     }
 
-    fn quoting_required_for_scalar(&self, view: &ScalarView<'de>) -> Error {
-        Error::quoting_required(
-            view.original.as_deref().unwrap_or(&view.effective),
-            view.original.is_some(),
-            self.cfg.strict_booleans,
-            self.cfg.numeric_syntax(),
-        )
-        .with_location(view.location)
+    /// Enforce the same no-schema quoting policy for strings, chars and enum names.
+    fn check_scalar_quoting(&self, view: &ScalarView<'de>) -> Result<(), Error> {
+        if self.cfg.no_schema
+            && !view.tag.forces_string()
+            && maybe_not_string(
+                &view.effective,
+                &view.style,
+                self.cfg.strict_booleans,
+                self.cfg.numeric_syntax(),
+            )
+        {
+            return Err(Error::quoting_required(
+                view.original.as_deref().unwrap_or(&view.effective),
+                view.original.is_some(),
+                self.cfg.strict_booleans,
+                self.cfg.numeric_syntax(),
+            )
+            .with_location(view.location));
+        }
+        Ok(())
     }
 
     #[cfg(feature = "properties")]
@@ -1731,21 +1771,12 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     fn deserialize_char<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
         let view = self.take_scalar_view()?;
         let location = view.location;
-        if !view.tag.forces_string() {
-            if view.tag == SfTag::Null || scalar_is_nullish(&view.effective, &view.style) {
-                return Err(Error::InvalidCharNull { location });
-            }
-            if self.cfg.no_schema
-                && maybe_not_string(
-                    &view.effective,
-                    &view.style,
-                    self.cfg.strict_booleans,
-                    self.cfg.numeric_syntax(),
-                )
-            {
-                return Err(self.quoting_required_for_scalar(&view));
-            }
+        if !view.tag.forces_string()
+            && (view.tag == SfTag::Null || scalar_is_nullish(&view.effective, &view.style))
+        {
+            return Err(Error::InvalidCharNull { location });
         }
+        self.check_scalar_quoting(&view)?;
 
         Self::validate_scalar_tag(view.tag, SfTag::String, "char", location)?;
         let mut it = view.effective.chars();
@@ -2899,235 +2930,178 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// Deserialize an externally tagged enum. A bare scalar names a unit variant.
     /// A YAML tag or a single-entry mapping can supply a variant with a payload.
     fn deserialize_enum<V: Visitor<'de>>(
-        mut self,
+        self,
         name: &'static str,
         variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        enum Mode<'de, 'a> {
-            Unit(EnumScalarId<'de>),
-            Map(String, Location),
-            /// Scalar and sequence payloads are replayed without the variant tag.
-            TaggedReplay(EnumScalarId<'de>, RecordedEvents<'a>),
+        struct EnumState<'de, 'e> {
+            variant: EnumScalarId<'de>,
+            payload: Variant<'de, 'e>,
         }
 
-        let mut tagged_enum = None;
-        #[cfg(feature = "path_map")]
-        let mut variant_key = None;
-
-        let mode = match self.ev.peek()? {
-            Some(Ev::RecursiveAlias { location, .. }) => {
-                return Err(Error::RecursiveReferencesRequireWeakTypes {
-                    location: *location,
-                });
-            }
-            Some(Ev::Scalar {
-                tag,
-                raw_tag,
-                location,
-                ..
-            }) => {
-                let location = *location;
-                // Resolve the variant before interpreting its payload's tag or spelling.
-                let tag_name = tagged_enum_variant_name(raw_tag, tag, variants);
-                match tag_name {
-                    Some(tag_name) if variants.contains(&tag_name.as_str()) => {
-                        // Consume the scalar and re-emit it without the tag for payload deserialization.
-                        let origin = self.ev.node_origin();
-                        let Some(mut ev) = self.ev.next()? else {
-                            return Err(eof_with_loc(self.ev));
-                        };
-                        ev.strip_node_tag();
-                        let replay = RecordedEvents::from_event(ev, origin);
-                        Mode::TaggedReplay(EnumScalarId::from_name(tag_name, location), replay)
-                    }
-                    other => {
-                        tagged_enum = other.map(|name| (name, location));
-                        let view = self.take_scalar_view()?;
-                        Self::validate_scalar_tag(
-                            view.tag,
-                            SfTag::String,
-                            "enum variant",
-                            view.location,
-                        )?;
-                        if self.cfg.no_schema
-                            && !view.tag.forces_string()
-                            && maybe_not_string(
-                                &view.effective,
-                                &view.style,
-                                self.cfg.strict_booleans,
-                                self.cfg.numeric_syntax(),
-                            )
-                        {
-                            return Err(self.quoting_required_for_scalar(&view));
-                        }
-                        Mode::Unit(EnumScalarId::from_view(view))
-                    }
-                }
-            }
-            Some(Ev::MapStart {
-                tag,
-                raw_tag,
-                location,
-                ..
-            }) => {
-                let location = *location;
-                let tag_name = tagged_enum_variant_name(raw_tag, tag, variants);
-                if let Some(tag_name) = tag_name
-                    && variants.contains(&tag_name.as_str())
-                {
-                    self.ev.strip_peeked_node_tag()?;
-                    return visitor.visit_enum(EA {
-                        variant: EnumScalarId::from_name(tag_name, location),
-                        payload: VA {
-                            ev: self.ev,
-                            cfg: self.cfg,
-                            kind: PayloadKind::TaggedMap,
-                            anchor_claims: self.anchor_claims,
-                            #[cfg(feature = "path_map")]
-                            segment: None,
-                            #[cfg(feature = "path_map")]
-                            path_recorder: self.path_recorder,
-                        },
-                    });
-                }
-
-                self.expect_map_start()?;
-                let mut key_de = YamlDeserializer::new(&mut *self.ev, self.cfg);
-                key_de.in_key = true;
-                if matches!(key_de.ev.peek()?, Some(Ev::Scalar { .. })) {
-                    #[cfg(feature = "path_map")]
-                    let reference_location = key_de.ev.reference_location();
-                    let view = key_de.take_scalar_view()?;
-                    #[cfg(feature = "path_map")]
-                    {
-                        variant_key = Some(Locations {
-                            reference_location,
-                            defined_location: view.location,
+        impl<'de, 'e> EnumState<'de, 'e> {
+            /// Resolve the variant and prepare the payload once for all enum visitors.
+            /// `de` supplies the input, `name` the enum tag and `variants` the accepted identifiers.
+            fn start(
+                mut de: YamlDeserializer<'de, 'e>,
+                name: &'static str,
+                variants: &'static [&'static str],
+            ) -> Result<Self, Error> {
+                #[cfg(feature = "path_map")]
+                let mut segment = None;
+                let (variant, kind) = match de.ev.peek()? {
+                    Some(Ev::RecursiveAlias { location, .. }) => {
+                        return Err(Error::RecursiveReferencesRequireWeakTypes {
+                            location: *location,
                         });
                     }
-                    Self::validate_scalar_tag(
-                        view.tag,
-                        SfTag::String,
-                        "enum variant",
-                        view.location,
-                    )?;
-                    if self.cfg.no_schema
-                        && !view.tag.forces_string()
-                        && maybe_not_string(
-                            &view.effective,
-                            &view.style,
-                            self.cfg.strict_booleans,
-                            self.cfg.numeric_syntax(),
-                        )
-                    {
-                        return Err(key_de.quoting_required_for_scalar(&view));
+                    Some(Ev::Scalar {
+                        tag,
+                        raw_tag,
+                        location,
+                        ..
+                    }) => {
+                        let location = *location;
+                        // Resolve the variant before interpreting its payload's tag or spelling.
+                        match tagged_enum_variant_name(raw_tag, tag, variants) {
+                            Some(tag_name) if variants.contains(&tag_name.as_str()) => (
+                                EnumScalarId::from_name(tag_name, location),
+                                PayloadKind::TaggedReplay(de.take_enum_replay()?),
+                            ),
+                            other => {
+                                let view = de.take_enum_scalar()?;
+                                if let Some(tagged) = other
+                                    && tagged != name
+                                {
+                                    return Err(Error::TaggedEnumMismatch {
+                                        tagged,
+                                        target: name,
+                                        location,
+                                    });
+                                }
+                                let kind = PayloadKind::Unit(view.location);
+                                (EnumScalarId::from_view(view), kind)
+                            }
+                        }
                     }
-                    Mode::Map(view.effective.into_owned(), view.location)
-                } else {
-                    match self.ev.next()? {
-                        Some(other) => {
-                            return Err(Error::ExpectedStringKeyForExternallyTaggedEnum {
-                                location: other.location(),
+                    Some(Ev::MapStart {
+                        tag,
+                        raw_tag,
+                        location,
+                        ..
+                    }) => {
+                        let location = *location;
+                        if let Some(tag_name) = tagged_enum_variant_name(raw_tag, tag, variants)
+                            && variants.contains(&tag_name.as_str())
+                        {
+                            de.ev.strip_peeked_node_tag()?;
+                            (
+                                EnumScalarId::from_name(tag_name, location),
+                                PayloadKind::TaggedMap,
+                            )
+                        } else {
+                            de.expect_map_start()?;
+                            let mut key_de = YamlDeserializer::new(&mut *de.ev, de.cfg);
+                            key_de.in_key = true;
+                            if !matches!(key_de.ev.peek()?, Some(Ev::Scalar { .. })) {
+                                return Err(match key_de.ev.next()? {
+                                    Some(other) => {
+                                        Error::ExpectedStringKeyForExternallyTaggedEnum {
+                                            location: other.location(),
+                                        }
+                                    }
+                                    None => eof_with_loc(key_de.ev),
+                                });
+                            }
+                            #[cfg(feature = "path_map")]
+                            let reference_location = key_de.ev.reference_location();
+                            let view = key_de.take_enum_scalar()?;
+                            // A YAML mapping introduces a key. Garde paths start at the variant's fields.
+                            #[cfg(feature = "path_map")]
+                            if de
+                                .path_recorder
+                                .as_ref()
+                                .is_some_and(|r| !r.garde_enum_paths)
+                            {
+                                segment = Some(PendingPathSegment {
+                                    segment: view.effective.as_ref().into(),
+                                    key: Some(Locations {
+                                        reference_location,
+                                        defined_location: view.location,
+                                    }),
+                                });
+                            }
+                            (
+                                EnumScalarId::from_name(view.effective.into_owned(), view.location),
+                                PayloadKind::Mapping,
+                            )
+                        }
+                    }
+                    Some(Ev::SeqStart {
+                        tag,
+                        raw_tag,
+                        location,
+                        ..
+                    }) => {
+                        let location = *location;
+                        if let Some(tag_name) = tagged_enum_variant_name(raw_tag, tag, variants)
+                            && variants.contains(&tag_name.as_str())
+                        {
+                            (
+                                EnumScalarId::from_name(tag_name, location),
+                                PayloadKind::TaggedReplay(de.take_enum_replay()?),
+                            )
+                        } else {
+                            if let Some(event) = de.ev.peek()? {
+                                validate_node_tag_kind(event)?;
+                            }
+                            return Err(Error::ExternallyTaggedEnumExpectedScalarOrMapping {
+                                location,
                             });
                         }
-                        None => return Err(eof_with_loc(self.ev)),
                     }
-                }
-            }
-            Some(Ev::SeqStart {
-                tag,
-                raw_tag,
-                location,
-                ..
-            }) => {
-                let location = *location;
-                if let Some(tag_name) = tagged_enum_variant_name(raw_tag, tag, variants)
-                    && variants.contains(&tag_name.as_str())
-                {
-                    // Consume the SeqStart, collect all events until SeqEnd, replay as untagged sequence
-                    let origin = self.ev.node_origin();
-                    let Some(seq_start) = self.ev.next()? else {
-                        return Err(eof_with_loc(self.ev));
-                    };
-                    let start_loc = seq_start.location();
-                    let mut replay_events = RecordedEvents::new();
-                    // Re-emit SeqStart without tag
-                    if let Ev::SeqStart {
-                        anchor, location, ..
-                    } = seq_start
-                    {
-                        replay_events.push(
-                            Ev::SeqStart {
-                                anchor,
-                                tag: SfTag::None,
-                                raw_tag: None,
-                                location,
-                            },
-                            origin,
-                        );
+                    Some(Ev::SeqEnd { location }) => {
+                        return Err(Error::UnexpectedSequenceEnd {
+                            location: *location,
+                        });
                     }
-                    let mut depth = 1usize;
-                    while depth > 0 {
-                        let _ = self.ev.peek()?;
-                        let origin = self.ev.node_origin();
-                        match self.ev.next()? {
-                            Some(ev @ (Ev::SeqStart { .. } | Ev::MapStart { .. })) => {
-                                depth += 1;
-                                replay_events.push(ev, origin);
-                            }
-                            Some(ev @ (Ev::SeqEnd { .. } | Ev::MapEnd { .. })) => {
-                                depth -= 1;
-                                replay_events.push(ev, origin);
-                            }
-                            Some(ev) => {
-                                replay_events.push(ev, origin);
-                            }
-                            None => return Err(eof_with_loc(self.ev)),
-                        }
+                    Some(Ev::MapEnd { location }) => {
+                        return Err(Error::UnexpectedMappingEnd {
+                            location: *location,
+                        });
                     }
-                    Mode::TaggedReplay(EnumScalarId::from_name(tag_name, start_loc), replay_events)
+                    Some(Ev::Taken { location }) => {
+                        return Err(Error::unexpected("consumed event").with_location(*location));
+                    }
+                    None => return Err(eof_with_loc(de.ev)),
+                };
+
+                // In `{V: value}` the value is a separate node with its own anchor.
+                let anchor_claims = if matches!(kind, PayloadKind::Mapping) {
+                    AnchorClaims::default()
                 } else {
-                    if let Some(event) = self.ev.peek()? {
-                        validate_node_tag_kind(event)?;
-                    }
-                    return Err(Error::ExternallyTaggedEnumExpectedScalarOrMapping { location });
-                }
+                    de.anchor_claims
+                };
+                Ok(Self {
+                    variant,
+                    payload: Variant {
+                        ev: de.ev,
+                        cfg: de.cfg,
+                        kind,
+                        anchor_claims,
+                        #[cfg(feature = "path_map")]
+                        segment,
+                        #[cfg(feature = "path_map")]
+                        path_recorder: de.path_recorder,
+                    },
+                })
             }
-            Some(Ev::SeqEnd { location }) => {
-                return Err(Error::UnexpectedSequenceEnd {
-                    location: *location,
-                });
-            }
-            Some(Ev::MapEnd { location }) => {
-                return Err(Error::UnexpectedMappingEnd {
-                    location: *location,
-                });
-            }
-            Some(Ev::Taken { location }) => {
-                return Err(Error::unexpected("consumed event").with_location(*location));
-            }
-            None => return Err(eof_with_loc(self.ev)),
-        };
-
-        if let Some((tag_name, location)) = tagged_enum
-            && tag_name != name
-        {
-            return Err(Error::TaggedEnumMismatch {
-                tagged: tag_name,
-                target: name,
-                location,
-            });
         }
 
-        struct EA<'de, A> {
-            variant: EnumScalarId<'de>,
-            payload: A,
-        }
-
-        impl<'de, A: de::VariantAccess<'de, Error = Error>> de::EnumAccess<'de> for EA<'de, A> {
+        impl<'de, 'e> de::EnumAccess<'de> for EnumState<'de, 'e> {
             type Error = Error;
-            type Variant = A;
+            type Variant = Variant<'de, 'e>;
 
             /// Provide the variant identifier to Serde and return a `VariantAccess`.
             fn variant_seed<Vv>(self, seed: Vv) -> Result<(Vv::Value, Self::Variant), Error>
@@ -3139,53 +3113,31 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             }
         }
 
-        /// A bare scalar is the entire enum node.
-        struct UnitVariantAccess(Location);
-
-        impl UnitVariantAccess {
-            fn expected_payload(self, expected: &'static str) -> Error {
-                <Error as de::Error>::invalid_type(de::Unexpected::UnitVariant, &expected)
-                    .with_location(self.0)
-            }
-        }
-
-        impl<'de> de::VariantAccess<'de> for UnitVariantAccess {
-            type Error = Error;
-
-            fn unit_variant(self) -> Result<(), Error> {
-                Ok(())
-            }
-
-            fn newtype_variant_seed<T: de::DeserializeSeed<'de>>(
-                self,
-                _: T,
-            ) -> Result<T::Value, Error> {
-                Err(self.expected_payload("newtype variant"))
-            }
-
-            fn tuple_variant<V: Visitor<'de>>(self, _: usize, _: V) -> Result<V::Value, Error> {
-                Err(self.expected_payload("tuple variant"))
-            }
-
-            fn struct_variant<V: Visitor<'de>>(
-                self,
-                _: &'static [&'static str],
-                _: V,
-            ) -> Result<V::Value, Error> {
-                Err(self.expected_payload("struct variant"))
-            }
-        }
-
-        enum PayloadKind {
+        enum PayloadKind<'de> {
+            Unit(Location),
             Mapping,
             TaggedMap,
-            TaggedReplay,
+            TaggedReplay(Box<ReplayEvents<'de>>),
         }
 
-        struct VA<'de, 'e> {
+        impl PayloadKind<'_> {
+            /// Bare scalar variants never consume a payload from the following node.
+            fn require_payload(&self, expected: &'static str) -> Result<(), Error> {
+                if let Self::Unit(location) = self {
+                    return Err(<Error as de::Error>::invalid_type(
+                        de::Unexpected::UnitVariant,
+                        &expected,
+                    )
+                    .with_location(*location));
+                }
+                Ok(())
+            }
+        }
+
+        struct Variant<'de, 'e> {
             ev: &'e mut dyn Events<'de>,
             cfg: Cfg,
-            kind: PayloadKind,
+            kind: PayloadKind<'de>,
             anchor_claims: AnchorClaims,
             #[cfg(feature = "path_map")]
             segment: Option<PendingPathSegment>,
@@ -3193,26 +3145,30 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             path_recorder: Option<&'e mut PathRecorder>,
         }
 
-        impl<'de> VA<'de, '_> {
+        impl<'de> Variant<'de, '_> {
             /// Enter the payload only after Serde accepts the variant. Restore
             /// the parent path even when the payload visitor returns an error.
             fn with_payload<R>(
                 &mut self,
                 f: impl FnOnce(YamlDeserializer<'de, '_>) -> Result<R, Error>,
             ) -> Result<R, Error> {
+                let ev: &mut dyn Events<'de> = match &mut self.kind {
+                    PayloadKind::TaggedReplay(replay) => &mut **replay,
+                    _ => self.ev,
+                };
                 #[cfg(feature = "path_map")]
                 if let (Some(recorder), Some(segment)) =
                     (self.path_recorder.as_deref_mut(), self.segment.take())
                 {
-                    let defined_location = self.ev.peek()?.map(Ev::location);
+                    let defined_location = ev.peek()?.map(Ev::location);
                     let value = defined_location.map(|defined_location| Locations {
-                        reference_location: self.ev.reference_location(),
+                        reference_location: ev.reference_location(),
                         defined_location,
                     });
                     recorder.push(segment.segment, value, segment.key);
                     let result = f(YamlDeserializer {
                         anchor_claims: self.anchor_claims,
-                        ..YamlDeserializer::new_with_path_recorder(self.ev, self.cfg, recorder)
+                        ..YamlDeserializer::new_with_path_recorder(ev, self.cfg, recorder)
                     });
                     recorder.pop();
                     return result;
@@ -3222,12 +3178,15 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     anchor_claims: self.anchor_claims,
                     #[cfg(feature = "path_map")]
                     path_recorder: self.path_recorder.as_deref_mut(),
-                    ..YamlDeserializer::new(self.ev, self.cfg)
+                    ..YamlDeserializer::new(ev, self.cfg)
                 })
             }
 
             /// In map mode (`{ Variant: ... }`) ensure the closing `}` is present.
-            fn expect_map_end(&mut self) -> Result<(), Error> {
+            fn finish_mapping(&mut self) -> Result<(), Error> {
+                if !matches!(self.kind, PayloadKind::Mapping) {
+                    return Ok(());
+                }
                 match self.ev.next()? {
                     Some(Ev::MapEnd { .. }) => Ok(()),
                     Some(other) => Err(Error::ExpectedMappingEndAfterEnumVariantValue {
@@ -3238,15 +3197,18 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             }
         }
 
-        impl<'de> de::VariantAccess<'de> for VA<'de, '_> {
+        impl<'de> de::VariantAccess<'de> for Variant<'de, '_> {
             type Error = Error;
 
             /// Handle unit variants with an explicit payload.
             fn unit_variant(mut self) -> Result<(), Error> {
+                if matches!(self.kind, PayloadKind::Unit(_)) {
+                    return Ok(());
+                }
                 if matches!(self.kind, PayloadKind::Mapping) {
                     if self.with_payload(|mut de| de.peek_null_value())? {
                         let _ = self.ev.next()?; // consume the null-like scalar
-                        return self.expect_map_end();
+                        return self.finish_mapping();
                     }
                     match self.ev.peek()? {
                         Some(Ev::MapEnd { .. }) => {
@@ -3268,6 +3230,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             where
                 T: de::DeserializeSeed<'de>,
             {
+                self.kind.require_payload("newtype variant")?;
                 // Garde derives a one-field tuple path even when Serde
                 // deserializes the newtype directly from its payload.
                 #[cfg(feature = "path_map")]
@@ -3285,7 +3248,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     let ctx = de.peek_scalar_redaction_ctx()?;
                     with_subtree_redaction(ctx, || seed.deserialize(de))
                 };
-                if matches!(self.kind, PayloadKind::TaggedReplay) {
+                if matches!(self.kind, PayloadKind::TaggedReplay(_)) {
                     return self.with_payload(deserialize);
                 }
 
@@ -3297,9 +3260,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 let value = self.with_payload(deserialize).map_err(|e| {
                     attach_alias_locations_if_missing(e, alias_reference_location, defined_location)
                 })?;
-                if matches!(self.kind, PayloadKind::Mapping) {
-                    self.expect_map_end()?;
-                }
+                self.finish_mapping()?;
                 Ok(value)
             }
 
@@ -3308,10 +3269,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             where
                 Vv: Visitor<'de>,
             {
+                self.kind.require_payload("tuple variant")?;
                 let result = self.with_payload(|de| de.deserialize_tuple(len, visitor))?;
-                if matches!(self.kind, PayloadKind::Mapping) {
-                    self.expect_map_end()?;
-                }
+                self.finish_mapping()?;
                 Ok(result)
             }
 
@@ -3324,67 +3284,14 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             where
                 Vv: Visitor<'de>,
             {
+                self.kind.require_payload("struct variant")?;
                 let result = self.with_payload(|de| de.deserialize_struct("", fields, visitor))?;
-                if matches!(self.kind, PayloadKind::Mapping) {
-                    self.expect_map_end()?;
-                }
+                self.finish_mapping()?;
                 Ok(result)
             }
         }
 
-        match mode {
-            Mode::Unit(variant) => visitor.visit_enum(EA {
-                payload: UnitVariantAccess(variant.location),
-                variant,
-            }),
-            Mode::Map(variant, variant_location) => {
-                // A YAML mapping introduces a key, whereas garde paths start
-                // directly at the variant's fields for either YAML spelling.
-                #[cfg(feature = "path_map")]
-                let segment = self
-                    .path_recorder
-                    .as_ref()
-                    .filter(|r| !r.garde_enum_paths)
-                    .map(|_| PendingPathSegment {
-                        segment: variant.as_str().into(),
-                        key: variant_key,
-                    });
-                visitor.visit_enum(EA {
-                    variant: EnumScalarId::from_name(variant, variant_location),
-                    payload: VA {
-                        ev: self.ev,
-                        cfg: self.cfg,
-                        kind: PayloadKind::Mapping,
-                        // In `{V: value}` the value is a separate node with its own anchor.
-                        anchor_claims: AnchorClaims::default(),
-                        #[cfg(feature = "path_map")]
-                        segment,
-                        #[cfg(feature = "path_map")]
-                        path_recorder: self.path_recorder,
-                    },
-                })
-            }
-            Mode::TaggedReplay(variant, replay_buf) => {
-                let mut replay = Box::new(ReplayEvents::new(
-                    replay_buf,
-                    #[cfg(feature = "properties")]
-                    self.ev.property_interpolation().clone(),
-                ));
-                visitor.visit_enum(EA {
-                    variant,
-                    payload: VA {
-                        ev: &mut *replay,
-                        cfg: self.cfg,
-                        kind: PayloadKind::TaggedReplay,
-                        anchor_claims: self.anchor_claims,
-                        #[cfg(feature = "path_map")]
-                        segment: None,
-                        #[cfg(feature = "path_map")]
-                        path_recorder: self.path_recorder,
-                    },
-                })
-            }
-        }
+        visitor.visit_enum(EnumState::start(self, name, variants)?)
     }
 
     /// Deserialize an identifier (e.g., struct field name); treated as string.
