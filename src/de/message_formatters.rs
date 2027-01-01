@@ -3,6 +3,7 @@ use crate::de_error::{Error, MessageFormatter, UserMessageFormatter, render_mess
 use crate::localizer::{ExternalMessage, Localizer};
 
 use std::borrow::Cow;
+use std::fmt;
 
 #[cfg(any(feature = "garde", feature = "validator"))]
 use crate::{
@@ -257,14 +258,20 @@ fn default_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) 
         } => Cow::Owned(if expected.is_empty() {
             format!("unknown variant `{variant}`, there are no variants")
         } else {
-            format!("unknown variant `{variant}`, expected {}", one_of(expected))
+            format!(
+                "unknown variant `{variant}`, expected {}",
+                ExpectedNames(expected)
+            )
         }),
         Error::SerdeUnknownField {
             field, expected, ..
         } => Cow::Owned(if expected.is_empty() {
             format!("unknown field `{field}`, there are no fields")
         } else {
-            format!("unknown field `{field}`, expected {}", one_of(expected))
+            format!(
+                "unknown field `{field}`, expected {}",
+                ExpectedNames(expected)
+            )
         }),
         Error::SerdeMissingField { field, .. } => Cow::Owned(format!("missing field `{field}`")),
         Error::UnexpectedContainerEndWhileReadingKeyNode { .. } => {
@@ -684,17 +691,25 @@ impl UserMessageFormatter {
     }
 }
 
-/// The expected names as serde's own `de::Error::unknown_field` and `unknown_variant` render
-/// them: "`a`", "`a` or `b`", or "one of `a`, `b`, `c`".
-fn one_of(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => format!("`{one}`"),
-        [a, b] => format!("`{a}` or `{b}`"),
-        _ => {
-            let quoted: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
-            format!("one of {}", quoted.join(", "))
+/// Writes Serde's list of expected fields or variants directly into the
+/// surrounding diagnostic without allocating a separate string for the list.
+struct ExpectedNames<'a>(&'a [&'a str]);
+
+impl fmt::Display for ExpectedNames<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.len() > 2 {
+            f.write_str("one of ")?;
         }
+        let separator = if self.0.len() == 2 { " or " } else { ", " };
+        for (i, name) in self.0.iter().enumerate() {
+            if i != 0 {
+                f.write_str(separator)?;
+            }
+            f.write_str("`")?;
+            f.write_str(name)?;
+            f.write_str("`")?;
+        }
+        Ok(())
     }
 }
 
@@ -1386,8 +1401,17 @@ mod tests {
     }
 
     #[test]
-    fn one_of_empty_names_is_empty() {
-        assert_eq!(one_of(&[]), "");
+    fn empty_expected_names_render_as_empty_text() {
+        assert_eq!(ExpectedNames(&[]).to_string(), "");
+    }
+
+    #[test]
+    fn expected_names_preserve_empty_names_punctuation_and_duplicates() {
+        let names = ["", "a, b", "α", "α"];
+        assert_eq!(
+            ExpectedNames(&names).to_string(),
+            "one of ``, `a, b`, `α`, `α`"
+        );
     }
 
     #[rstest::rstest]
