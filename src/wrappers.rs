@@ -10,53 +10,44 @@ pub struct FlowSeq<T>(pub T);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlowMap<T>(pub T);
 
+#[cfg(feature = "serialize")]
 pub(crate) const NAME_OCTAL: &str = "__yaml_octal";
+#[cfg(feature = "serialize")]
 pub(crate) const NAME_HEX: &str = "__yaml_hex";
 
-/// Read and write a nonnegative integer in YAML 1.2 octal notation.
+/// Write a nonnegative integer in octal, for example `0o700` for Unix permissions.
 ///
-/// Ordinary integer fields can read `0o700` but write it as `448`. Unix permissions
-/// are easier to read in octal, where each digit describes one set of permissions.
-/// `Octal<T>` writes an unquoted integer with a lowercase `0o` prefix.
-///
-/// Input must be a YAML integer spelled `0o` followed by one or more digits from
-/// `0` to `7`. Decimal values, legacy octal, signs, separators and strings are
-/// rejected even when options relax ordinary integer parsing. An explicit
-/// `!!int` tag allows quoted octal digits, as in `!!int '0o700'`.
+/// Reads exactly like `T`, including decimal and hexadecimal input. Enable
+/// `legacy_octal_numbers` to read `0700` as octal. Signed types can read
+/// negative values, but writing a negative value returns an error.
 /// Use `Tagged<Octal<T>>` to preserve the tag in `!mode 0o700`.
-/// The value must fit `T`. Use a directly deserialized field, since Serde
-/// buffering in untagged enums or flattened fields can discard the spelling.
 ///
 /// ```rust
 /// # #[cfg(all(feature = "serialize", feature = "deserialize"))]
 /// # {
 /// use serde_saphyr::{Octal, from_str, to_string};
 ///
-/// let mode = from_str::<Octal<u32>>("0o700").unwrap();
-/// assert_eq!(mode.0, 448);
+/// let mode = from_str::<Octal<u32>>("448").unwrap();
+/// assert_eq!(mode.0, 0o700);
 /// assert_eq!(to_string(&mode).unwrap(), "0o700\n");
-/// assert!(from_str::<Octal<u32>>("448").is_err());
 /// # }
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Octal<T>(pub T);
 
-/// Read and write a nonnegative integer in YAML 1.2 hexadecimal notation.
+/// Write a nonnegative integer in lowercase hexadecimal, for example `0xff`.
 ///
-/// Like [`Octal`], this requires the indicated notation on input. The prefix
-/// must be `0x`, followed by one or more hexadecimal digits in either case.
-/// Output uses lowercase digits without leading zeros, as in `0xff`.
-/// Use `Tagged<Hex<T>>` to preserve the tag in `!mask 0xff`.
+/// Like [`Octal`], this reads exactly like `T` and rejects negative values
+/// when writing. Use `Tagged<Hex<T>>` to preserve the tag in `!mask 0xff`.
 ///
 /// ```rust
 /// # #[cfg(all(feature = "serialize", feature = "deserialize"))]
 /// # {
 /// use serde_saphyr::{Hex, from_str, to_string};
 ///
-/// let mask = from_str::<Hex<u16>>("0xFF").unwrap();
+/// let mask = from_str::<Hex<u16>>("0o377").unwrap();
 /// assert_eq!(mask.0, 255);
 /// assert_eq!(to_string(&mask).unwrap(), "0xff\n");
-/// assert!(from_str::<Hex<u16>>("255").is_err());
 /// # }
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -400,37 +391,16 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for FlowMap<T> {
 }
 
 #[cfg(feature = "deserialize")]
-struct IntegerVisitor<T>(&'static str, PhantomData<T>);
-
-#[cfg(feature = "deserialize")]
-impl<T: num_traits::PrimInt> Visitor<'_> for IntegerVisitor<T> {
-    type Value = T;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "a YAML {} integer", self.0)
-    }
-
-    fn visit_u128<E: de::Error>(self, value: u128) -> Result<T, E> {
-        num_traits::cast(value)
-            .ok_or_else(|| E::custom(format_args!("{} integer out of range", self.0)))
+impl<'de, T: num_traits::PrimInt + Deserialize<'de>> Deserialize<'de> for Octal<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        T::deserialize(deserializer).map(Self)
     }
 }
 
 #[cfg(feature = "deserialize")]
-impl<'de, T: num_traits::PrimInt> Deserialize<'de> for Octal<T> {
+impl<'de, T: num_traits::PrimInt + Deserialize<'de>> Deserialize<'de> for Hex<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let visitor = IntegerVisitor("octal", PhantomData);
-        let value = deserializer.deserialize_newtype_struct(NAME_OCTAL, visitor)?;
-        Ok(Self(value))
-    }
-}
-
-#[cfg(feature = "deserialize")]
-impl<'de, T: num_traits::PrimInt> Deserialize<'de> for Hex<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let visitor = IntegerVisitor("hexadecimal", PhantomData);
-        let value = deserializer.deserialize_newtype_struct(NAME_HEX, visitor)?;
-        Ok(Self(value))
+        T::deserialize(deserializer).map(Self)
     }
 }
 

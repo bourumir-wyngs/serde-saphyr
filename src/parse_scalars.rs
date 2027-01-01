@@ -65,17 +65,6 @@ pub(crate) fn parse_yaml11_bool(s: &str) -> Option<bool> {
     }
 }
 
-/// Strip the required lowercase `prefix` from `s` and return its value in `radix`.
-/// Missing digits, separators, invalid digits and overflow return `None`.
-#[cfg(feature = "deserialize")]
-pub(crate) fn parse_yaml12_prefixed(s: &str, prefix: &str, radix: u32) -> Option<u128> {
-    let digits = s.strip_prefix(prefix)?;
-    if digits.contains('_') {
-        return None;
-    }
-    parse_digits_u128(digits, radix)
-}
-
 #[cfg(feature = "deserialize")]
 fn parse_digits_u128(digits: &str, radix: u32) -> Option<u128> {
     let mut val: u128 = 0;

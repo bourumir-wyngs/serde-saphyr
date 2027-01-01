@@ -1,6 +1,6 @@
 use serde_saphyr::{Hex, Octal};
 #[cfg(feature = "deserialize")]
-use serde_saphyr::{from_str, from_str_with_options, options};
+use serde_saphyr::{Options, from_str, from_str_with_options, options};
 #[cfg(feature = "serialize")]
 use serde_saphyr::{to_string, to_string_with_options};
 
@@ -21,47 +21,83 @@ fn prefixed_integers_stay_plain_even_when_strings_are_quoted() {
     assert!(to_string(&Hex(-1i32)).is_err());
 }
 
+/// Check that `input` under `options` gives `expected` for all three types.
+/// An expected value of `None` means all three reads must fail.
+#[cfg(feature = "deserialize")]
+fn check_input(input: &str, options: Options, expected: Option<u16>) {
+    let plain = from_str_with_options::<u16>(input, options.clone());
+    let octal = from_str_with_options::<Octal<u16>>(input, options.clone());
+    let hex = from_str_with_options::<Hex<u16>>(input, options);
+    assert_eq!(plain.ok(), expected, "u16: {input:?}");
+    assert_eq!(octal.ok(), expected.map(Octal), "Octal: {input:?}");
+    assert_eq!(hex.ok(), expected.map(Hex), "Hex: {input:?}");
+}
+
 #[cfg(feature = "deserialize")]
 #[test]
-fn requires_yaml_octal_even_with_permissive_options() {
+fn both_wrappers_read_ordinary_integer_spellings() {
     for input in [
-        // Other integer spellings.
         "448",
-        "700",
-        "0700",
-        "0",
-        "0O700",
+        "0o700",
         "0x1C0",
-        "0b111",
-        // Invalid octal syntax.
+        "0b111000000",
+        "0O700",
+        "0X1C0",
+        "0o7_00",
+        "0x1_c0",
+        "+0o700",
+        "!!int 448",
+        "!other 448",
+    ] {
+        check_input(input, Options::default(), Some(448));
+    }
+    for input in [
         "0o",
         "0o8",
-        "0o_7",
-        "0o7_0",
-        "+0o7",
-        "-0o7",
         "0o+7",
         "0o7.0",
-        // Different types and explicit tags.
+        "0x",
+        "0xG",
+        "0x+1",
+        "-0xff",
         "null",
         "true",
         "[]",
         "{}",
         "'0o7'",
-        "\"0o7\"",
-        "|-\n  0o7\n",
-        "!!str 0o7",
+        "!!str 0xff",
         "! 0o7",
-        "!other '0o7'",
-        "!other 7",
-        "!!int 7",
+        "!other '0xff'",
     ] {
-        let options = options! { legacy_octal_numbers: true, coerce_quoted_scalars: true };
-        assert!(
-            from_str_with_options::<Octal<u32>>(input, options).is_err(),
-            "accepted {input:?}"
-        );
+        check_input(input, Options::default(), None);
     }
+    assert_eq!(from_str::<Octal<i8>>("-1").unwrap(), Octal(-1));
+    assert_eq!(from_str::<Hex<i8>>("-0o10").unwrap(), Hex(-8));
+}
+
+#[cfg(feature = "deserialize")]
+#[test]
+fn legacy_octal_is_opt_in_for_both_wrappers() {
+    check_input("0700", Options::default(), None);
+    let legacy = options! { legacy_octal_numbers: true };
+    check_input("0700", legacy.clone(), Some(448));
+    check_input("0789", legacy.clone(), None);
+    check_input("0o_7", legacy, Some(7));
+    let strings = options! { legacy_octal_numbers: true, leading_zero_numbers_as_strings: true };
+    check_input("0700", strings, None);
+}
+
+#[cfg(feature = "deserialize")]
+#[test]
+fn both_wrappers_honor_integer_options() {
+    let strict = options! { lowercase_radix_prefixes_only: true, allow_numeric_underscores: false };
+    check_input("0XFF", strict.clone(), None);
+    check_input("0o7_0", strict, None);
+    let coerce = options! { coerce_quoted_scalars: true };
+    check_input("'0xff'", coerce.clone(), Some(255));
+    check_input("|-\n  0o7\n", coerce.clone(), Some(7));
+    check_input("!other '0o7'", coerce.clone(), None);
+    check_input("!!str 0o7", coerce, None);
 }
 
 #[cfg(feature = "deserialize")]
@@ -78,36 +114,13 @@ fn accepts_octal_integers_and_checks_the_target_range() {
 
 #[cfg(feature = "deserialize")]
 #[test]
-fn hex_requires_lowercase_prefix_and_accepts_either_digit_case() {
+fn accepts_hex_integers_and_checks_the_target_range() {
     assert_eq!(from_str::<Hex<u8>>("0x00aF").unwrap(), Hex(175));
     assert_eq!(from_str::<Hex<i8>>("!!int '0x7F'").unwrap(), Hex(127));
     assert!(from_str::<Hex<i8>>("0x80").is_err());
     assert!(from_str::<Hex<u8>>("0x100").is_err());
     let overflow = format!("{:#x}0", u128::MAX);
     assert!(from_str::<Hex<u128>>(&overflow).is_err());
-
-    for input in [
-        "255",
-        "0o377",
-        "0XFF",
-        "0x",
-        "0xG",
-        "0xF_F",
-        "0x+1",
-        "+0xff",
-        "-0xff",
-        "'0xff'",
-        "!!str 0xff",
-        "! 0xff",
-        "!other '0xff'",
-        "!other 255",
-    ] {
-        let options = options! { coerce_quoted_scalars: true };
-        assert!(
-            from_str_with_options::<Hex<u32>>(input, options).is_err(),
-            "accepted {input:?}"
-        );
-    }
 }
 
 #[cfg(feature = "deserialize")]
@@ -143,11 +156,11 @@ fn compose_checks_the_source_tag_and_the_expanded_digits() {
         let hex = |input, value| from_str_with_options::<Hex<u32>>(input, opts(value));
 
         assert_eq!(octal("$N", "0o755").unwrap(), Octal(0o755));
-        assert!(octal("$N", "493").is_err());
+        assert_eq!(octal("$N", "493").unwrap(), Octal(493));
         assert_eq!(octal("!other $N", "0o755").unwrap(), Octal(0o755));
         assert!(octal("! $N", "0o755").is_err());
         assert_eq!(hex("$N", "0xAf").unwrap(), Hex(0xaf));
-        assert!(hex("$N", "175").is_err());
+        assert_eq!(hex("$N", "175").unwrap(), Hex(175));
         assert_eq!(hex("!other $N", "0xAf").unwrap(), Hex(0xaf));
         assert!(hex("!!str $N", "0xAf").is_err());
     }
@@ -156,7 +169,7 @@ fn compose_checks_the_source_tag_and_the_expanded_digits() {
 #[cfg(feature = "deserialize")]
 #[test]
 fn invalid_spelling_and_overflow_point_to_the_scalar() {
-    for input in ["- 0o7\n- 448\n", "- 0o7\n- 0o400\n"] {
+    for input in ["- 0o7\n- 0o8\n", "- 0o7\n- 0o400\n"] {
         let err = from_str::<Vec<Octal<u8>>>(input).unwrap_err();
         let location = err.location().unwrap();
         assert_eq!((location.line(), location.column()), (2, 3));
@@ -197,7 +210,8 @@ mod round_trip {
         let settings: Settings = from_str(yaml).unwrap();
         assert_eq!(settings.mode, Some(Octal(448)));
         assert_eq!(to_string(&settings).unwrap(), yaml);
-        assert!(from_str::<Settings>("mode: 448\ncount: 448").is_err());
+        let decimal: Settings = from_str("mode: 448\ncount: 448").unwrap();
+        assert_eq!(decimal, settings);
         let unset: Settings = from_str("mode: null\ncount: 0").unwrap();
         assert_eq!(unset.mode, None);
         assert_eq!(to_string(&unset).unwrap(), "mode: null\ncount: 0\n");
@@ -214,7 +228,8 @@ mod round_trip {
         let flow = to_string(&FlowMap(&map)).unwrap();
         assert_eq!(flow.trim(), format!("{{{pair}}}"));
         assert_eq!(from_str::<Map>(&flow).unwrap(), map);
-        assert!(from_str::<Map>("448: 0o644").is_err());
+        let decimal: Map = from_str("448: 0o644").unwrap();
+        assert_eq!(to_string(&decimal).unwrap(), "0o700: 0o644\n");
     }
 
     #[test]
@@ -224,7 +239,9 @@ mod round_trip {
         let yaml = "{0xffffffffffffffffffffffffffffffff: 0o644}";
         assert_eq!(from_str::<Map>(yaml).unwrap(), map);
         assert_eq!(to_string(&FlowMap(&map)).unwrap().trim(), yaml);
-        assert!(from_str::<Map>("255: 0o644").is_err());
+        let mixed: Map = from_str("0o377: 0x1a4").unwrap();
+        assert_eq!(from_str::<Map>("255: 0o644").unwrap(), mixed);
+        assert_eq!(to_string(&mixed).unwrap(), "0xff: 0o644\n");
     }
 
     #[test]

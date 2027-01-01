@@ -47,10 +47,9 @@ use crate::location::{Location, Locations};
 use crate::parse_scalars::{
     NumericSyntax, decimal_literal_is_nonzero, is_signed_nan, maybe_not_string, parse_int_signed,
     parse_int_unsigned, parse_true_false_ignore_case, parse_yaml11_bool, parse_yaml12_bool,
-    parse_yaml12_float, parse_yaml12_prefixed, scalar_is_null, scalar_is_nullish,
-    try_parse_float_incl_overflow, yaml_trim,
+    parse_yaml12_float, scalar_is_null, scalar_is_nullish, try_parse_float_incl_overflow,
+    yaml_trim,
 };
-use crate::wrappers::{NAME_HEX, NAME_OCTAL};
 
 struct TupleLenExpected {
     len: usize,
@@ -255,7 +254,6 @@ pub(crate) enum NewtypeKind {
     #[cfg(feature = "comments")]
     Commented,
     Tagged,
-    PrefixedInteger,
     Anchor(AnchorKind),
     Ordinary,
 }
@@ -269,7 +267,6 @@ impl AnchorClaims {
             #[cfg(feature = "comments")]
             "__yaml_commented" => return NewtypeKind::Commented,
             "__yaml_tagged" => return NewtypeKind::Tagged,
-            NAME_OCTAL | NAME_HEX => return NewtypeKind::PrefixedInteger,
             "__yaml_rc_weak_anchor" => return NewtypeKind::Anchor(AnchorKind::Rc),
             "__yaml_arc_weak_anchor" => return NewtypeKind::Anchor(AnchorKind::Arc),
             "__yaml_rc_recursion" => return NewtypeKind::Anchor(AnchorKind::RcRecursive),
@@ -1880,37 +1877,6 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             #[cfg(feature = "comments")]
             NewtypeKind::Commented => commented_deser::deserialize_yaml_commented(self, visitor),
             NewtypeKind::Tagged => tagged_deser::deserialize_yaml_tagged(self, visitor),
-            NewtypeKind::PrefixedInteger => {
-                let (prefix, radix, ty) = if n == NAME_OCTAL {
-                    ("0o", 8, "octal integer such as 0o700")
-                } else {
-                    ("0x", 16, "hexadecimal integer such as 0xff")
-                };
-                // Compose interpolation can replace the source tag. Check it first,
-                // then validate the spelling of the expanded value.
-                if let Some(Ev::Scalar {
-                    tag,
-                    style,
-                    location,
-                    ..
-                }) = self.ev.peek()?
-                {
-                    let plain = style.is_plain() && matches!(tag, SfTag::None | SfTag::Other);
-                    if !plain && *tag != SfTag::Int {
-                        return Err(Error::InvalidScalar {
-                            ty,
-                            location: *location,
-                        });
-                    }
-                }
-                let view = self.take_scalar_view()?;
-                let location = view.location;
-                let value = parse_yaml12_prefixed(&view.effective, prefix, radix)
-                    .ok_or(Error::InvalidScalar { ty, location })?;
-                visitor
-                    .visit_u128(value)
-                    .map_err(|err: Error| err.with_location(location))
-            }
             NewtypeKind::Anchor(kind) => {
                 let anchor = self.peek_anchor_id()?;
                 anchor_store::with_anchor_context(kind, anchor, || {
