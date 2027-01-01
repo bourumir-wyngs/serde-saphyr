@@ -16,7 +16,7 @@ use super::error::{
 use super::events::PropertyInterpolation;
 use super::events::{
     Ev, Events, RecordedEvents, ReplayEvents, attach_alias_locations_if_missing, eof_with_loc,
-    with_deferred_recursive_aliases,
+    peek_location, with_deferred_recursive_aliases,
 };
 use super::key_nodes::{
     KeyFingerprint, KeyNode, PendingEntry, apply_duplicate_key_policy_to_entries, capture_key_node,
@@ -537,6 +537,14 @@ impl ParsedInteger {
     }
 }
 
+/// Preserve parser borrows for both scalar values and identifiers.
+fn visit_text<'de, V: Visitor<'de>>(text: Cow<'de, str>, visitor: V) -> Result<V::Value, Error> {
+    match text {
+        Cow::Borrowed(value) => visitor.visit_borrowed_str(value),
+        Cow::Owned(value) => visitor.visit_string(value),
+    }
+}
+
 fn decode_binary_string(value: &str, location: Location) -> Result<String, Error> {
     let bytes = decode_base64_yaml(value).map_err(|err| err.with_location(location))?;
     String::from_utf8(bytes).map_err(|_| Error::BinaryNotUtf8 { location })
@@ -706,11 +714,8 @@ impl<'de> de::Deserializer<'de> for EnumScalarId<'de> {
         });
         let location = self.location;
         let effective = self.effective;
-        with_scalar_redaction(ctx, move || match effective {
-            Cow::Borrowed(value) => visitor.visit_borrowed_str(value),
-            Cow::Owned(value) => visitor.visit_string(value),
-        })
-        .map_err(|err| err.with_location(location))
+        with_scalar_redaction(ctx, move || visit_text(effective, visitor))
+            .map_err(|err| err.with_location(location))
     }
 
     serde_core::forward_to_deserialize_any! {
@@ -868,6 +873,49 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         }
     }
 
+    /// Decode a binary scalar or collect a sequence of YAML byte values.
+    fn take_bytes(&mut self) -> Result<Vec<u8>, Error> {
+        if let Some(view) = self.peek_scalar_view()? {
+            let location = view.location;
+            if view.tag == SfTag::Binary {
+                return self.take_binary_bytes();
+            }
+            return Err(Error::BytesNotSupportedMissingBinaryTag { location });
+        }
+
+        match self.ev.peek()? {
+            // Untagged → expect a sequence of YAML integers (0..=255) and pack into bytes
+            Some(Ev::SeqStart { .. }) => {
+                self.expect_seq_start()?;
+                let mut out = Vec::new();
+                loop {
+                    match self.ev.peek()? {
+                        Some(Ev::SeqEnd { .. }) => {
+                            let _ = self.ev.next()?; // consume end
+                            break;
+                        }
+                        Some(_) => {
+                            // Deserialize each element as u8 using our own Deser
+                            let b: u8 = <u8 as serde_core::Deserialize>::deserialize(
+                                YamlDeserializer::new(&mut *self.ev, self.cfg),
+                            )?;
+                            out.push(b);
+                        }
+                        None => return Err(eof_with_loc(self.ev)),
+                    }
+                }
+                Ok(out)
+            }
+
+            // Anything else is unexpected here
+            Some(other) => Err(
+                Error::unexpected("scalar (!!binary) or sequence of 0..=255")
+                    .with_location(other.location()),
+            ),
+            None => Err(eof_with_loc(self.ev)),
+        }
+    }
+
     /// Validate the variant name for both bare scalars and mapping keys.
     fn take_enum_scalar(&mut self) -> Result<ScalarView<'de>, Error> {
         let view = self.take_scalar_view()?;
@@ -970,11 +1018,10 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
     ) -> Result<V::Value, Error> {
         let (value, source) = self.take_string_scalar()?;
         match value {
-            Cow::Borrowed(value) => visitor.visit_borrowed_str(value),
             Cow::Owned(value) if borrowed_target => visitor
                 .visit_string(value)
                 .map_err(|e| self.borrowed_string_error(e, source)),
-            Cow::Owned(value) => visitor.visit_string(value),
+            text => visit_text(text, visitor),
         }
     }
 
@@ -1504,10 +1551,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
                 return Err(Error::TaggedScalarCannotDeserializeIntoString { location });
             }
 
-            return match view.effective {
-                Cow::Borrowed(b) => visitor.visit_borrowed_str(b),
-                Cow::Owned(s) => visitor.visit_string(s),
-            };
+            return visit_text(view.effective, visitor);
         }
 
         let boolean = if self.cfg.strict_booleans {
@@ -1527,10 +1571,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         // Preserve selected spellings before either numeric parser can consume
         // them. Explicit numeric tags have already dispatched above.
         if is_signed_nan(t) {
-            return match view.effective {
-                Cow::Borrowed(b) => visitor.visit_borrowed_str(b),
-                Cow::Owned(s) => visitor.visit_string(s),
-            };
+            return visit_text(view.effective, visitor);
         }
 
         // Parse the full integer range before trying a potentially lossy float
@@ -1552,10 +1593,7 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
 
         // Fallback: treat as string as-is, preserving zero-copy borrowing when the
         // parser handed us a slice of the original input.
-        match view.effective {
-            Cow::Borrowed(b) => visitor.visit_borrowed_str(b),
-            Cow::Owned(s) => visitor.visit_string(s),
-        }
+        visit_text(view.effective, visitor)
     }
 
     /// Peek at the next event's anchor id, if any (0 indicates no anchor).
@@ -1776,45 +1814,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// - Tagged scalar → base64-decoded `Vec<u8>` into `Visitor::visit_byte_buf`.
     /// - Sequence of integers → packed into `Vec<u8>` and visited.
     fn deserialize_bytes<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        if let Some(view) = self.peek_scalar_view()? {
-            let location = view.location;
-            if view.tag == SfTag::Binary {
-                return visitor.visit_byte_buf(self.take_binary_bytes()?);
-            }
-            return Err(Error::BytesNotSupportedMissingBinaryTag { location });
-        }
-
-        match self.ev.peek()? {
-            // Untagged → expect a sequence of YAML integers (0..=255) and pack into bytes
-            Some(Ev::SeqStart { .. }) => {
-                self.expect_seq_start()?;
-                let mut out = Vec::new();
-                loop {
-                    match self.ev.peek()? {
-                        Some(Ev::SeqEnd { .. }) => {
-                            let _ = self.ev.next()?; // consume end
-                            break;
-                        }
-                        Some(_) => {
-                            // Deserialize each element as u8 using our own Deser
-                            let b: u8 = <u8 as serde_core::Deserialize>::deserialize(
-                                YamlDeserializer::new(&mut *self.ev, self.cfg),
-                            )?;
-                            out.push(b);
-                        }
-                        None => return Err(eof_with_loc(self.ev)),
-                    }
-                }
-                visitor.visit_byte_buf(out)
-            }
-
-            // Anything else is unexpected here
-            Some(other) => Err(
-                Error::unexpected("scalar (!!binary) or sequence of 0..=255")
-                    .with_location(other.location()),
-            ),
-            None => Err(eof_with_loc(self.ev)),
-        }
+        visitor.visit_byte_buf(self.take_bytes()?)
     }
 
     /// Deserialize owned bytes; same semantics as `deserialize_bytes`.
@@ -1905,10 +1905,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 // A newtype consumes no event, so `Newtype(Option<Box<Newtype>>)` re-reads
                 // the same node forever. Count it against the depth budget, as serde_yaml
                 // charged `remaining_depth` for every newtype struct.
-                let location = match self.ev.peek()? {
-                    Some(ev) => ev.location(),
-                    None => self.ev.last_location(),
-                };
+                let location = peek_location(self.ev)?;
                 self.cfg = self.cfg.enter_container(location)?;
                 let _depth = Depth::enter(self.cfg.depth);
                 visitor.visit_newtype_struct(self)
@@ -1953,10 +1950,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 // Comments from the parent slot or above an alias belong to the first item.
                 let mut comments = std::mem::take(&mut de.pending_value_comments);
                 comments.extend(de.ev.take_leading_comments_for_next_node()?);
-                let location = match de.ev.peek()? {
-                    Some(ev) => ev.location(),
-                    None => de.ev.last_location(),
-                };
+                let location = peek_location(de.ev)?;
                 let cfg = de.cfg.enter_container(location)?;
                 de.expect_seq_start()?;
                 Ok(Self::Live(Stream {
@@ -2114,6 +2108,42 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// implicit empty collections use the same `MapAccess` type, so each struct
     /// needs only one specialization of its generated `visit_map` method.
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        /// Apply the merge and field-name policies in `cfg` to `key`. Read a merge
+        /// value from `ev` into `batches` and return true even if it had no entries.
+        /// Return false for a normal key whose value still needs to be read.
+        fn process_merge_key<'de>(
+            ev: &mut dyn Events<'de>,
+            key: &KeyNode<'de>,
+            cfg: &Cfg,
+            batches: &mut VecDeque<Vec<PendingEntry<'de>>>,
+        ) -> Result<bool, Error> {
+            if is_merge_key(key) {
+                match cfg.merge_keys {
+                    MergeKeyPolicy::Merge => {
+                        // Fill lookahead first so an alias points to its use site.
+                        ev.peek()?;
+                        let reference = ev.reference_location();
+                        let entries = pending_entries_from_live_events(ev, reference, *cfg)?;
+                        if !entries.is_empty() {
+                            batches.push_back(entries);
+                        }
+                        return Ok(true);
+                    }
+                    MergeKeyPolicy::AsOrdinary => {}
+                    MergeKeyPolicy::Error => {
+                        return Err(Error::MergeKeyNotAllowed {
+                            location: key.location(),
+                        });
+                    }
+                }
+            }
+
+            if cfg.reject_tagged_field_names {
+                key.validate_field_name_tag()?;
+            }
+            Ok(false)
+        }
+
         fn collect_last_wins_entries<'de>(
             ev: &mut dyn Events<'de>,
             mut first_key_comments: Vec<Cow<'de, str>>,
@@ -2144,29 +2174,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         }
                     };
 
-                    if is_merge_key(&key) {
-                        match cfg.merge_keys {
-                            MergeKeyPolicy::Merge => {
-                                let _ = ev.peek()?;
-                                let merge_ref_loc = ev.reference_location();
-                                let entries =
-                                    pending_entries_from_live_events(ev, merge_ref_loc, cfg)?;
-                                if !entries.is_empty() {
-                                    merge_batches.push_back(entries);
-                                }
-                                continue;
-                            }
-                            MergeKeyPolicy::AsOrdinary => {}
-                            MergeKeyPolicy::Error => {
-                                return Err(Error::MergeKeyNotAllowed {
-                                    location: key.location(),
-                                });
-                            }
-                        }
-                    }
-
-                    if cfg.reject_tagged_field_names {
-                        key.validate_field_name_tag()?;
+                    if process_merge_key(ev, &key, &cfg, &mut merge_batches)? {
+                        continue;
                     }
                     let value_separator_comments =
                         ev.take_separator_comments_before_mapping_value()?;
@@ -2531,40 +2540,18 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                                 std::mem::take(&mut self.pending_first_key_comments);
                             key_comments.extend(self.ev.take_leading_comments_for_next_node()?);
                             let mut key_node = capture_key_node(self.ev, &self.cfg)?;
-                            if is_merge_key(&key_node) {
-                                match self.cfg.merge_keys {
-                                    MergeKeyPolicy::Merge => {
-                                        // Preserve where the merge value is *referenced* (use-site).
-                                        // For alias merges (`<<: *m`), `key_node`/`value_node`
-                                        // locations will point at the anchored mapping, but we want
-                                        // `referenced` to point at the alias token.
-                                        let _ = self.ev.peek()?;
-                                        let merge_ref_loc = self.ev.reference_location();
-                                        let entries = pending_entries_from_live_events(
-                                            self.ev,
-                                            merge_ref_loc,
-                                            Cfg {
-                                                reject_tagged_field_names: self.struct_mode
-                                                    && self.cfg.reject_tagged_field_names,
-                                                ..self.cfg
-                                            },
-                                        )?;
-                                        if !entries.is_empty() {
-                                            self.merge_stack.push_back(entries);
-                                        }
-                                        continue;
-                                    }
-                                    MergeKeyPolicy::AsOrdinary => {}
-                                    MergeKeyPolicy::Error => {
-                                        return Err(Error::MergeKeyNotAllowed {
-                                            location: key_node.location(),
-                                        });
-                                    }
-                                }
-                            }
-
-                            if self.struct_mode && self.cfg.reject_tagged_field_names {
-                                key_node.validate_field_name_tag()?;
+                            let key_cfg = Cfg {
+                                reject_tagged_field_names: self.struct_mode
+                                    && self.cfg.reject_tagged_field_names,
+                                ..self.cfg
+                            };
+                            if process_merge_key(
+                                self.ev,
+                                &key_node,
+                                &key_cfg,
+                                &mut self.merge_stack,
+                            )? {
+                                continue;
                             }
 
                             if matches!(self.cfg.dup_policy, DuplicateKeyPolicy::LastWins)
@@ -2576,11 +2563,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                                 self.pending = collect_last_wins_entries(
                                     self.ev,
                                     key_comments,
-                                    Cfg {
-                                        reject_tagged_field_names: self.struct_mode
-                                            && self.cfg.reject_tagged_field_names,
-                                        ..self.cfg
-                                    },
+                                    key_cfg,
                                     Some(key_node),
                                     &self.seen,
                                     std::mem::take(&mut self.merge_stack),
@@ -2648,10 +2631,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         (&mut *self.ev, in_key, None)
                     };
 
-                let defined_location = match events.peek()? {
-                    Some(ev) => ev.location(),
-                    None => events.last_location(),
-                };
+                let defined_location = peek_location(events)?;
                 let alias_reference_location = events.alias_reference_location();
                 let mut de = YamlDeserializer::new(events, self.cfg);
                 de.in_key = in_key;
@@ -2717,10 +2697,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         _guards: YamlDeserializer::mapping_location_guards(locations),
                     });
                 }
-                let map_location = match de.ev.peek()? {
-                    Some(ev) => ev.location(),
-                    None => de.ev.last_location(),
-                };
+                let map_location = peek_location(de.ev)?;
                 let map_reference_location = de.ev.reference_location();
                 let child_cfg = de.cfg.enter_container(map_location)?;
                 let struct_mode = matches!(de.map_kind, MapKind::Struct);
@@ -3207,10 +3184,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     return self.with_payload(deserialize);
                 }
 
-                let defined_location = match self.ev.peek()? {
-                    Some(ev) => ev.location(),
-                    None => self.ev.last_location(),
-                };
+                let defined_location = peek_location(self.ev)?;
                 let alias_reference_location = self.ev.alias_reference_location();
                 let value = self.with_payload(deserialize).map_err(|e| {
                     attach_alias_locations_if_missing(e, alias_reference_location, defined_location)
