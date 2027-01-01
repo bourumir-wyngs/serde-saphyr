@@ -2112,6 +2112,8 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             Ok(MapSer::flow(self, depth_next))
         } else {
             let node_properties_broke_line = self.has_pending_node_properties();
+            // Depth of this map's node properties and keys.
+            let mut map_depth = self.state.depth;
             // A map opened right after `- ` has its keys two columns past the dash, but its
             // nested values are indented by levels from the dash: with a one-column
             // `indent_step` a nested value would land left of its key. Start such a map on its
@@ -2125,7 +2127,7 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
                 self.state.pending_layout.pending_inline_map = false;
                 self.newline()?;
                 if let Some(d) = self.state.after_dash_depth {
-                    self.state.depth = checked_depth_add(d, 1)?;
+                    map_depth = checked_depth_add(d, 1)?;
                 }
             }
             let inline_first = self.state.pending_layout.pending_inline_map;
@@ -2154,7 +2156,12 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
                 self.state.last_value_was_block = false;
             }
 
-            self.write_anchor_for_complex_node()?;
+            // Node properties are indented by `state.depth`. Restore it right after them, even on
+            // error: the next value written with this serializer must not inherit this map's depth.
+            let saved_depth = std::mem::replace(&mut self.state.depth, map_depth);
+            let result = self.write_anchor_for_complex_node();
+            self.state.depth = saved_depth;
+            result?;
             if inline_first {
                 // Suppress newline after a list dash for inline map first key.
                 self.state.pending_layout.pending_inline_map = false;
@@ -2194,7 +2201,7 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             } else if was_inline_value && self.state.current_map_depth.is_some() {
                 self.state.current_map_depth.unwrap_or(self.state.depth)
             } else {
-                self.state.depth
+                map_depth
             };
             let depth_next = if inline_first || was_inline_value {
                 checked_depth_add(base, 1)?
