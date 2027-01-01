@@ -203,6 +203,11 @@ impl<'de> Deserialize<'de> for CountedKeys {
 #[case::empty("{}", 0, vec![])]
 #[case::two_keys("!str foo: 1\n!!str foo: 2\n", 2, vec![Key::Str("foo".into()), Key::Foo])]
 #[case::trailing_duplicates("!str foo: 1\n!str foo: 2\n", 1, vec![Key::Str("foo".into())])]
+#[case::live_and_merged_duplicates(
+    "!str foo: 1\n!str foo: 2\n<<: [{!str foo: 3, !!str foo: 4}]\n",
+    2,
+    vec![Key::Str("foo".into()), Key::Foo]
+)]
 fn key_seeds_are_never_probed_or_reused(
     #[case] yaml: &str,
     #[case] calls: usize,

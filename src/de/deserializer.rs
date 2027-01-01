@@ -2325,17 +2325,14 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 Ok(())
             }
 
-            /// Check a captured key and replay it into the visitor's seed. A suppressed
-            /// duplicate leaves the seed available and returns `None` so the caller
-            /// can discard the corresponding live or buffered value.
-            fn deserialize_recorded_key<K>(
+            /// Replay a captured key into `visit`. Return false for a suppressed
+            /// duplicate so the caller can discard its live or buffered value
+            /// without consuming the seed.
+            fn visit_recorded_key(
                 &mut self,
-                seed: &mut Option<K>,
                 key: &mut KeyNode<'de>,
-            ) -> Result<Option<K::Value>, Error>
-            where
-                K: de::DeserializeSeed<'de>,
-            {
+                visit: &mut dyn FnMut(YamlDeserializer<'de, '_>) -> Result<(), Error>,
+            ) -> Result<bool, Error> {
                 let location = key.location();
                 let mut key_empty_map_node = false;
                 let mut vacant = None;
@@ -2348,7 +2345,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     if remembers_seen_keys(&self.cfg) {
                         match self.seen.entry(key.take_fingerprint()) {
                             Entry::Vacant(slot) => vacant = Some(slot),
-                            Entry::Occupied(_) if self.flushing_merges => return Ok(None),
+                            Entry::Occupied(_) if self.flushing_merges => return Ok(false),
                             Entry::Occupied(_) => match self.cfg.dup_policy {
                                 DuplicateKeyPolicy::Error => {
                                     let key = key
@@ -2356,7 +2353,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                                         .map(str::to_owned);
                                     return Err(Error::DuplicateMappingKey { key, location });
                                 }
-                                DuplicateKeyPolicy::FirstWins => return Ok(None),
+                                DuplicateKeyPolicy::FirstWins => return Ok(false),
                                 DuplicateKeyPolicy::LastWins | DuplicateKeyPolicy::PassThrough => {}
                             },
                         }
@@ -2371,9 +2368,6 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     }
                 }
 
-                let Some(seed) = seed.take() else {
-                    return Err(Error::InternalSeedReusedForMapKey { location });
-                };
                 let events = key.take_events();
                 #[cfg(feature = "path_map")]
                 let path_key = self
@@ -2407,7 +2401,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     key_empty_map_node,
                     ..YamlDeserializer::new(&mut replay, self.cfg)
                 };
-                let value = seed.deserialize(de).map_err(|e| {
+                visit(de).map_err(|e| {
                     if e.location().is_none() {
                         e.with_location(location)
                     } else {
@@ -2419,7 +2413,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 if let Some(slot) = vacant {
                     slot.insert(());
                 }
-                Ok(Some(value))
+                Ok(true)
             }
 
             /// Push a batch of entries to the front of the pending queue in order.
@@ -2462,23 +2456,15 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
 
                 Ok(())
             }
-        }
 
-        impl<'de> de::MapAccess<'de> for MA<'de, '_> {
-            type Error = Error;
-
-            fn size_hint(&self) -> Option<usize> {
-                (self.live_done && self.pending.is_empty())
-                    .then(|| usize::from(self.tag_entry.as_ref().is_some_and(|e| e.name.is_some())))
-            }
-
-            /// Produce the next key for the visitor, honoring duplicate policy and merges.
-            fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Error>
-            where
-                K: de::DeserializeSeed<'de>,
-            {
+            /// Call `visit` once for the next visible key, or leave it untouched at
+            /// the end of the map. Erasing the callback here shares the entire
+            /// selection loop across Serde's per-struct field seeds.
+            fn visit_next_key(
+                &mut self,
+                visit: &mut dyn FnMut(YamlDeserializer<'de, '_>) -> Result<(), Error>,
+            ) -> Result<(), Error> {
                 clear_ended_mapping_start();
-                let mut seed = Some(seed);
                 if let Some(entry) = self.tag_entry.as_mut()
                     && let Some(tag) = entry.name.take()
                 {
@@ -2489,7 +2475,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         events: RecordedEvents::from_event(event, self.ev.node_origin()),
                         location,
                     };
-                    return self.deserialize_recorded_key(&mut seed, &mut key);
+                    self.visit_recorded_key(&mut key, visit)?;
+                    return Ok(());
                 }
 
                 loop {
@@ -2502,21 +2489,20 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             value_separator_comments,
                             value_comments,
                         } = entry;
-                        let Some(key_value) = self.deserialize_recorded_key(&mut seed, &mut key)?
-                        else {
+                        if !self.visit_recorded_key(&mut key, visit)? {
                             self.validate_skipped_node(&value)?;
                             continue;
-                        };
+                        }
                         self.have_key = true;
                         self.pending_field_comments = field_comments;
                         self.pending_value_separator_comments = value_separator_comments;
                         self.pending_value_comments = value_comments;
                         self.pending_value = Some(Box::new((value, reference_location)));
-                        return Ok(Some(key_value));
+                        return Ok(());
                     }
 
                     if self.live_done {
-                        return Ok(None);
+                        return Ok(());
                     }
 
                     if self.flushing_merges {
@@ -2525,7 +2511,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         }
                         self.flushing_merges = false;
                         self.live_done = true;
-                        return Ok(None);
+                        return Ok(());
                     }
 
                     match self.ev.peek()? {
@@ -2533,15 +2519,9 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             let _ = self.ev.next()?; // consume end
                             if self.merge_stack.is_empty() {
                                 self.live_done = true;
-                                return Ok(None);
+                                return Ok(());
                             }
                             self.flushing_merges = true;
-                            if self.enqueue_next_merge_batch() {
-                                continue;
-                            }
-                            self.flushing_merges = false;
-                            self.live_done = true;
-                            return Ok(None);
                         }
                         Some(_) => {
                             let mut key_comments =
@@ -2606,20 +2586,45 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                                 continue;
                             }
 
-                            let Some(key_value) =
-                                self.deserialize_recorded_key(&mut seed, &mut key_node)?
-                            else {
+                            if !self.visit_recorded_key(&mut key_node, visit)? {
                                 self.skip_one_node()?;
                                 continue;
-                            };
+                            }
                             self.have_key = true;
                             self.pending_field_comments = key_comments;
                             self.pending_value = None; // value will be read live
-                            return Ok(Some(key_value));
+                            return Ok(());
                         }
                         None => return Err(eof_with_loc(self.ev)),
                     }
                 }
+            }
+        }
+
+        impl<'de> de::MapAccess<'de> for MA<'de, '_> {
+            type Error = Error;
+
+            fn size_hint(&self) -> Option<usize> {
+                (self.live_done && self.pending.is_empty())
+                    .then(|| usize::from(self.tag_entry.as_ref().is_some_and(|e| e.name.is_some())))
+            }
+
+            fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Error>
+            where
+                K: de::DeserializeSeed<'de>,
+            {
+                let mut seed = Some(seed);
+                let mut key = None;
+                self.visit_next_key(&mut |de| {
+                    let Some(seed) = seed.take() else {
+                        return Err(Error::InternalSeedReusedForMapKey {
+                            location: de.ev.reference_location(),
+                        });
+                    };
+                    key = Some(seed.deserialize(de)?);
+                    Ok(())
+                })?;
+                Ok(key)
             }
 
             /// Provide the value corresponding to the most recently yielded key.
