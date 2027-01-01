@@ -7,6 +7,38 @@ use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_saphyr::{Error, TransformReason};
 
+#[test]
+fn sequence_hints_distinguish_implicit_empty_input_from_live_and_binary_sequences() {
+    struct InspectSequence;
+
+    impl<'de> Visitor<'de> for InspectSequence {
+        type Value = (Option<usize>, Option<u8>);
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a sequence of bytes")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            Ok((seq.size_hint(), seq.next_element()?))
+        }
+    }
+
+    for (yaml, expected) in [
+        ("", (Some(0), None)),
+        ("---\n", (Some(0), None)),
+        ("[]", (None, None)),
+        ("[7, 8]", (None, Some(7))),
+        ("!!binary Bwg=", (None, Some(7))),
+    ] {
+        let options = serde_saphyr::options! { null_as_string: true };
+        let observed = serde_saphyr::with_deserializer_from_str_with_options(yaml, options, |de| {
+            de.deserialize_seq(InspectSequence)
+        })
+        .unwrap();
+        assert_eq!(observed, expected, "{yaml:?}");
+    }
+}
+
 #[derive(Debug, PartialEq)]
 struct FirstSequenceElement(u8);
 

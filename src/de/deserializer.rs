@@ -857,6 +857,17 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         self.with_path_map(|de| T::deserialize(de))
     }
 
+    /// Consume an already identified `!!binary` scalar for a byte buffer or sequence.
+    fn take_binary_bytes(&mut self) -> Result<Vec<u8>, Error> {
+        match self.ev.next()? {
+            Some(Ev::Scalar {
+                value, location, ..
+            }) => decode_base64_yaml(&value).map_err(|err| err.with_location(location)),
+            Some(other) => Err(Error::unexpected("binary scalar").with_location(other.location())),
+            None => Err(eof_with_loc(self.ev)),
+        }
+    }
+
     /// Share scalar checks and conversion across string and field-name visitors.
     fn take_string_scalar(&mut self) -> Result<(Cow<'de, str>, StringSource), Error> {
         let view = self.take_scalar_view()?;
@@ -1782,20 +1793,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         if let Some(view) = self.peek_scalar_view()? {
             let location = view.location;
             if view.tag == SfTag::Binary {
-                let (value, data_location) = match self.ev.next()? {
-                    Some(Ev::Scalar {
-                        value, location, ..
-                    }) => (value, location),
-                    Some(other) => {
-                        return Err(
-                            Error::unexpected("binary scalar").with_location(other.location())
-                        );
-                    }
-                    None => return Err(eof_with_loc(self.ev)),
-                };
-                let data =
-                    decode_base64_yaml(&value).map_err(|err| err.with_location(data_location))?;
-                return visitor.visit_byte_buf(data);
+                return visitor.visit_byte_buf(self.take_binary_bytes()?);
             }
             return Err(Error::BytesNotSupportedMissingBinaryTag { location });
         }
@@ -1932,105 +1930,116 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         }
     }
 
-    /// Deserialize a YAML sequence into a Serde sequence.
-    ///
-    /// Flow: We provide a `SeqAccess` that repeatedly feeds nested
-    /// `Deser` instances back into Serde for each element. Also supports a
-    /// `!!binary` scalar as a byte *sequence* view when the caller expects a
-    /// sequence of u8.
-    fn deserialize_seq<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        if let Some(locations) = self.take_empty_collection()? {
-            let _guard = MissingFieldLocationGuard::new(locations.reference_location);
-            clear_ended_mapping_start();
-            return visitor.visit_seq(de::value::SeqDeserializer::<_, Error>::new(
-                std::iter::empty::<()>(),
-            ));
+    /// Present all sequence forms through one access type so each Serde visitor
+    /// only needs one specialization of `visit_seq`.
+    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        enum Sequence<'de, 'e> {
+            Empty { _guard: MissingFieldLocationGuard },
+            Binary(std::vec::IntoIter<u8>),
+            Live(Stream<'de, 'e>),
         }
-        if self
-            .peek_scalar_view()?
-            .is_some_and(|view| view.tag == SfTag::Binary)
-        {
-            let (scalar, data_location) = match self.ev.next()? {
-                Some(Ev::Scalar {
-                    value, location, ..
-                }) => (value, location),
-                Some(other) => {
-                    return Err(Error::unexpected("binary scalar").with_location(other.location()));
-                }
-                None => return Err(eof_with_loc(self.ev)),
-            };
-            let data =
-                decode_base64_yaml(&scalar).map_err(|err| err.with_location(data_location))?;
-            /// `SeqAccess` that iterates over bytes from a decoded `!!binary`.
-            struct ByteSeq {
-                data: Vec<u8>,
-                idx: usize,
-            }
-            impl<'de> de::SeqAccess<'de> for ByteSeq {
-                type Error = Error;
-                fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Error>
-                where
-                    T: de::DeserializeSeed<'de>,
-                {
-                    if self.idx >= self.data.len() {
-                        return Ok(None);
-                    }
-                    let b = self.data[self.idx];
-                    self.idx += 1;
-                    let deser = serde_core::de::value::U8Deserializer::<Error>::new(b);
-                    seed.deserialize(deser).map(Some)
-                }
-            }
-            return visitor.visit_seq(ByteSeq { data, idx: 0 });
-        }
-        // Comments passed in from the parent value slot belong to the first item
-        // of the sequence. If this sequence is reached through a nested alias,
-        // alias replay exposes the anchored sequence start here, so the same
-        // rule applies to comments written above the alias token.
-        let mut seq_start_comments = std::mem::take(&mut self.pending_value_comments);
-        seq_start_comments.extend(self.ev.take_leading_comments_for_next_node()?);
-        let seq_location = match self.ev.peek()? {
-            Some(ev) => ev.location(),
-            None => self.ev.last_location(),
-        };
-        let child_cfg = self.cfg.enter_container(seq_location)?;
-        self.expect_seq_start()?;
-        /// Streaming `SeqAccess` over the underlying `Events`.
-        struct SA<'de, 'e> {
+
+        struct Stream<'de, 'e> {
             ev: &'e mut dyn Events<'de>,
             cfg: Cfg,
             pending_first_element_comments: Vec<Cow<'de, str>>,
+            _depth: Depth,
 
             #[cfg(feature = "path_map")]
             path_recorder: Option<&'e mut PathRecorder>,
             #[cfg(feature = "path_map")]
             idx: usize,
         }
-        impl<'de> de::SeqAccess<'de> for SA<'de, '_> {
-            type Error = Error;
-            /// Produce the next element by recursively deserializing from the same event source.
-            fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Error>
-            where
-                T: de::DeserializeSeed<'de>,
-            {
-                clear_ended_mapping_start();
-                let (is_end, defined_location) = {
-                    let peeked = self.ev.peek()?;
-                    match peeked {
-                        Some(Ev::SeqEnd { .. }) => (true, Location::UNKNOWN),
-                        Some(ev) => (false, ev.location()),
-                        None => return Err(eof_with_loc(self.ev)),
-                    }
-                };
 
-                if is_end {
-                    return Ok(None);
+        impl<'de, 'e> Sequence<'de, 'e> {
+            fn start(mut de: YamlDeserializer<'de, 'e>) -> Result<Self, Error> {
+                if let Some(locations) = de.take_empty_collection()? {
+                    let guard = MissingFieldLocationGuard::new(locations.reference_location);
+                    clear_ended_mapping_start();
+                    return Ok(Self::Empty { _guard: guard });
                 }
+                if de
+                    .peek_scalar_view()?
+                    .is_some_and(|view| view.tag == SfTag::Binary)
+                {
+                    return Ok(Self::Binary(de.take_binary_bytes()?.into_iter()));
+                }
+                // Comments from the parent slot or above an alias belong to the first item.
+                let mut comments = std::mem::take(&mut de.pending_value_comments);
+                comments.extend(de.ev.take_leading_comments_for_next_node()?);
+                let location = match de.ev.peek()? {
+                    Some(ev) => ev.location(),
+                    None => de.ev.last_location(),
+                };
+                let cfg = de.cfg.enter_container(location)?;
+                de.expect_seq_start()?;
+                Ok(Self::Live(Stream {
+                    ev: de.ev,
+                    cfg,
+                    pending_first_element_comments: comments,
+                    _depth: Depth::enter(cfg.depth),
+                    #[cfg(feature = "path_map")]
+                    path_recorder: de.path_recorder,
+                    #[cfg(feature = "path_map")]
+                    idx: 0,
+                }))
+            }
+
+            fn finish(&mut self, success: bool) -> Result<(), Error> {
+                if let Self::Live(stream) = self {
+                    // Clear the last item's mapping even if the visitor stopped early or failed.
+                    clear_ended_mapping_start();
+                    if success {
+                        drain_remaining_sequence(stream.ev)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        impl<'de> de::SeqAccess<'de> for Sequence<'de, '_> {
+            type Error = Error;
+
+            fn size_hint(&self) -> Option<usize> {
+                // Only implicit empty sequences advertise a length.
+                matches!(self, Self::Empty { .. }).then_some(0)
+            }
+
+            fn next_element_seed<T: de::DeserializeSeed<'de>>(
+                &mut self,
+                seed: T,
+            ) -> Result<Option<T::Value>, Error> {
+                match self {
+                    Self::Empty { .. } => Ok(None),
+                    Self::Binary(bytes) => bytes
+                        .next()
+                        .map(|b| seed.deserialize(de::value::U8Deserializer::<Error>::new(b)))
+                        .transpose(),
+                    Self::Live(stream) => stream.next_element_seed(seed),
+                }
+            }
+        }
+
+        struct Element<'de, 'e> {
+            de: YamlDeserializer<'de, 'e>,
+            alias_reference_location: Option<Location>,
+            defined_location: Location,
+            _guard: MissingFieldLocationGuard,
+        }
+
+        impl<'de> Stream<'de, '_> {
+            fn next_element(&mut self) -> Result<Option<Element<'de, '_>>, Error> {
+                clear_ended_mapping_start();
+                let defined_location = match self.ev.peek()? {
+                    Some(Ev::SeqEnd { .. }) => return Ok(None),
+                    Some(ev) => ev.location(),
+                    None => return Err(eof_with_loc(self.ev)),
+                };
 
                 // The peek borrow is now released, so it's safe to query other cursor state.
                 let reference_location = self.ev.reference_location();
                 let alias_reference_location = self.ev.alias_reference_location();
-                let _missing_field_guard = MissingFieldLocationGuard::new(reference_location);
+                let guard = MissingFieldLocationGuard::new(reference_location);
                 let mut item_comments = std::mem::take(&mut self.pending_first_element_comments);
                 self.ev.append_sequence_item_comments(&mut item_comments)?;
 
@@ -2050,6 +2059,27 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     de.path_recorder = Some(recorder);
                 }
 
+                Ok(Some(Element {
+                    de,
+                    alias_reference_location,
+                    defined_location,
+                    _guard: guard,
+                }))
+            }
+
+            fn next_element_seed<T: de::DeserializeSeed<'de>>(
+                &mut self,
+                seed: T,
+            ) -> Result<Option<T::Value>, Error> {
+                let Some(Element {
+                    de,
+                    alias_reference_location,
+                    defined_location,
+                    _guard,
+                }) = self.next_element()?
+                else {
+                    return Ok(None);
+                };
                 let result = de.visit_subtree(
                     |de| seed.deserialize(de),
                     alias_reference_location,
@@ -2066,26 +2096,10 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             }
         }
 
-        #[cfg(feature = "path_map")]
-        let path_recorder = self.path_recorder;
-
-        let _depth = Depth::enter(child_cfg.depth);
-        let result = visitor.visit_seq(SA {
-            ev: self.ev,
-            cfg: child_cfg,
-            pending_first_element_comments: seq_start_comments,
-
-            #[cfg(feature = "path_map")]
-            path_recorder,
-            #[cfg(feature = "path_map")]
-            idx: 0,
-        });
-        // A visitor may stop before it reads the end, so the last element's ended mapping
-        // must not outlive the sequence.
-        clear_ended_mapping_start();
-        let result = result?;
-        drain_remaining_sequence(self.ev)?;
-        Ok(result)
+        let mut seq = Sequence::start(self)?;
+        let result = visitor.visit_seq(&mut seq);
+        seq.finish(result.is_ok())?;
+        result
     }
 
     /// Deserialize a tuple; identical mechanics to sequences (fixed length checked by caller).
@@ -2107,10 +2121,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         len: usize,
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        self.deserialize_seq(TupleLenVisitor {
-            inner: visitor,
-            len,
-        })
+        self.deserialize_tuple(len, visitor)
     }
 
     /// Share mapping setup across Serde visitors. Both explicit mappings and
