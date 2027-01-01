@@ -23,7 +23,9 @@ macro_rules! impl_radix_integer {
         $(impl RadixInteger for $ty {})+
     };
 }
-impl_radix_integer!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize);
+impl_radix_integer!(
+    u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize
+);
 
 /// Write a primitive integer in octal, for example `0o700` for Unix permissions.
 ///
