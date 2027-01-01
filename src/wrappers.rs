@@ -18,8 +18,8 @@ pub(crate) const NAME_HEX: &str = "__yaml_hex";
 /// Write a nonnegative integer in octal, for example `0o700` for Unix permissions.
 ///
 /// Reads exactly like `T`, including decimal and hexadecimal input. Enable
-/// `legacy_octal_numbers` to read `0700` as octal. Signed types can read
-/// negative values, but writing a negative value returns an error.
+/// `legacy_octal_numbers` to read `0700` as octal. Negative values are
+/// written in decimal.
 /// Use `Tagged<Octal<T>>` to preserve the tag in `!mode 0o700`.
 ///
 /// ```rust
@@ -37,8 +37,8 @@ pub struct Octal<T>(pub T);
 
 /// Write a nonnegative integer in lowercase hexadecimal, for example `0xff`.
 ///
-/// Like [`Octal`], this reads exactly like `T` and rejects negative values
-/// when writing. Use `Tagged<Hex<T>>` to preserve the tag in `!mask 0xff`.
+/// Like [`Octal`], this reads exactly like `T` and writes negative values
+/// in decimal. Use `Tagged<Hex<T>>` to preserve the tag in `!mask 0xff`.
 ///
 /// ```rust
 /// # #[cfg(all(feature = "serialize", feature = "deserialize"))]

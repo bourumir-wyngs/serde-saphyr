@@ -12,13 +12,13 @@ fn prefixed_integers_stay_plain_even_when_strings_are_quoted() {
     assert_eq!(yaml, "0o700\n");
     assert_eq!(to_string(&448u32).unwrap(), "448\n");
     assert_eq!(to_string(&Octal(0u8)).unwrap(), "0o0\n");
-    assert!(to_string(&Octal(-1i32)).is_err());
+    assert_eq!(to_string(&Octal(-448i32)).unwrap(), "-448\n");
 
     let options = serde_saphyr::ser_options! { quote_all: true };
     let yaml = to_string_with_options(&Hex(0xABu32), options).unwrap();
     assert_eq!(yaml, "0xab\n");
     assert_eq!(to_string(&Hex(0u8)).unwrap(), "0x0\n");
-    assert!(to_string(&Hex(-1i32)).is_err());
+    assert_eq!(to_string(&Hex(-255i32)).unwrap(), "-255\n");
 }
 
 /// Check that `input` under `options` gives `expected` for all three types.
@@ -196,6 +196,22 @@ mod round_trip {
         let yaml = to_string(&mask).unwrap();
         assert_eq!(yaml, "!mask 0xff\n");
         assert_eq!(from_str::<Tagged<Hex<u8>>>(&yaml).unwrap(), mask);
+    }
+
+    #[test]
+    fn negative_keys_and_tagged_values_round_trip_in_decimal() {
+        type Map = BTreeMap<Hex<i128>, Tagged<Octal<i128>>>;
+        let min = i128::MIN;
+        let map = Map::from([(Hex(min), Tagged(Octal(min), Some("!delta".into())))]);
+        let pair = format!("{min}: !delta {min}");
+
+        let block = to_string(&map).unwrap();
+        assert_eq!(block, format!("{pair}\n"));
+        assert_eq!(from_str::<Map>(&block).unwrap(), map);
+
+        let flow = to_string(&FlowMap(&map)).unwrap();
+        assert_eq!(flow.trim(), format!("{{{pair}}}"));
+        assert_eq!(from_str::<Map>(&flow).unwrap(), map);
     }
 
     #[test]

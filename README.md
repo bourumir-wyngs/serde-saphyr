@@ -2145,7 +2145,7 @@ Serde-saphyr supports recursive structures, but Rust requires being very explici
 - Empty maps are serialized as {} and empty lists as [] by default.
 - Strings containing newlines and very long strings are serialized as appropriate block scalars, except when they contain characters that require escaping (such as carriage returns).
 - Indentation is configurable.
-- `Octal<T>` and `Hex<T>` read integers just like `T` and write them in octal (`0o700`) or hexadecimal (`0xff`), respectively.
+- `Octal<T>` and `Hex<T>` read integers like `T` and write them in octal (`0o700`) or hexadecimal (`0xff`), with decimal output for negative values.
 - The wrapper [SpaceAfter](https://docs.rs/serde-saphyr/latest/serde_saphyr/struct.SpaceAfter.html) adds an empty line after the wrapped value, useful for visually separating sections in the output YAML.
 - It is possible to request that all strings be **quoted** — using single quotes when no escape sequences are present, and double quotes otherwise. This is very explicit and unambiguous, but such YAML may be less readable for humans. Line wrapping is disabled in this mode.
 - YAML 1.1 booleans (`y`, `yes`, `on`, etc.) are normally quoted as both keys and values. If this is undesired (y is a coordinate), set `yaml_12` to true.

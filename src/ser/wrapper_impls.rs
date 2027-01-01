@@ -179,17 +179,20 @@ impl<T: Serialize> Serialize for SpaceAfter<T> {
     }
 }
 
-/// Pass `value` to serializer `s` under the wrapper's `name`, returning its
-/// result or an error for negative values, which YAML 1.2 only allows in decimal.
+/// Return the result of serializing `value` with `s` using the wrapper's `name`.
+/// Use decimal for negative values so YAML 1.2 Core readers recognize integers.
 fn serialize_prefixed<S: Serializer, T: num_traits::PrimInt>(
     s: S,
     name: &'static str,
     value: T,
 ) -> Result<S::Ok, S::Error> {
-    let value = value
-        .to_u128()
-        .ok_or_else(|| ser::Error::custom("octal and hexadecimal integers cannot be negative"))?;
-    s.serialize_newtype_struct(name, &value)
+    if let Some(n) = value.to_u128() {
+        s.serialize_newtype_struct(name, &n)
+    } else if let Some(n) = value.to_i128() {
+        s.serialize_i128(n)
+    } else {
+        Err(ser::Error::custom("integer out of range"))
+    }
 }
 
 impl<T: num_traits::PrimInt> Serialize for Octal<T> {

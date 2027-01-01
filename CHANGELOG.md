@@ -5,8 +5,9 @@
 ### Integer formatting
 
 - Added `Octal<T>` and `Hex<T>` to format integers on output while keeping
-  the usual input rules. `Octal<T>` writes Unix permissions as `0o700`
-  instead of `448` (see [Pueue #642](https://github.com/Nukesor/pueue/issues/642)).
+  the usual input rules. Both write negative values in decimal. `Octal<T>`
+  writes Unix permissions as `0o700` instead of `448` (see
+  [Pueue #642](https://github.com/Nukesor/pueue/issues/642)).
 
 ### Deserialization
 
