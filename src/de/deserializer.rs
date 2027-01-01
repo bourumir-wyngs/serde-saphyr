@@ -261,6 +261,9 @@ pub(crate) enum NewtypeKind {
 impl AnchorClaims {
     /// Only the first strong wrapper of each kind can claim the node's anchor.
     /// Further wrappers of that kind count as ordinary newtypes for depth checks.
+    // Together with deserialize_newtype_struct this lets rustc resolve constant
+    // names and discard the handlers for unrelated YAML wrappers.
+    #[inline]
     pub(crate) fn classify(&mut self, name: &str) -> NewtypeKind {
         let (claimed, kind) = match name {
             "__yaml_spanned" => return NewtypeKind::Spanned,
@@ -1290,6 +1293,58 @@ impl<'de, 'e> YamlDeserializer<'de, 'e> {
         )
     }
 
+    /// Consume a null scalar after interpolation, leaving other nodes untouched.
+    fn take_null_scalar(&mut self) -> Result<bool, Error> {
+        if let Some(view) = self.peek_scalar_view()?
+            && scalar_is_null(&view.tag, &view.effective, &view.style)
+        {
+            let _ = self.ev.next()?; // consume the scalar
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Consume an absent option, leaving a present value for its own deserializer.
+    fn take_none(&mut self) -> Result<bool, Error> {
+        // Special-case for map keys: treat an explicit empty key captured as an empty mapping node
+        // as None when the target is Option<T>. This is scoped strictly to key position to avoid
+        // conflating a literal empty mapping `{}` with null for non-Option targets.
+        if self.in_key && self.key_empty_map_node {
+            match self.ev.next()? {
+                Some(event @ Ev::MapStart { .. }) => validate_node_tag_kind(&event)?,
+                Some(other) => {
+                    return Err(
+                        Error::unexpected("empty mapping start").with_location(other.location())
+                    );
+                }
+                None => return Err(eof_with_loc(self.ev)),
+            }
+            match self.ev.next()? {
+                Some(Ev::MapEnd { .. }) => {}
+                Some(other) => {
+                    return Err(
+                        Error::unexpected("empty mapping end").with_location(other.location())
+                    );
+                }
+                None => return Err(eof_with_loc(self.ev)),
+            }
+            return Ok(true);
+        }
+
+        // Check the original tag before interpolation can resolve the payload as null.
+        // An enum removes its selector before deserializing its own optional payload.
+        match self.ev.peek()? {
+            None | Some(Ev::MapEnd { .. } | Ev::SeqEnd { .. }) => return Ok(true),
+            Some(Ev::Scalar {
+                tag: SfTag::None | SfTag::Null,
+                ..
+            }) => {}
+            Some(_) => return Ok(false),
+        }
+
+        self.take_null_scalar()
+    }
+
     /// Check for a null scalar without consuming it.
     ///
     /// An explicit `!!null` must still have a null spelling after interpolation.
@@ -1790,48 +1845,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// Every other explicit tag denotes a present value and reaches the inner
     /// deserializer unchanged, even when its payload is empty or null-like.
     fn deserialize_option<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        // Only when Serde asks for Option<T> do we interpret YAML null-like scalars as None.
-        // Special-case for map keys: treat an explicit empty key captured as an empty mapping node
-        // as None when the target is Option<T>. This is scoped strictly to key position to avoid
-        // conflating a literal empty mapping `{}` with null for non-Option targets.
-        if self.in_key && self.key_empty_map_node {
-            // Recorded key is an empty mapping: treat as None for Option<T> in key position
-            match self.ev.next()? {
-                Some(event @ Ev::MapStart { .. }) => validate_node_tag_kind(&event)?,
-                Some(other) => {
-                    return Err(
-                        Error::unexpected("empty mapping start").with_location(other.location())
-                    );
-                }
-                None => return Err(eof_with_loc(self.ev)),
-            }
-            match self.ev.next()? {
-                Some(Ev::MapEnd { .. }) => {}
-                Some(other) => {
-                    return Err(
-                        Error::unexpected("empty mapping end").with_location(other.location())
-                    );
-                }
-                None => return Err(eof_with_loc(self.ev)),
-            }
-            return visitor.visit_none();
-        }
-
-        // Check the original tag before interpolation can resolve the payload as null.
-        // An enum removes its selector before deserializing its own optional payload.
-        match self.ev.peek()? {
-            None | Some(Ev::MapEnd { .. } | Ev::SeqEnd { .. }) => return visitor.visit_none(),
-            Some(Ev::Scalar {
-                tag: SfTag::None | SfTag::Null,
-                ..
-            }) => {}
-            Some(_) => return visitor.visit_some(self),
-        }
-
-        if let Some(view) = self.peek_scalar_view()?
-            && scalar_is_null(&view.tag, &view.effective, &view.style)
-        {
-            let _ = self.ev.next()?; // consume the scalar
+        if self.take_none()? {
             visitor.visit_none()
         } else {
             visitor.visit_some(self)
@@ -1846,10 +1860,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// **Accepted YAML forms:** end-of-input, container end, or a null-like
     /// scalar in plain style (`""`, `~`, `null`).
     fn deserialize_unit<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Self::Error> {
-        if let Some(view) = self.peek_scalar_view()?
-            && scalar_is_null(&view.tag, &view.effective, &view.style)
-        {
-            let _ = self.ev.next()?; // consume the scalar
+        if self.take_null_scalar()? {
             return visitor.visit_unit();
         }
 
@@ -1888,6 +1899,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     /// What do we do: Hand our own deserializer (`self`) to
     /// `Visitor::visit_newtype_struct`, which in turn will deserialize `T`
     /// using the same YAML event stream.
+    // Keep the derived type's literal name visible to AnchorClaims::classify.
+    #[inline]
     fn deserialize_newtype_struct<V: Visitor<'de>>(
         mut self,
         n: &'static str,
