@@ -14,7 +14,7 @@
 - Reduced Serde monomorphization by sharing deserialization code across
   target types. In the [16-struct example from PR #369](https://github.com/bourumir-wyngs/serde-saphyr/pull/369),
   the stripped release binary on x86_64 Linux shrank from 1,840,176 to
-  1,526,672 bytes, saving **313,504 bytes (17.04%)**. Savings depend on
+  1,524,248 bytes, saving **315,928 bytes (17.17%)**. Savings depend on
   the types used and the build profile.
 - Fixed `Spanned<T>` rejecting numeric, borrowed or compound map keys, options
   and newtypes in flattened fields and untagged or internally tagged enums.

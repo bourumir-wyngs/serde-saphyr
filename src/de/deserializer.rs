@@ -1913,9 +1913,12 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         }
     }
 
-    /// Present all sequence forms through one access type so each Serde visitor
-    /// only needs one specialization of `visit_seq`.
+    /// Deserialize a YAML sequence one element at a time.
+    ///
+    /// A `!!binary` scalar is also accepted as a sequence of bytes. The visitor
+    /// receives each byte of the decoded Base64 payload as a `u8`.
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        // One access type lets each visitor use a single specialization of visit_seq.
         enum Sequence<'de, 'e> {
             Empty { _guard: MissingFieldLocationGuard },
             Binary(std::vec::IntoIter<u8>),
@@ -2104,9 +2107,13 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         self.deserialize_tuple(len, visitor)
     }
 
-    /// Share mapping setup across Serde visitors. Both explicit mappings and
-    /// implicit empty collections use the same `MapAccess` type, so each struct
-    /// needs only one specialization of its generated `visit_map` method.
+    /// Deserialize a YAML mapping into a map or struct.
+    ///
+    /// By default, duplicate keys are rejected and `<<` merge keys are expanded.
+    /// Explicit entries take precedence over merged entries. When merging a
+    /// sequence of mappings, earlier mappings take precedence over later ones.
+    /// See [`Options::duplicate_keys`](crate::Options::duplicate_keys) and
+    /// [`Options::merge_keys`](crate::Options::merge_keys) to change these policies.
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         /// Apply the merge and field-name policies in `cfg` to `key`. Read a merge
         /// value from `ev` into `batches` and return true even if it had no entries.
@@ -2290,46 +2297,14 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         }
 
         impl<'de> MapState<'de, '_> {
-            /// Skip exactly one YAML node (scalar/sequence/mapping) in the live stream.
-            ///
-            /// Used by:
-            /// - `DuplicateKeyPolicy::FirstWins` to discard a later value.
+            /// Discard a duplicate value while still enforcing the merge-key policy.
             fn skip_one_node(&mut self) -> Result<(), Error> {
                 if self.cfg.merge_keys == MergeKeyPolicy::Error {
                     let events = capture_value_events(self.ev)?;
                     return validate_no_merge_keys_in_node_events(&events);
                 }
 
-                let mut depth; // assigned later
-                match self.ev.next()? {
-                    Some(Ev::RecursiveAlias { location, .. }) => {
-                        return Err(Error::RecursiveReferencesRequireWeakTypes { location });
-                    }
-                    Some(Ev::Scalar { .. }) => return Ok(()),
-                    Some(Ev::SeqStart { .. } | Ev::MapStart { .. }) => depth = 1,
-                    Some(Ev::SeqEnd { location } | Ev::MapEnd { location }) => {
-                        return Err(Error::UnexpectedContainerEndWhileSkippingNode { location });
-                    }
-                    Some(Ev::Taken { location }) => {
-                        return Err(Error::unexpected("consumed event").with_location(location));
-                    }
-                    None => return Err(eof_with_loc(self.ev)),
-                }
-                while depth != 0 {
-                    match self.ev.next()? {
-                        Some(Ev::RecursiveAlias { location, .. }) => {
-                            return Err(Error::RecursiveReferencesRequireWeakTypes { location });
-                        }
-                        Some(Ev::SeqStart { .. } | Ev::MapStart { .. }) => depth += 1,
-                        Some(Ev::SeqEnd { .. } | Ev::MapEnd { .. }) => depth -= 1,
-                        Some(Ev::Scalar { .. }) => {}
-                        Some(Ev::Taken { location }) => {
-                            return Err(Error::unexpected("consumed event").with_location(location));
-                        }
-                        None => return Err(eof_with_loc(self.ev)),
-                    }
-                }
-                Ok(())
+                skip_one_node_from_events(self.ev)
             }
 
             fn validate_skipped_node(&self, events: &[Ev<'_>]) -> Result<(), Error> {
@@ -2833,6 +2808,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             }
         }
 
+        // Sharing MapAccess across explicit and implicit empty mappings keeps
+        // each derived struct's visit_map method to one specialization.
         let mut map = Mapping::start(self)?;
         let result = visitor.visit_map(&mut map)?;
         if let Some(access) = &mut map.active {

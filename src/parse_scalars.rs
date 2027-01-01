@@ -112,32 +112,6 @@ fn parse_digits_u128(digits: &str, radix: u32) -> Option<u128> {
     if saw { Some(val) } else { None }
 }
 
-#[cfg(feature = "deserialize")]
-fn parse_decimal_unsigned_u128(digits: &str) -> Option<u128> {
-    let mut val: u128 = 0;
-    let mut saw = false;
-    let bytes = digits.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        match b {
-            b'_' => {
-                let prev_ok = i > 0 && bytes[i - 1] != b'_';
-                let next_ok = i + 1 < bytes.len() && bytes[i + 1] != b'_';
-                if !prev_ok || !next_ok {
-                    return None;
-                }
-            }
-            b'0'..=b'9' => {
-                let d = u128::from(b - b'0');
-                val = val.checked_mul(10)?;
-                val = val.checked_add(d)?;
-                saw = true;
-            }
-            _ => return None,
-        }
-    }
-    if saw { Some(val) } else { None }
-}
-
 /// Numeric syntax shared by scalar parsing and mapping-key fingerprints.
 #[cfg(feature = "deserialize")]
 #[derive(Clone, Copy)]
@@ -242,14 +216,10 @@ impl<'a> IntegerMagnitude<'a> {
         }
         let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
         let (radix, digits) = radix_and_digits(syntax.legacy_octal, unsigned);
-        let value = if radix == 10 {
-            if digits.starts_with('0') && digits != "0" {
-                return None;
-            }
-            parse_decimal_unsigned_u128(digits)?
-        } else {
-            parse_digits_u128(digits, radix)?
-        };
+        if radix == 10 && digits.starts_with('0') && digits != "0" {
+            return None;
+        }
+        let value = parse_digits_u128(digits, radix)?;
         Some(Self {
             unsigned,
             negative,
