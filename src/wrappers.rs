@@ -23,6 +23,7 @@ pub(crate) const NAME_HEX: &str = "__yaml_hex";
 /// `0` to `7`. Decimal values, legacy octal, signs, separators and strings are
 /// rejected even when options relax ordinary integer parsing. An explicit
 /// `!!int` tag allows quoted octal digits, as in `!!int '0o700'`.
+/// Use `Tagged<Octal<T>>` to preserve the tag in `!mode 0o700`.
 /// The value must fit `T`. Use a directly deserialized field, since Serde
 /// buffering in untagged enums or flattened fields can discard the spelling.
 ///
@@ -45,6 +46,7 @@ pub struct Octal<T>(pub T);
 /// Like [`Octal`], this requires the indicated notation on input. The prefix
 /// must be `0x`, followed by one or more hexadecimal digits in either case.
 /// Output uses lowercase digits without leading zeros, as in `0xff`.
+/// Use `Tagged<Hex<T>>` to preserve the tag in `!mask 0xff`.
 ///
 /// ```rust
 /// # #[cfg(all(feature = "serialize", feature = "deserialize"))]

@@ -1895,7 +1895,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     ..
                 }) = self.ev.peek()?
                 {
-                    let plain = *tag == SfTag::None && style.is_plain();
+                    let plain = style.is_plain() && matches!(tag, SfTag::None | SfTag::Other);
                     if !plain && *tag != SfTag::Int {
                         return Err(Error::InvalidScalar {
                             ty,

@@ -52,7 +52,8 @@ fn requires_yaml_octal_even_with_permissive_options() {
         "|-\n  0o7\n",
         "!!str 0o7",
         "! 0o7",
-        "!other 0o7",
+        "!other '0o7'",
+        "!other 7",
         "!!int 7",
     ] {
         let options = options! { legacy_octal_numbers: true, coerce_quoted_scalars: true };
@@ -98,7 +99,8 @@ fn hex_requires_lowercase_prefix_and_accepts_either_digit_case() {
         "'0xff'",
         "!!str 0xff",
         "! 0xff",
-        "!other 0xff",
+        "!other '0xff'",
+        "!other 255",
     ] {
         let options = options! { coerce_quoted_scalars: true };
         assert!(
@@ -106,6 +108,20 @@ fn hex_requires_lowercase_prefix_and_accepts_either_digit_case() {
             "accepted {input:?}"
         );
     }
+}
+
+#[cfg(feature = "deserialize")]
+#[test]
+fn application_tags_on_plain_integers_respect_tag_policy() {
+    use serde_saphyr::TagPolicy;
+
+    assert_eq!(from_str::<Octal<u8>>("!other 0o7").unwrap(), Octal(7));
+    assert_eq!(from_str::<Hex<u8>>("!other 0xff").unwrap(), Hex(255));
+
+    let strict = options! { tag_policy: TagPolicy::RejectUnsupported };
+    assert!(from_str_with_options::<Octal<u8>>("!other 0o7", strict).is_err());
+    let reject = options! { tag_policy: TagPolicy::Reject };
+    assert!(from_str_with_options::<Hex<u8>>("!other 0xff", reject).is_err());
 }
 
 #[cfg(feature = "properties")]
@@ -128,10 +144,12 @@ fn compose_checks_the_source_tag_and_the_expanded_digits() {
 
         assert_eq!(octal("$N", "0o755").unwrap(), Octal(0o755));
         assert!(octal("$N", "493").is_err());
-        assert!(octal("!other $N", "0o755").is_err());
+        assert_eq!(octal("!other $N", "0o755").unwrap(), Octal(0o755));
+        assert!(octal("! $N", "0o755").is_err());
         assert_eq!(hex("$N", "0xAf").unwrap(), Hex(0xaf));
         assert!(hex("$N", "175").is_err());
-        assert!(hex("!other $N", "0xAf").is_err());
+        assert_eq!(hex("!other $N", "0xAf").unwrap(), Hex(0xaf));
+        assert!(hex("!!str $N", "0xAf").is_err());
     }
 }
 
@@ -150,9 +168,22 @@ mod round_trip {
     use std::collections::BTreeMap;
 
     use serde::{Deserialize, Serialize};
-    use serde_saphyr::{FlowMap, FlowSeq};
+    use serde_saphyr::{FlowMap, FlowSeq, Tagged};
 
     use super::*;
+
+    #[test]
+    fn tagged_integers_preserve_the_tag_and_radix() {
+        let mode = Tagged(Octal(0o700u32), Some("!mode".into()));
+        let yaml = to_string(&mode).unwrap();
+        assert_eq!(yaml, "!mode 0o700\n");
+        assert_eq!(from_str::<Tagged<Octal<u32>>>(&yaml).unwrap(), mode);
+
+        let mask = Tagged(Hex(0xffu8), Some("!mask".into()));
+        let yaml = to_string(&mask).unwrap();
+        assert_eq!(yaml, "!mask 0xff\n");
+        assert_eq!(from_str::<Tagged<Hex<u8>>>(&yaml).unwrap(), mask);
+    }
 
     #[test]
     fn optional_unix_permissions_are_local_to_the_field() {
