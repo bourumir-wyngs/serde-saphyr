@@ -691,10 +691,7 @@ fn one_of(names: &[&str]) -> String {
         [] => String::new(),
         [one] => format!("`{one}`"),
         [a, b] => format!("`{a}` or `{b}`"),
-        _ => {
-            let quoted: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
-            format!("one of {}", quoted.join(", "))
-        }
+        _ => format!("one of `{}`", names.join("`, `")),
     }
 }
 
