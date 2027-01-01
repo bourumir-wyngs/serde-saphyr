@@ -5,7 +5,7 @@ mod helpers;
 pub use self::compound::{MapSer, SeqSer, StructVariantSer, TupleSer};
 
 use self::helpers::{StrCapture, UnsignedCapture, scalar_key_to_string};
-use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+use base64::{Engine as _, display::Base64Display, engine::general_purpose::STANDARD as B64};
 use nohash_hasher::BuildNoHashHasher;
 use serde_core::ser::Error as _;
 use serde_core::ser::{Serialize, Serializer};
@@ -16,6 +16,7 @@ use crate::long_strings::{NAME_FOLD_STR, NAME_LIT_STR};
 use crate::tag::{
     YAML_TAG_NAMESPACE, local_enum_variant_name, simple_enum_variant_name, yaml_core_type_tag_name,
 };
+use crate::wrappers::NAME_BINARY;
 
 #[cfg(feature = "comments")]
 use super::NAME_TUPLE_COMMENTED;
@@ -242,6 +243,15 @@ fn resolved_tag_token(resolved: &str) -> String {
         push_global_tag_uri_percent_encoded(&mut token, resolved);
         token.push('>');
         token
+    }
+}
+
+fn write_binary_payload(out: &mut impl Write, bytes: &[u8]) -> std::fmt::Result {
+    if bytes.is_empty() {
+        // Keep an empty scalar explicit, including before a flow delimiter.
+        out.write_str("''")
+    } else {
+        write!(out, "{}", Base64Display::new(bytes, &B64))
     }
 }
 
@@ -504,6 +514,8 @@ struct SerializerState {
     depth: usize,
     /// Whether the output cursor is at the start of a line.
     at_line_start: bool,
+    /// Whether the current byte buffer was wrapped in Binary.
+    binary_scalar: bool,
     /// Pending flow-style hint captured from wrapper types.
     pending_flow: Option<PendingFlow>,
     /// Number of nested flow containers currently being emitted.
@@ -542,6 +554,7 @@ impl Default for SerializerState {
         Self {
             depth: 0,
             at_line_start: true,
+            binary_scalar: false,
             pending_flow: None,
             in_flow: 0,
             pending_str_style: None,
@@ -1628,21 +1641,10 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
     }
 
     fn serialize_bytes(self, v: &[u8]) -> Result<()> {
-        // Three behaviors are required by tests:
-        // - Top-level &[u8] should serialize as a block sequence of integers.
-        // - A captured root !!binary tag must keep the bytes on a base64 scalar;
-        //   attaching that tag to the usual root sequence changes the YAML node kind.
-        // - Fields using #[serde(with = "serde_bytes")] should serialize as a tagged !!binary
-        //   base64 scalar inline after "key: ". The latter ends up calling serialize_bytes in
-        //   value position (mid-line), whereas plain Vec<u8> without serde_bytes goes through
-        //   serialize_seq instead.
-        //
-        // The untagged sequence is reachable only while no tag is staged at all. Any staged
-        // tag makes this a tagged scalar node, so the base64 branch below both keeps a
-        // requested !!binary on a scalar and lets any other identity clash with the
-        // !!binary that branch stages, exactly as it does in value position.
-        if self.state.at_line_start && self.state.pending_tag.is_none() {
-            // Top-level or start-of-line: emit as sequence of numbers
+        // Preserve the root sequence for ordinary Serde bytes. Binary and
+        // explicitly tagged bytes need a scalar even at the start of a line.
+        let tagged = self.state.binary_scalar || self.state.pending_tag.is_some();
+        if self.state.at_line_start && !tagged {
             let mut seq = self.serialize_seq(Some(v.len()))?;
             for b in v {
                 serde_core::ser::SerializeSeq::serialize_element(&mut seq, b)?;
@@ -1650,17 +1652,18 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             return serde_core::ser::SerializeSeq::end(seq);
         }
 
-        // Inline value position, or a root value whose captured tag is binary:
-        // emit !!binary with base64.
         self.write_space_if_pending()?;
         self.stage_core_tag("binary")?;
         self.write_scalar_prefix_if_anchor()?;
-        // The prefix writer handles root indentation and inline placement.
-        let mut s = String::new();
-        B64.encode_string(v, &mut s);
-        self.out.write_str(&s)?;
-        self.write_end_of_scalar()?;
-        Ok(())
+        if self.state.binary_scalar {
+            write_binary_payload(self.out, v)?;
+        } else {
+            // Preserve the single write for ordinary bytes, including an empty payload.
+            let mut s = String::new();
+            B64.encode_string(v, &mut s);
+            self.out.write_str(&s)?;
+        }
+        self.write_end_of_scalar()
     }
 
     fn serialize_none(self) -> Result<()> {
@@ -1728,8 +1731,13 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
         name: &'static str,
         value: &T,
     ) -> Result<()> {
-        // Flow hints & block-string hints:
         match name {
+            NAME_BINARY => {
+                let previous = std::mem::replace(&mut self.state.binary_scalar, true);
+                let result = value.serialize(&mut *self);
+                self.state.binary_scalar = previous;
+                return result;
+            }
             NAME_FLOW_SEQ => {
                 self.state.pending_flow = Some(PendingFlow::AnySeq);
                 let result = value.serialize(&mut *self);

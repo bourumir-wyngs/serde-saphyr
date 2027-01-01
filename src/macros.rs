@@ -55,6 +55,11 @@ macro_rules! options {
 /// Structs accept tagged field names. Document streams retain explicit empty
 /// and null documents.
 ///
+/// Direct [`crate::Binary`] fields decode normally. For flattened fields
+/// and buffered enum payloads, use
+/// `serde_yaml! { preserve_binary_in_enums_and_flatten: true }` so Serde
+/// can distinguish tagged bytes from ordinary text.
+///
 /// This is an approximation. For example, generic values preserve a local
 /// tag such as `!Add 5` as a one-entry map `{"Add": 5}` instead of calling
 /// Serde's `visit_enum`.

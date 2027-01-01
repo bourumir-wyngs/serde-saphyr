@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Binary scalars
+
+- Added `Binary<T>` to emit and require a `!!binary` scalar, including at
+  the document root. Write from `AsRef<[u8]>` and read into
+  `TryFrom<Vec<u8>>` targets. The wrapper rejects untagged input and
+  respects `TagPolicy::RejectBinary`.
+- Set `preserve_binary_in_enums_and_flatten: true` to use `Binary<T>` in
+  flattened fields and buffered enum payloads. Serde then receives decoded
+  bytes for buffered `!!binary` values and binary identifier keys. Text-only
+  targets such as a flattened `serde_json::Value` can reject these bytes.
+  The option defaults to `false` and is omitted from serialized `Options`.
+  Existing string handling, UTF-8 validation and `serde_yaml!()` defaults
+  are unchanged.
+
 ### Integer formatting
 
 - Added `Octal<T>` and `Hex<T>` to format integers on output while keeping

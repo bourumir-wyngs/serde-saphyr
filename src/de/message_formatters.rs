@@ -1,6 +1,7 @@
 use crate::budget::BudgetBreach;
 use crate::de_error::{Error, MessageFormatter, UserMessageFormatter, render_message_text};
 use crate::localizer::{ExternalMessage, Localizer};
+use crate::wrappers::{BINARY_AS_TEXT, EXPECTED_BINARY};
 
 use std::borrow::Cow;
 use std::fmt;
@@ -153,8 +154,10 @@ fn default_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) 
         Error::InvalidBinaryBase64 { .. } => Cow::Borrowed("invalid !!binary base64"),
         Error::InvalidUtf8Input => Cow::Borrowed("input is not valid UTF-8"),
         Error::BinaryNotUtf8 { .. } => Cow::Borrowed(
-            "!!binary scalar is not valid UTF-8 so cannot be stored into string. \
-                 If you just use !!binary for documentation/annotation, set ignore_binary_tag_for_string in Options",
+            "The decoded !!binary data is not valid UTF-8. \
+             For Binary<T> in an enum or flattened field, set \
+             `preserve_binary_in_enums_and_flatten: true`. \
+             To keep the base64 text instead, set `ignore_binary_tag_for_string: true`.",
         ),
         Error::TaggedScalarCannotDeserializeIntoString { .. } => {
             Cow::Borrowed("cannot deserialize tagged scalar into string")
@@ -240,6 +243,15 @@ fn default_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) 
         Error::FloatUnderflow { value, .. } => Cow::Owned(format!(
             "float underflow `{value}` rejected by the configured policy"
         )),
+        Error::SerdeInvalidType {
+            unexpected,
+            expected,
+            ..
+        } if expected == EXPECTED_BINARY && unexpected == BINARY_AS_TEXT => Cow::Borrowed(
+            "Expected a !!binary scalar but received a string. \
+             If the YAML already has this tag, set `preserve_binary_in_enums_and_flatten: true` \
+             for enum variants and flattened fields.",
+        ),
         Error::SerdeInvalidType {
             unexpected,
             expected,
@@ -533,6 +545,13 @@ fn user_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) -> 
         Error::InvalidUtf8Input => Cow::Borrowed("YAML parser input is not valid UTF-8"),
         Error::BinaryNotUtf8 { .. } => {
             Cow::Borrowed("!!binary scalar is not valid UTF-8 so cannot be stored into string.")
+        }
+        Error::SerdeInvalidType {
+            unexpected,
+            expected,
+            ..
+        } if expected == EXPECTED_BINARY && unexpected == BINARY_AS_TEXT => {
+            Cow::Borrowed("Expected a !!binary scalar but received a string.")
         }
         Error::InvalidBooleanStrict { .. } => {
             Cow::Borrowed("invalid boolean (true or false expected)")

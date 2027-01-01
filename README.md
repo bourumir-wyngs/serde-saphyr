@@ -139,6 +139,10 @@ field names and keeps plain null spellings and `!!binary` text in string fields.
 It also follows libyaml's handling of byte-order marks inside documents and
 indentation for top-level block scalars.
 
+Direct `Binary<T>` fields decode normally. For [binary scalars](#binary-scalars)
+in flattened fields or buffered enum payloads, use
+`serde_yaml! { preserve_binary_in_enums_and_flatten: true }` so Serde retains bytes.
+
 Check generic values when migrating. Non-finite floats reach the visitor and
 `serde_json::Value` converts them to null. Local tags become single-entry maps
 such as `{"Add": 5}` for `!Add 5`. This preserves the variant name but differs
@@ -1075,6 +1079,67 @@ fn main() {
 ```
 
 ### Binary scalars
+
+Use `Binary<T>` to emit and require a `!!binary` scalar. It works at the
+document root, in collections and in struct fields.
+
+```rust
+use serde_saphyr::{Binary, from_str, to_string};
+
+let bytes: &[u8] = &[0, 255];
+let yaml = to_string(&Binary(bytes)).unwrap();
+assert_eq!(yaml, "!!binary AP8=\n");
+let payload: Binary<[u8; 2]> = from_str(&yaml).unwrap();
+assert_eq!(payload.0, [0, 255]);
+assert!(from_str::<Binary<Vec<u8>>>("[0, 255]").is_err());
+```
+
+Writing needs `AsRef<[u8]>` and reading needs `TryFrom<Vec<u8>>`. Both work
+with `Vec<u8>`, fixed-size arrays, `Box<[u8]>`, `Rc<[u8]>`, `Arc<[u8]>`,
+`Cow<'_, [u8]>` and `String` (valid UTF-8 only). A borrowed slice can be
+written directly. Reading needs owned storage for the decoded bytes.
+
+The tag is checked by its resolved identity, so `!<tag:yaml.org,2002:binary>`
+is accepted and `!binary` is rejected. `TagPolicy::RejectBinary` and other
+policies that forbid the tag reject the input before decoding.
+Directly typed `Binary<T>` fields always decode the payload, even with
+`ignore_binary_tag_for_string` enabled.
+
+**Buffered fields require an opt-in.** Serde can read a value before it knows
+the target type in flattened fields, untagged and internally tagged enums,
+and adjacently tagged enums with the payload before the discriminator.
+By default Serde receives decoded UTF-8 text and loses the tag. Set
+`preserve_binary_in_enums_and_flatten: true` to preserve the bytes. Without
+this setting, an untagged enum with a `String` alternative can select that
+variant even when the input has an explicit `!!binary` tag.
+
+```rust
+use serde::Deserialize;
+use serde_saphyr::{Binary, from_str_with_options, options};
+
+#[derive(Deserialize)]
+#[serde(tag = "kind")]
+enum Message {
+    Data { payload: Binary<Vec<u8>> },
+}
+
+let opts = options! { preserve_binary_in_enums_and_flatten: true };
+let yaml = "kind: Data\npayload: !!binary AP8=\n";
+let Message::Data { payload } = from_str_with_options(yaml, opts).unwrap();
+assert_eq!(payload.0, [0, 255]);
+```
+
+The setting applies to all buffered `!!binary` scalars and identifier keys
+in that read. For example, a flattened `serde_json::Value` receives `"Hi"`
+from `!!binary SGk=` by default and rejects the bytes with the option enabled.
+`serde_yaml!()` keeps the literal `"SGk="` by default. Use
+`serde_yaml! { preserve_binary_in_enums_and_flatten: true }` to opt into
+buffered bytes while keeping directly typed strings unchanged. This runtime
+setting is omitted from serialized `Options`.
+
+`serde_path_to_error` and `serde_ignored` preserve the information needed to
+recognize Serde's buffer visitor. `erased-serde` hides its type, so buffered
+`Binary<T>` fields cannot recover the tag through that adapter.
 
 `!!binary`-tagged YAML values are base64-decoded when deserializing into `Vec<u8>` or `String` (reporting an error if they are not valid UTF-8).
 
