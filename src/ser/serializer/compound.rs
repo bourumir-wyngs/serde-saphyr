@@ -411,6 +411,7 @@ impl<W: Write> SpecialTupleSer<'_, '_, W> {
                                 self.ser.state.depth = saved_depth;
                                 self.ser.state.current_map_depth = saved_map_depth;
                                 self.ser.state.current_map_key_column = saved_key_column;
+                                self.ser.state.parent_column_above_comment = None;
                                 result?;
                                 self.ser.state.pending_inline_comment = None;
                             }

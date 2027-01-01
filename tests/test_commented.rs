@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
 use serde_saphyr::{
-    CommentPosition, Commented, FlowMap, FlowSeq, RcAnchor, Spanned, ser_options, to_string,
-    to_string_with_options,
+    CommentPosition, Commented, FlowMap, FlowSeq, RcAnchor, Serializer, Spanned, ser_options,
+    to_string, to_string_with_options,
 };
 
 #[test]
@@ -239,6 +239,42 @@ fn commented_value_of_composite_key_above() {
     assert_eq!(y, "? - 1\n  - 2\n:\n  # note\n  - 3\n  - 4\n");
     let back: BTreeMap<Vec<i32>, Vec<i32>> = serde_saphyr::from_str(&y).unwrap();
     assert_eq!(back, BTreeMap::from([(vec![1, 2], vec![3, 4])]));
+}
+
+// A value can end without writing anything after its comment. The column saved for that value must
+// not affect the next value written with the same serializer.
+#[test]
+fn comment_above_failed_value_does_not_affect_next_value() {
+    struct Failing;
+    impl Serialize for Failing {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("value failed"))
+        }
+    }
+
+    let mut out = String::new();
+    let options = ser_options! { comment_position: CommentPosition::Above };
+    let mut serializer = Serializer::with_options(&mut out, options).unwrap();
+    let nested = vec![vec![vec![Commented(Failing, "note".to_string())]]];
+    let err = nested.serialize(&mut serializer).unwrap_err();
+    assert!(err.to_string().contains("value failed"), "{err}");
+    "  a\nb".serialize(&mut serializer).unwrap();
+    assert_eq!(out, "- - - \n      # note\n|2-\n    a\n  b\n");
+}
+
+#[test]
+#[allow(deprecated)]
+fn comment_above_empty_collection_does_not_affect_next_value() {
+    let mut out = String::new();
+    let options = ser_options! {
+        comment_position: CommentPosition::Above,
+        empty_as_braces: false,
+    };
+    let mut serializer = Serializer::with_options(&mut out, options).unwrap();
+    let nested = vec![vec![vec![Commented(Vec::<i32>::new(), "note".to_string())]]];
+    nested.serialize(&mut serializer).unwrap();
+    "  a\nb".serialize(&mut serializer).unwrap();
+    assert_eq!(out, "- - - \n      # note\n\n|2-\n    a\n  b\n");
 }
 
 #[test]
