@@ -392,12 +392,26 @@ impl<W: Write> SpecialTupleSer<'_, '_, W> {
                             }
                             CommentPosition::Above => {
                                 let saved_depth = self.ser.state.depth;
+                                let already_on_own_line = self.ser.state.at_line_start;
+                                let saved_map_depth = self.ser.state.current_map_depth;
+                                let saved_key_column = self.ser.state.current_map_key_column;
                                 let target_depth = self.ser.write_above_comment(&sanitized)?;
-                                if let Some(depth) = target_depth {
+                                if let Some(depth) = target_depth
+                                    && !already_on_own_line
+                                {
+                                    // The comment moved the value to its own line at `depth`: the
+                                    // dash or key before it no longer controls the layout.
                                     self.ser.state.depth = depth;
+                                    self.ser.state.pending_layout.pending_inline_map = false;
+                                    self.ser.state.after_dash_depth = None;
+                                    self.ser.state.current_map_depth = Some(depth);
+                                    self.ser.state.current_map_key_column = None;
                                 }
                                 let result = value.serialize(&mut *self.ser);
                                 self.ser.state.depth = saved_depth;
+                                self.ser.state.current_map_depth = saved_map_depth;
+                                self.ser.state.current_map_key_column = saved_key_column;
+                                self.ser.state.parent_column_above_comment = None;
                                 result?;
                                 self.ser.state.pending_inline_comment = None;
                             }

@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
 use serde_saphyr::{
-    CommentPosition, Commented, FlowMap, FlowSeq, RcAnchor, Spanned, ser_options, to_string,
-    to_string_with_options,
+    CommentPosition, Commented, FlowMap, FlowSeq, RcAnchor, Serializer, Spanned, ser_options,
+    to_string, to_string_with_options,
 };
 
 #[test]
@@ -112,6 +112,169 @@ fn commented_complex_value_above() {
     )
     .unwrap();
     assert_eq!(y, "# items\n- 1\n- 2\n");
+}
+
+#[test]
+fn commented_block_scalars_as_seq_items_above() {
+    let long = "word ".repeat(20) + "end";
+    let items = vec![
+        Commented("first\nsecond".to_string(), "multiline".into()),
+        Commented("  indented\nsecond\n".to_string(), "leading spaces".into()),
+        Commented(long.clone(), "long".into()),
+        Commented("short".to_string(), "plain".into()),
+    ];
+    let y = to_string_with_options(
+        &items,
+        ser_options! { comment_position: CommentPosition::Above },
+    )
+    .unwrap();
+    assert!(
+        y.starts_with(
+            "- \n  # multiline\n  |-\n    first\n    second\n\
+             - \n  # leading spaces\n  |4\n      indented\n    second\n\
+             - \n  # long\n  >-\n    word word"
+        ),
+        "{y}"
+    );
+    let back: Vec<String> = serde_saphyr::from_str(&y).unwrap();
+    let expected: Vec<String> = items.into_iter().map(|item| item.0).collect();
+    assert_eq!(back, expected, "{y}");
+}
+
+#[test]
+fn commented_block_scalar_as_map_value_above() {
+    let above = |text: &str| {
+        let map = BTreeMap::from([("k", Commented(text.to_string(), "note".into()))]);
+        to_string_with_options(
+            &map,
+            ser_options! { comment_position: CommentPosition::Above },
+        )
+        .unwrap()
+    };
+    assert_eq!(above("a\nb"), "k:\n  # note\n  |-\n    a\n    b\n");
+    // The indicator counts from the column of `k`, not from the column of `|`.
+    assert_eq!(above("  a\nb"), "k:\n  # note\n  |4-\n      a\n    b\n");
+}
+
+#[test]
+fn commented_nested_enum_variants_above() {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    enum Shape {
+        Named(String),
+        Sized { width: u32 },
+        Inner(Box<Shape>),
+    }
+
+    let shapes = [
+        Shape::Named("  a\nb".into()),
+        Shape::Sized { width: 1 },
+        Shape::Inner(Box::new(Shape::Inner(Box::new(Shape::Named("x".into()))))),
+    ];
+    for indent_step in [1, 2, 3, 4, 8] {
+        for shape in &shapes {
+            let options = ser_options! {
+                comment_position: CommentPosition::Above,
+                indent_step: indent_step,
+            };
+            let commented = Commented(shape.clone(), "note".to_string());
+
+            let map = BTreeMap::from([("k".to_string(), commented.clone())]);
+            let y = to_string_with_options(&map, options.clone()).unwrap();
+            let back: BTreeMap<String, Shape> = serde_saphyr::from_str(&y).unwrap();
+            assert_eq!(&back["k"], shape, "{y}");
+
+            let y = to_string_with_options(&vec![commented], options).unwrap();
+            let back: Vec<Shape> = serde_saphyr::from_str(&y).unwrap();
+            assert_eq!(&back[0], shape, "{y}");
+        }
+    }
+}
+
+#[test]
+fn commented_strings_above_round_trip_in_nested_collections() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Entry<T> {
+        first: T,
+        second: T,
+        nested: BTreeMap<String, Vec<T>>,
+    }
+    fn entry<T: Clone>(value: &T) -> Entry<T> {
+        Entry {
+            first: value.clone(),
+            second: value.clone(),
+            nested: BTreeMap::from([("list".to_string(), vec![value.clone(), value.clone()])]),
+        }
+    }
+
+    for text in ["plain", "a\nb", "  a\nb\n", "a\n\n", "\n a"] {
+        for indent_step in [1, 2, 3, 4, 5, 8, 10] {
+            for compact_list_indent in [true, false] {
+                let options = ser_options! {
+                    comment_position: CommentPosition::Above,
+                    indent_step: indent_step,
+                    compact_list_indent: compact_list_indent,
+                };
+                // Two comments in a row belong to the same value.
+                let commented = Commented(
+                    Commented(text.to_string(), "inner".to_string()),
+                    "outer".to_string(),
+                );
+                let y = to_string_with_options(&vec![entry(&commented)], options).unwrap();
+                let back: Vec<Entry<String>> =
+                    serde_saphyr::from_str(&y).unwrap_or_else(|err| panic!("{err}\n{y}"));
+                assert_eq!(back, [entry(&text.to_string())], "{y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn commented_value_of_composite_key_above() {
+    let map = BTreeMap::from([(vec![1, 2], Commented(vec![3, 4], "note".to_string()))]);
+    let y = to_string_with_options(
+        &map,
+        ser_options! { comment_position: CommentPosition::Above },
+    )
+    .unwrap();
+    assert_eq!(y, "? - 1\n  - 2\n:\n  # note\n  - 3\n  - 4\n");
+    let back: BTreeMap<Vec<i32>, Vec<i32>> = serde_saphyr::from_str(&y).unwrap();
+    assert_eq!(back, BTreeMap::from([(vec![1, 2], vec![3, 4])]));
+}
+
+// A value can end without writing anything after its comment. The column saved for that value must
+// not affect the next value written with the same serializer.
+#[test]
+fn comment_above_failed_value_does_not_affect_next_value() {
+    struct Failing;
+    impl Serialize for Failing {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("value failed"))
+        }
+    }
+
+    let mut out = String::new();
+    let options = ser_options! { comment_position: CommentPosition::Above };
+    let mut serializer = Serializer::with_options(&mut out, options).unwrap();
+    let nested = vec![vec![vec![Commented(Failing, "note".to_string())]]];
+    let err = nested.serialize(&mut serializer).unwrap_err();
+    assert!(err.to_string().contains("value failed"), "{err}");
+    "  a\nb".serialize(&mut serializer).unwrap();
+    assert_eq!(out, "- - - \n      # note\n|2-\n    a\n  b\n");
+}
+
+#[test]
+#[allow(deprecated)]
+fn comment_above_empty_collection_does_not_affect_next_value() {
+    let mut out = String::new();
+    let options = ser_options! {
+        comment_position: CommentPosition::Above,
+        empty_as_braces: false,
+    };
+    let mut serializer = Serializer::with_options(&mut out, options).unwrap();
+    let nested = vec![vec![vec![Commented(Vec::<i32>::new(), "note".to_string())]]];
+    nested.serialize(&mut serializer).unwrap();
+    "  a\nb".serialize(&mut serializer).unwrap();
+    assert_eq!(out, "- - - \n      # note\n\n|2-\n    a\n  b\n");
 }
 
 #[test]

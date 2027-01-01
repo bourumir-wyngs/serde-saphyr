@@ -530,6 +530,9 @@ struct SerializerState {
     /// `current_map_depth * indent_step` (a map opened after `- ` aligns its keys two columns
     /// past the dash). Block scalar indentation indicators are relative to this column.
     current_map_key_column: Option<usize>,
+    /// Column of the parent node when an above-value comment moved the next node to its own
+    /// line. Block scalar indentation indicators are relative to this column.
+    parent_column_above_comment: Option<usize>,
     /// Whether emission of the current document has begun.
     doc_started: bool,
 }
@@ -551,6 +554,7 @@ impl Default for SerializerState {
             after_dash_depth: None,
             current_map_depth: None,
             current_map_key_column: None,
+            parent_column_above_comment: None,
             doc_started: false,
         }
     }
@@ -762,8 +766,13 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
             return Ok(None);
         }
 
+        let mut parent_column = self.state.parent_column_above_comment;
         let target_depth = if self.state.pending_layout.pending_space_after_colon {
             let base = self.state.current_map_depth.unwrap_or(self.state.depth);
+            parent_column = Some(match self.state.current_map_key_column {
+                Some(column) => column,
+                None => checked_indentation(self.settings.indent_step, base)?,
+            });
             self.state.pending_layout.pending_space_after_colon = false;
             if !self.state.at_line_start {
                 self.newline()?;
@@ -771,7 +780,7 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
             checked_depth_add(base, 1)?
         } else if !self.state.at_line_start {
             let base = self.state.after_dash_depth.unwrap_or(self.state.depth);
-            self.state.pending_layout.pending_inline_map = false;
+            parent_column = Some(checked_indentation(self.settings.indent_step, base)?);
             self.newline()?;
             checked_depth_add(base, 1)?
         } else {
@@ -782,6 +791,7 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
         self.out.write_str("# ")?;
         self.out.write_str(comment)?;
         self.newline()?;
+        self.state.parent_column_above_comment = parent_column;
         Ok(Some(target_depth))
     }
 
@@ -907,6 +917,7 @@ impl<'a, W: Write> YamlSerializer<'a, W> {
     #[inline]
     fn write_indent_spaces(&mut self, depth: usize) -> Result<()> {
         self.state.ends_with_keep_scalar = false;
+        self.state.parent_column_above_comment = None;
         let spaces = checked_indentation(self.settings.indent_step, depth)?;
         for _ in 0..spaces {
             self.out.write_char(' ')?;
@@ -1484,6 +1495,7 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
                 // regardless of at_line_start (which is false after writing "- ").
                 self.state.after_dash_depth.unwrap_or(self.state.depth)
             };
+            let parent_above_comment = self.state.parent_column_above_comment.take();
             if self.state.at_line_start {
                 self.write_indent(base)?;
             }
@@ -1504,7 +1516,8 @@ impl<'a, 'b, W: Write> Serializer for &'a mut YamlSerializer<'b, W> {
             let body_column = parent_column
                 .checked_add(self.settings.indent_step)
                 .ok_or_else(|| Error::custom("serializer indentation exceeds usize"))?;
-            let indent_n = self.settings.indent_step;
+            // A comment above the value puts the header one level below the parent already.
+            let indent_n = body_column - parent_above_comment.unwrap_or(parent_column);
 
             // Resolve the indicator digit up front. If the helper rejects `indent_n`
             // (i.e. outside the YAML 1.2 `[1-9]` grammar), fall back to quoting.
