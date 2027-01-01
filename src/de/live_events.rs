@@ -86,6 +86,12 @@ impl<'a> StreamParser<'a> {
     }
 
     fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
+        // Without recovery, iteration would end here without an error and the
+        // remaining documents would be lost.
+        debug_assert!(
+            self.recover.is_some(),
+            "reader iterators must call enable_reader_recovery"
+        );
         match self.recover {
             Some(recover) => recover(&mut self.inner),
             None => Ok(false),
@@ -2013,6 +2019,9 @@ impl LiveEvents<'_> {
 
     /// Only iterators can resume after an error. Keep recovery out of binaries
     /// that only use single-document readers. Include stacks handle it directly.
+    // rustc would otherwise inline this into the generic iterators, and the
+    // consumer's crate would instantiate the whole reader parser a second time.
+    #[inline(never)]
     pub(crate) fn enable_reader_recovery(&mut self) {
         #[cfg(not(feature = "include"))]
         if let GranitParser::StreamParser(parser) = &mut self.parser {
