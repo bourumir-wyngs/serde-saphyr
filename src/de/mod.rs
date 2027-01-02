@@ -25,6 +25,8 @@ pub(crate) mod buffered_depth;
 #[cfg(feature = "deserialize")]
 pub(crate) mod buffered_input;
 #[cfg(feature = "deserialize")]
+pub(crate) mod decode;
+#[cfg(feature = "deserialize")]
 pub(crate) mod error;
 #[cfg(feature = "figment")]
 pub mod figment;

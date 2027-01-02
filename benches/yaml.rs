@@ -215,6 +215,38 @@ mod deserialize {
         });
     }
 
+    /// Exercise the BOM decoder with both fragmented and buffered UTF-16LE.
+    /// Single-byte reads split every code unit and expose per-read allocation.
+    #[divan::bench(args = [1, 8192])]
+    fn utf16le_reader(bencher: Bencher, chunk_size: usize) {
+        struct Chunks<'a> {
+            bytes: &'a [u8],
+            limit: usize,
+        }
+
+        impl std::io::Read for Chunks<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let len = buf.len().min(self.limit);
+                self.bytes.read(&mut buf[..len])
+            }
+        }
+
+        let text = "ž🎵".repeat(512);
+        let bytes: Vec<_> = std::iter::once(0xfeff)
+            .chain(text.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let parse = || {
+            serde_saphyr::from_reader::<_, String>(Chunks {
+                bytes: black_box(&bytes),
+                limit: chunk_size,
+            })
+            .unwrap()
+        };
+        assert_eq!(parse(), text);
+        bencher.bench(parse);
+    }
+
     #[divan::bench(args = SIZES)]
     fn config(bencher: Bencher, services: usize) {
         let yaml = build_config_yaml(services);

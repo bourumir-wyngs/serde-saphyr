@@ -514,8 +514,8 @@ struct InjectFrame {
 impl<'a> LiveEvents<'a> {
     /// Build an event stream from a decoded UTF-8 `reader` with the given parser
     /// `options` and budget `scope`. The reader can also supply snippet text.
-    pub(crate) fn from_decoded_reader<R: std::io::Read + 'a>(
-        reader: R,
+    pub(crate) fn from_decoded_reader(
+        reader: crate::buffered_input::DynReader<'a>,
         mut options: Options,
         scope: EnforcingPolicy,
     ) -> Self {

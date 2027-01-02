@@ -1,9 +1,9 @@
 #[cfg(feature = "include")]
+use super::decode::DecodedReader;
+#[cfg(feature = "include")]
 use crate::input_source::{
     IncludeRequest, IncludeResolveError, InputSource, ResolveProblem, ResolvedInclude,
 };
-#[cfg(feature = "include")]
-use encoding_rs_io::DecodeReaderBytesBuilder;
 #[cfg(feature = "include")]
 use std::fs;
 #[cfg(feature = "include")]
@@ -404,10 +404,7 @@ fn read_decoded_file(
     size_remaining: Option<usize>,
 ) -> Result<String, IncludeResolveError> {
     let file = fs::File::open(path)?;
-    let decoder = DecodeReaderBytesBuilder::new()
-        .encoding(None)
-        .bom_override(true)
-        .build(file);
+    let decoder = DecodedReader::new(Box::new(file));
     let mut text = String::new();
     if let Some(remaining) = size_remaining {
         // Limit the decoded stream rather than trusting the metadata check above: the file can
