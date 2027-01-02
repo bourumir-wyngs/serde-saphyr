@@ -30,8 +30,16 @@
   the stripped release binary on x86_64 Linux shrank from 1,840,176 to
   1,524,248 bytes, saving **315,928 bytes (17.17%)**. Savings depend on
   the types used and the build profile.
-- Applications that parse only strings or UTF-8 slices can now omit Granit's
-  reader scanner from the linked binary when `include` is disabled.
+- With `include` disabled, applications using only strings and slices or only
+  readers can now omit the unused Granit scanner. Error snippets use a small
+  Unicode-aware renderer and BOM-marked readers decode UTF-8 and UTF-16
+  with reusable buffers. Together with smaller mapping-key and alias error
+  paths, these changes reduced the stripped 16-struct example above by
+  **241,328 bytes (17.10%)** for `from_str` and **573,896 bytes (32.50%)** for
+  `from_reader` compared with `77765ab` on x86_64 Linux using Rust 1.100.1.
+  See [Reducing binary size](README.md#reducing-binary-size) for application settings.
+- Fixed a missing U+FFFD for incomplete BOM-marked input when a read was
+  interrupted immediately before EOF.
 - Fixed `Spanned<T>` rejecting numeric, borrowed or compound map keys, options
   and newtypes in flattened fields and untagged or internally tagged enums.
   A flattened `Spanned<Struct>` no longer duplicates fields in later maps.
@@ -72,6 +80,12 @@
   YAML, as in [Bear’s configuration renderer](https://github.com/rizsotto/Bear/blob/22e4e50f117f1777719bff7531dceb0cd7d2b355/crates/bear/src/config/render.rs#L171-L187).
 - Fixed `indent_step: 1` indenting the next value written with the same `Serializer`
   after a list containing a map.
+
+### Command-line tool
+
+- Release builds use link-time optimization, one codegen unit and stripped
+  symbols. The CLI keeps panic unwinding. Applications using the library
+  continue to control their own build profiles.
 
 ## 3.2.0
 
