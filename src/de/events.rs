@@ -109,7 +109,8 @@ impl PropertyInterpolation {
 /// locations when the reference (alias) and defined (anchor) locations differ.
 /// Reuse an existing wrapper for the same alias use, updating its definition to the outer
 /// anchor location as the error propagates through nested containers.
-#[inline]
+#[cold]
+#[inline(never)]
 #[allow(deprecated)] // Keep populating msg for existing message-based alias handlers.
 pub(super) fn attach_alias_locations_if_missing(
     mut err: Error,
@@ -299,6 +300,7 @@ impl Ev<'_> {
     }
 
     /// Resolve a recursive reference only when consuming events for a typed value.
+    #[inline]
     pub(super) fn resolve_recursive_alias(&mut self) -> Result<(), Error> {
         if let Self::RecursiveAlias { anchor, location } = *self {
             if !crate::anchor_store::recursive_anchor_in_progress(anchor)
