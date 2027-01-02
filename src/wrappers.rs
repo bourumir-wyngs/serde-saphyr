@@ -10,6 +10,45 @@ pub struct FlowSeq<T>(pub T);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlowMap<T>(pub T);
 
+pub(crate) const NAME_BINARY: &str = "__yaml_binary";
+pub(crate) const EXPECTED_BINARY: &str = "a !!binary scalar";
+pub(crate) const BINARY_AS_TEXT: &str = "a string";
+
+/// Emit and require a base64 scalar with the YAML `!!binary` tag.
+///
+/// Serialization accepts any `T: AsRef<[u8]>`, including borrowed slices.
+/// Deserialization passes the decoded buffer to `T: TryFrom<Vec<u8>>`.
+/// For example, `[u8; N]` requires exactly `N` bytes and `String` requires UTF-8.
+///
+/// The resolved tag must be `tag:yaml.org,2002:binary`. Untagged strings,
+/// integer sequences and the local tag `!binary` are rejected. A tag policy
+/// that forbids `!!binary` rejects the input before decoding.
+///
+/// Direct fields need no special options. For flattened fields and enum
+/// payloads that Serde buffers before choosing a type, pass
+/// `options! { preserve_binary_in_enums_and_flatten: true }` or
+/// `serde_yaml! { preserve_binary_in_enums_and_flatten: true }`. By default the buffer
+/// contains text, which cannot prove the tag was present.
+/// `serde_path_to_error` and `serde_ignored` preserve the buffer visitor's type.
+/// `erased-serde` hides it, so buffered fields cannot recover the binary tag.
+///
+/// Other binary formats can use their native Serde byte buffers. JSON emits
+/// an array of numbers, which this wrapper rejects on input along with strings.
+///
+/// ```rust
+/// # #[cfg(all(feature = "serialize", feature = "deserialize"))]
+/// # {
+/// use serde_saphyr::{Binary, from_str, to_string};
+///
+/// let yaml = to_string(&Binary(b"hello")).unwrap();
+/// assert_eq!(yaml, "!!binary aGVsbG8=\n");
+/// let Binary(bytes): Binary<[u8; 5]> = from_str(&yaml).unwrap();
+/// assert_eq!(&bytes, b"hello");
+/// # }
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Binary<T>(pub T);
+
 // Keep the set of supported types closed without exposing a numeric dependency.
 pub(crate) trait RadixInteger: Copy + TryInto<u128> + serde_core::Serialize {}
 
@@ -398,6 +437,66 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for FlowSeq<T> {
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for FlowMap<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         T::deserialize(deserializer).map(FlowMap)
+    }
+}
+
+impl<'de, T: TryFrom<Vec<u8>>> Deserialize<'de> for Binary<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BinaryVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: TryFrom<Vec<u8>>> Visitor<'de> for BinaryVisitor<T> {
+            type Value = Binary<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(EXPECTED_BINARY)
+            }
+
+            fn visit_newtype_struct<D: Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                // Some text formats coerce strings to bytes on request. Keep
+                // the original kind on replay while supporting binary formats
+                // that require an explicit type hint.
+                if deserializer.is_human_readable() {
+                    deserializer.deserialize_any(self)
+                } else {
+                    deserializer.deserialize_byte_buf(self)
+                }
+            }
+
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                // A string may contain a decoded payload. Keep it out of errors.
+                Err(E::invalid_type(
+                    de::Unexpected::Other(BINARY_AS_TEXT),
+                    &self,
+                ))
+            }
+
+            fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                // Untagged enums borrow the buffer while trying each variant.
+                self.visit_byte_buf(bytes.to_vec())
+            }
+
+            fn visit_byte_buf<E: de::Error>(self, bytes: Vec<u8>) -> Result<Self::Value, E> {
+                let len = bytes.len();
+                T::try_from(bytes).map(Binary).map_err(|_| {
+                    // An array conversion returns the original buffer on failure.
+                    // Report the size and target without exposing the payload.
+                    let unit = if len == 1 { "byte" } else { "bytes" };
+                    let ty = std::any::type_name::<T>();
+                    let expected = if ty == std::any::type_name::<String>() {
+                        "a UTF-8 string"
+                    } else {
+                        ty
+                    };
+                    let size = format!("{len} {unit}");
+                    E::invalid_value(de::Unexpected::Other(&size), &expected)
+                })
+            }
+        }
+
+        deserializer.deserialize_newtype_struct(NAME_BINARY, BinaryVisitor(PhantomData))
     }
 }
 

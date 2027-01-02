@@ -201,6 +201,13 @@ fn is_serde_content_buffer<V>() -> bool {
     bare_name == "serde::private::de::content::ContentVisitor"
 }
 
+/// Byte buffering also works through adapters such as `serde_path_to_error`
+/// and `serde_ignored`. Keep the local-tag dispatch above independent of this
+/// opt-in check because it only recognizes an unwrapped visitor.
+fn is_binary_content_buffer<V>() -> bool {
+    std::any::type_name::<V>().contains("::private::de::content::ContentVisitor")
+}
+
 /// Recognize Serde's internally tagged enum visitor in the concrete type name.
 /// Adapters such as `serde_path_to_error` retain the visitor as a type argument.
 pub(super) fn is_serde_internal_tag_visitor<V>() -> bool {
@@ -254,6 +261,7 @@ pub(crate) enum NewtypeKind {
     #[cfg(feature = "comments")]
     Commented,
     Tagged,
+    Binary,
     Anchor(AnchorKind),
     Ordinary,
 }
@@ -270,6 +278,7 @@ impl AnchorClaims {
             #[cfg(feature = "comments")]
             "__yaml_commented" => return NewtypeKind::Commented,
             "__yaml_tagged" => return NewtypeKind::Tagged,
+            crate::wrappers::NAME_BINARY => return NewtypeKind::Binary,
             "__yaml_rc_weak_anchor" => return NewtypeKind::Anchor(AnchorKind::Rc),
             "__yaml_arc_weak_anchor" => return NewtypeKind::Anchor(AnchorKind::Arc),
             "__yaml_rc_recursion" => return NewtypeKind::Anchor(AnchorKind::RcRecursive),
@@ -1660,7 +1669,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
     ///   regardless of scalar style.
     ///   Plain, untagged scalars are inferred (null-like → bool → int → float) before falling
     ///   back to string. Quoted scalars without a core type tag remain strings, and !!binary
-    ///   scalars are decoded as strings according to the configured binary-tag policy.
+    ///   scalars follow the string policy unless byte buffering is explicitly enabled.
     ///
     /// Flow: We inspect the next event; scalars are parsed with the heuristic above; containers
     /// delegate to `deserialize_seq`/`deserialize_map`.
@@ -1698,7 +1707,16 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         }
 
         match self.ev.peek()? {
-            Some(Ev::Scalar { .. }) => self.deserialize_any_scalar(visitor),
+            Some(Ev::Scalar { tag, .. }) => {
+                if self.cfg.preserve_binary_in_enums_and_flatten
+                    && *tag == SfTag::Binary
+                    && is_binary_content_buffer::<V>()
+                {
+                    self.deserialize_byte_buf(visitor)
+                } else {
+                    self.deserialize_any_scalar(visitor)
+                }
+            }
             Some(Ev::SeqStart { .. }) => self.deserialize_seq(visitor),
             Some(Ev::MapStart { .. }) => self.deserialize_map(visitor),
             Some(Ev::RecursiveAlias { location, .. }) => {
@@ -1895,6 +1913,24 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
             #[cfg(feature = "comments")]
             NewtypeKind::Commented => commented_deser::deserialize_yaml_commented(self, visitor),
             NewtypeKind::Tagged => tagged_deser::deserialize_yaml_tagged(self, visitor),
+            NewtypeKind::Binary => {
+                // Check before the byte-buffer path, which also accepts integer sequences.
+                let location = match self.ev.peek()? {
+                    Some(Ev::Scalar {
+                        tag: SfTag::Binary,
+                        location,
+                        ..
+                    }) => *location,
+                    Some(other) => {
+                        return Err(Error::BytesNotSupportedMissingBinaryTag {
+                            location: other.location(),
+                        });
+                    }
+                    None => return Err(eof_with_loc(self.ev)),
+                };
+                self.deserialize_byte_buf(visitor)
+                    .map_err(|err| err.with_location(location))
+            }
             NewtypeKind::Anchor(kind) => {
                 let anchor = self.peek_anchor_id()?;
                 anchor_store::with_anchor_context(kind, anchor, || {
@@ -3200,8 +3236,15 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
         visitor.visit_enum(EnumState::start(self, name, variants)?)
     }
 
-    /// Deserialize an identifier (e.g., struct field name); treated as string.
+    /// Serde collects flattened map keys through the identifier visitor.
     fn deserialize_identifier<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        if self.cfg.preserve_binary_in_enums_and_flatten
+            && self.in_key
+            && let Some(Ev::Scalar { tag, .. }) = self.ev.peek()?
+            && *tag == SfTag::Binary
+        {
+            return self.deserialize_byte_buf(visitor);
+        }
         self.deserialize_str(visitor)
     }
 
@@ -3333,6 +3376,16 @@ mod path_map_coverage_tests {
         assert_eq!(root.reference_location, location);
         assert_eq!(root.defined_location, location);
         assert!(events.peek().unwrap().is_none());
+    }
+
+    #[test]
+    fn empty_binary_replay_reports_eof() {
+        let mut events = replay(Vec::new());
+        let cfg = Cfg::from_options(&crate::Options::default());
+        let error = YamlDeserializer::new(&mut events, cfg)
+            .deserialize_with_path_map::<crate::Binary<Vec<u8>>>()
+            .unwrap_err();
+        assert!(matches!(error.without_snippet(), Error::Eof { .. }));
     }
 
     #[test]

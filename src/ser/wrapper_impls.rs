@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "comments")]
 use crate::Commented;
-use crate::wrappers::RadixInteger;
+use crate::wrappers::{NAME_BINARY, RadixInteger};
 use crate::{
-    ArcAnchor, ArcRecursion, ArcRecursive, ArcWeakAnchor, DoubleQuoted, FlowMap, FlowSeq, Hex,
-    NullableTilde, Octal, RcAnchor, RcRecursion, RcRecursive, RcWeakAnchor, SingleQuoted,
+    ArcAnchor, ArcRecursion, ArcRecursive, ArcWeakAnchor, Binary, DoubleQuoted, FlowMap, FlowSeq,
+    Hex, NullableTilde, Octal, RcAnchor, RcRecursion, RcRecursive, RcWeakAnchor, SingleQuoted,
     SpaceAfter, Tagged,
 };
 
@@ -160,6 +160,21 @@ impl<T: Serialize> Serialize for ArcRecursion<T> {
             ts.serialize_field(&())?;
         }
         ts.end()
+    }
+}
+
+// A slice alone would call serialize_seq, even inside a newtype.
+struct BinaryPayload<'a>(&'a [u8]);
+
+impl Serialize for BinaryPayload<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bytes(self.0)
+    }
+}
+
+impl<T: AsRef<[u8]>> Serialize for Binary<T> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_newtype_struct(NAME_BINARY, &BinaryPayload(self.0.as_ref()))
     }
 }
 

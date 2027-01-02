@@ -1,8 +1,10 @@
 use crate::budget::BudgetBreach;
 use crate::de_error::{Error, MessageFormatter, UserMessageFormatter, render_message_text};
 use crate::localizer::{ExternalMessage, Localizer};
+use crate::wrappers::{BINARY_AS_TEXT, EXPECTED_BINARY};
 
 use std::borrow::Cow;
+use std::fmt;
 
 #[cfg(any(feature = "garde", feature = "validator"))]
 use crate::{
@@ -152,8 +154,10 @@ fn default_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) 
         Error::InvalidBinaryBase64 { .. } => Cow::Borrowed("invalid !!binary base64"),
         Error::InvalidUtf8Input => Cow::Borrowed("input is not valid UTF-8"),
         Error::BinaryNotUtf8 { .. } => Cow::Borrowed(
-            "!!binary scalar is not valid UTF-8 so cannot be stored into string. \
-                 If you just use !!binary for documentation/annotation, set ignore_binary_tag_for_string in Options",
+            "The decoded !!binary data is not valid UTF-8. \
+             For Binary<T> in an enum or flattened field, set \
+             `preserve_binary_in_enums_and_flatten: true`. \
+             To keep the base64 text instead, set `ignore_binary_tag_for_string: true`.",
         ),
         Error::TaggedScalarCannotDeserializeIntoString { .. } => {
             Cow::Borrowed("cannot deserialize tagged scalar into string")
@@ -243,6 +247,15 @@ fn default_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) 
             unexpected,
             expected,
             ..
+        } if expected == EXPECTED_BINARY && unexpected == BINARY_AS_TEXT => Cow::Borrowed(
+            "Expected a !!binary scalar but received a string. \
+             If the YAML already has this tag, set `preserve_binary_in_enums_and_flatten: true` \
+             for enum variants and flattened fields.",
+        ),
+        Error::SerdeInvalidType {
+            unexpected,
+            expected,
+            ..
         } => Cow::Owned(format!("invalid type: {unexpected}, expected {expected}")),
         Error::SerdeInvalidValue {
             unexpected,
@@ -257,14 +270,20 @@ fn default_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) 
         } => Cow::Owned(if expected.is_empty() {
             format!("unknown variant `{variant}`, there are no variants")
         } else {
-            format!("unknown variant `{variant}`, expected {}", one_of(expected))
+            format!(
+                "unknown variant `{variant}`, expected {}",
+                ExpectedNames(expected)
+            )
         }),
         Error::SerdeUnknownField {
             field, expected, ..
         } => Cow::Owned(if expected.is_empty() {
             format!("unknown field `{field}`, there are no fields")
         } else {
-            format!("unknown field `{field}`, expected {}", one_of(expected))
+            format!(
+                "unknown field `{field}`, expected {}",
+                ExpectedNames(expected)
+            )
         }),
         Error::SerdeMissingField { field, .. } => Cow::Owned(format!("missing field `{field}`")),
         Error::UnexpectedContainerEndWhileReadingKeyNode { .. } => {
@@ -527,6 +546,13 @@ fn user_format_message<'a>(formatter: &dyn MessageFormatter, err: &'a Error) -> 
         Error::BinaryNotUtf8 { .. } => {
             Cow::Borrowed("!!binary scalar is not valid UTF-8 so cannot be stored into string.")
         }
+        Error::SerdeInvalidType {
+            unexpected,
+            expected,
+            ..
+        } if expected == EXPECTED_BINARY && unexpected == BINARY_AS_TEXT => {
+            Cow::Borrowed("Expected a !!binary scalar but received a string.")
+        }
         Error::InvalidBooleanStrict { .. } => {
             Cow::Borrowed("invalid boolean (true or false expected)")
         }
@@ -684,17 +710,25 @@ impl UserMessageFormatter {
     }
 }
 
-/// The expected names as serde's own `de::Error::unknown_field` and `unknown_variant` render
-/// them: "`a`", "`a` or `b`", or "one of `a`, `b`, `c`".
-fn one_of(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => format!("`{one}`"),
-        [a, b] => format!("`{a}` or `{b}`"),
-        _ => {
-            let quoted: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
-            format!("one of {}", quoted.join(", "))
+/// Writes Serde's list of expected fields or variants directly into the
+/// surrounding diagnostic without allocating a separate string for the list.
+struct ExpectedNames<'a>(&'a [&'a str]);
+
+impl fmt::Display for ExpectedNames<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.len() > 2 {
+            f.write_str("one of ")?;
         }
+        let separator = if self.0.len() == 2 { " or " } else { ", " };
+        for (i, name) in self.0.iter().enumerate() {
+            if i != 0 {
+                f.write_str(separator)?;
+            }
+            f.write_str("`")?;
+            f.write_str(name)?;
+            f.write_str("`")?;
+        }
+        Ok(())
     }
 }
 
@@ -1386,8 +1420,17 @@ mod tests {
     }
 
     #[test]
-    fn one_of_empty_names_is_empty() {
-        assert_eq!(one_of(&[]), "");
+    fn empty_expected_names_render_as_empty_text() {
+        assert_eq!(ExpectedNames(&[]).to_string(), "");
+    }
+
+    #[test]
+    fn expected_names_preserve_empty_names_punctuation_and_duplicates() {
+        let names = ["", "a, b", "α", "α"];
+        assert_eq!(
+            ExpectedNames(&names).to_string(),
+            "one of ``, `a, b`, `α`, `α`"
+        );
     }
 
     #[rstest::rstest]

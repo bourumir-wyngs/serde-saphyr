@@ -558,6 +558,22 @@ stays at zero."
     /// If you want to treat the value as a plain string and ignore the `!!binary` tag,
     /// set this to `true` (the default is `false`).
     pub ignore_binary_tag_for_string: bool,
+    /// Preserve `!!binary` as decoded bytes when Serde buffers a value before
+    /// its type is known. This enables [`Binary`](crate::Binary) inside
+    /// flattened fields, untagged and internally tagged enums, and adjacently
+    /// tagged enums whose content precedes the discriminator.
+    ///
+    /// The default (`false`) keeps the usual string behavior, including UTF-8
+    /// validation and [`Self::ignore_binary_tag_for_string`]. With this option
+    /// enabled, buffered values and binary identifier keys receive bytes
+    /// regardless of that string setting. Buffered text-only targets such as
+    /// `serde_json::Value` can then reject those bytes. Direct reads and
+    /// [`Self::tag_policy`] are unaffected.
+    ///
+    /// This is a runtime setting. With `serde_derived_types`, it is omitted
+    /// from serialized options and resets to `false` on deserialization.
+    #[cfg_attr(feature = "serde_derived_types", serde(skip))]
+    pub preserve_binary_in_enums_and_flatten: bool,
     /// Activates YAML conventions common in robotics community. These extensions support
     /// conversion functions (deg, rad) and simple mathematical expressions such as deg(180),
     /// rad(pi), 1 + 2*(3 - 4/5), or rad(pi/2). `robotics` feature must also be enabled.
@@ -1142,6 +1158,7 @@ impl Default for Options {
             null_as_string: false,
             angle_conversions: false,
             ignore_binary_tag_for_string: false,
+            preserve_binary_in_enums_and_flatten: false,
             no_schema: false,
             reject_unsupported_tags: false,
             reject_tagged_field_names: true,
@@ -1266,8 +1283,11 @@ impl std::fmt::Debug for Options {
                 {
                     "disabled".to_string()
                 }
-            })
-            .finish()
+            });
+        if self.preserve_binary_in_enums_and_flatten {
+            debug.field("preserve_binary_in_enums_and_flatten", &true);
+        }
+        debug.finish()
     }
 }
 
@@ -1305,6 +1325,7 @@ mod tests {
         assert!(!opts.null_as_string);
         assert!(opts.skip_null_documents);
         assert!(!opts.ignore_binary_tag_for_string);
+        assert!(!opts.preserve_binary_in_enums_and_flatten);
         assert!(!opts.angle_conversions);
         assert!(!opts.no_schema);
         assert!(!opts.reject_unsupported_tags);
@@ -1544,6 +1565,20 @@ mod tests {
             .remove("bom_inside_document_as_content");
         let legacy: Options = serde_json::from_value(json).unwrap();
         assert!(!legacy.bom_inside_document_as_content);
+    }
+
+    #[test]
+    fn binary_buffering_is_runtime_only() {
+        let opts = crate::options! { preserve_binary_in_enums_and_flatten: true };
+        assert!(format!("{opts:?}").contains("preserve_binary_in_enums_and_flatten: true"));
+        #[cfg(feature = "serde_derived_types")]
+        {
+            let json = serde_json::to_value(opts).unwrap();
+            assert_eq!(json, serde_json::to_value(Options::default()).unwrap());
+            assert!(json.get("preserve_binary_in_enums_and_flatten").is_none());
+            let restored: Options = serde_json::from_value(json).unwrap();
+            assert!(!restored.preserve_binary_in_enums_and_flatten);
+        }
     }
 
     #[cfg(feature = "serde_derived_types")]

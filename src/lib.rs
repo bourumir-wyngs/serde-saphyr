@@ -75,7 +75,8 @@ pub use spanned::Spanned;
 pub use wrappers::Commented;
 #[cfg(any(feature = "serialize", feature = "deserialize"))]
 pub use wrappers::{
-    DoubleQuoted, FlowMap, FlowSeq, Hex, NullableTilde, Octal, SingleQuoted, SpaceAfter, Tagged,
+    Binary, DoubleQuoted, FlowMap, FlowSeq, Hex, NullableTilde, Octal, SingleQuoted, SpaceAfter,
+    Tagged,
 };
 
 #[cfg(all(feature = "deserialize", feature = "include"))]

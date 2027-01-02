@@ -461,7 +461,8 @@ where
 
     let cfg = crate::de::Cfg::from_options(&options);
     let scope = options.budget_scope.for_reader_iterator();
-    let (src, snippet_ctx) = ReaderSnippetContext::from_reader(reader, options, scope);
+    let (mut src, snippet_ctx) = ReaderSnippetContext::from_reader(reader, options, scope);
+    src.enable_reader_recovery();
 
     ReadValidatedIter::<R, T, F> {
         snippet_ctx,

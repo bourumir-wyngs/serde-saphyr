@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Binary scalars
+
+- Added `Binary<T>` to emit and require a `!!binary` scalar, including at
+  the document root. Write from `AsRef<[u8]>` and read into
+  `TryFrom<Vec<u8>>` targets. The wrapper rejects untagged input and
+  respects `TagPolicy::RejectBinary`.
+- Set `preserve_binary_in_enums_and_flatten: true` to use `Binary<T>` in
+  flattened fields and buffered enum payloads. Serde then receives decoded
+  bytes for buffered `!!binary` values and binary identifier keys. Text-only
+  targets such as a flattened `serde_json::Value` can reject these bytes.
+  The option defaults to `false` and is omitted from serialized `Options`.
+  Existing string handling, UTF-8 validation and `serde_yaml!()` defaults
+  are unchanged.
+
 ### Integer formatting
 
 - Added `Octal<T>` and `Hex<T>` to format integers on output while keeping
@@ -16,6 +30,8 @@
   the stripped release binary on x86_64 Linux shrank from 1,840,176 to
   1,524,248 bytes, saving **315,928 bytes (17.17%)**. Savings depend on
   the types used and the build profile.
+- Applications that parse only strings or UTF-8 slices can now omit Granit's
+  reader scanner from the linked binary when `include` is disabled.
 - Fixed `Spanned<T>` rejecting numeric, borrowed or compound map keys, options
   and newtypes in flattened fields and untagged or internally tagged enums.
   A flattened `Spanned<Struct>` no longer duplicates fields in later maps.
