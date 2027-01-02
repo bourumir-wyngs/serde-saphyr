@@ -400,7 +400,7 @@ pub(crate) struct LiveEvents<'a> {
     look: Option<Ev<'a>>,
     /// Captures retain recursive alias events until typed deserialization can resolve them.
     defer_recursive_aliases: bool,
-    /// Comments immediately above the lookahead event.
+    /// Comments attached to the event being returned or held in lookahead.
     #[cfg(feature = "comments")]
     look_leading_comments: Vec<Cow<'a, str>>,
     /// Comments gathered while scanning before the next data event.
@@ -410,9 +410,6 @@ pub(crate) struct LiveEvents<'a> {
     /// event is consumed.
     #[cfg(feature = "comments")]
     pending_trailing_comments: Vec<PendingTrailingComment<'a>>,
-    /// Comments attached to the event most recently produced by `next_impl`.
-    #[cfg(feature = "comments")]
-    produced_leading_comments: Vec<Cow<'a, str>>,
     /// For alias replay: a stack of injected buffers; we always read from the top first.
     inject: Vec<InjectFrame>,
     /// Recorded buffers for anchors (index = `anchor_id`).
@@ -574,8 +571,6 @@ impl<'a> LiveEvents<'a> {
             pending_leading_comments: Vec::new(),
             #[cfg(feature = "comments")]
             pending_trailing_comments: Vec::new(),
-            #[cfg(feature = "comments")]
-            produced_leading_comments: Vec::new(),
             inject: Vec::new(),
             anchors: Vec::new(),
             rec_stack: Vec::new(),
@@ -674,8 +669,6 @@ impl<'a> LiveEvents<'a> {
             pending_leading_comments: Vec::new(),
             #[cfg(feature = "comments")]
             pending_trailing_comments: Vec::new(),
-            #[cfg(feature = "comments")]
-            produced_leading_comments: Vec::new(),
             inject: Vec::new(),
             anchors: Vec::new(),
             rec_stack: Vec::new(),
@@ -1054,14 +1047,6 @@ impl<'a> LiveEvents<'a> {
     }
 
     #[cfg(feature = "comments")]
-    fn take_all_pending_trailing_comments(&mut self) -> Vec<Cow<'a, str>> {
-        std::mem::take(&mut self.pending_trailing_comments)
-            .into_iter()
-            .map(|comment| comment.text)
-            .collect()
-    }
-
-    #[cfg(feature = "comments")]
     fn remember_comment(&mut self, text: Cow<'a, str>, placement: Placement, location: Location) {
         let text = Self::normalize_comment_text(text);
         match placement {
@@ -1077,13 +1062,16 @@ impl<'a> LiveEvents<'a> {
 
     #[cfg(feature = "comments")]
     fn attach_leading_comments_to_next_event(&mut self) {
-        self.produced_leading_comments = std::mem::take(&mut self.pending_leading_comments);
+        // A direct next() clears this slot on consumption. Only attach on node
+        // starts so leading comments survive implicit collection ends.
+        if !self.pending_leading_comments.is_empty() || !self.look_leading_comments.is_empty() {
+            self.look_leading_comments = std::mem::take(&mut self.pending_leading_comments);
+        }
     }
 
     #[cfg(feature = "comments")]
     fn clear_comments_for_consumed_event(&mut self) {
         self.look_leading_comments.clear();
-        self.produced_leading_comments.clear();
         self.pending_trailing_comments.clear();
     }
 
@@ -1339,7 +1327,7 @@ impl<'a> LiveEvents<'a> {
                     self.bump_depth_on_end()
                         .map_err(|err| err.with_location(location))?; // may finalize frames
                     #[cfg(feature = "comments")]
-                    self.produced_leading_comments.clear();
+                    self.look_leading_comments.clear();
                     self.last_location = location;
                     self.produced_any_in_doc = true;
                     return Ok(Some(ev));
@@ -1410,7 +1398,7 @@ impl<'a> LiveEvents<'a> {
                     self.bump_depth_on_end()
                         .map_err(|err| err.with_location(location))?;
                     #[cfg(feature = "comments")]
-                    self.produced_leading_comments.clear();
+                    self.look_leading_comments.clear();
                     self.last_location = location;
                     self.produced_any_in_doc = true;
                     return Ok(Some(ev));
@@ -1547,7 +1535,7 @@ impl<'a> LiveEvents<'a> {
             self.synthesized_null_emitted = true;
             self.last_location = ev.location();
             #[cfg(feature = "comments")]
-            self.produced_leading_comments.clear();
+            self.look_leading_comments.clear();
             return Ok(Some(ev));
         }
 
@@ -1557,10 +1545,6 @@ impl<'a> LiveEvents<'a> {
     fn fill_lookahead(&mut self, stop_at_document_end: bool) -> Result<(), Error> {
         if self.look.is_none() {
             self.look = self.next_impl(stop_at_document_end)?;
-            #[cfg(feature = "comments")]
-            {
-                self.look_leading_comments = std::mem::take(&mut self.produced_leading_comments);
-            }
         }
         Ok(())
     }
@@ -1886,32 +1870,35 @@ impl<'de> Events<'de> for LiveEvents<'de> {
     }
 
     #[cfg(feature = "comments")]
-    fn take_leading_comments_for_next_node(&mut self) -> Result<Vec<Cow<'de, str>>, Error> {
-        let _ = self.peek()?;
-        Ok(std::mem::take(&mut self.look_leading_comments))
+    fn append_peeked_comments(
+        &mut self,
+        leading: &mut Vec<Cow<'de, str>>,
+        separator: Option<&mut Vec<Cow<'de, str>>>,
+    ) {
+        if let Some(separator) = separator
+            && !self.pending_trailing_comments.is_empty()
+        {
+            separator.extend(self.pending_trailing_comments.drain(..).map(|c| c.text));
+        }
+        if !self.look_leading_comments.is_empty() {
+            if leading.is_empty() {
+                std::mem::swap(leading, &mut self.look_leading_comments);
+            } else {
+                leading.append(&mut self.look_leading_comments);
+            }
+        }
     }
 
     #[cfg(feature = "comments")]
-    fn take_separator_comments_before_mapping_value(
-        &mut self,
-    ) -> Result<Vec<Cow<'de, str>>, Error> {
-        let _ = self.peek()?;
-        Ok(self.take_all_pending_trailing_comments())
-    }
-
-    #[cfg(feature = "comments")]
-    fn append_sequence_item_comments(
-        &mut self,
-        comments: &mut Vec<Cow<'de, str>>,
-    ) -> Result<(), Error> {
-        let leading = self.take_leading_comments_for_next_node()?;
+    fn append_sequence_item_comments(&mut self, comments: &mut Vec<Cow<'de, str>>) {
         if self.pending_trailing_comments.is_empty() {
-            comments.extend(leading);
-            return Ok(());
+            self.append_peeked_comments(comments, None);
+            return;
         }
 
         // Leading comments can appear on either side of the dash. Merge the
         // two streams before handing the item to its deserializer.
+        let leading = std::mem::take(&mut self.look_leading_comments);
         let mut leading = leading.into_iter().enumerate().peekable();
         let separators =
             self.take_pending_trailing_comments(PendingTrailingCommentKind::BeforeUpcomingNode);
@@ -1922,7 +1909,6 @@ impl<'de> Events<'de> for LiveEvents<'de> {
             comments.push(separator.text);
         }
         comments.extend(leading.map(|(_, text)| text));
-        Ok(())
     }
 
     #[cfg(feature = "comments")]
@@ -2105,7 +2091,6 @@ impl LiveEvents<'_> {
         #[cfg(feature = "comments")]
         {
             self.look_leading_comments.clear();
-            self.produced_leading_comments.clear();
             self.pending_leading_comments.clear();
             self.pending_trailing_comments.clear();
         }

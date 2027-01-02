@@ -987,7 +987,7 @@ pub(super) fn pending_entries_from_live_events<'a>(
 /// Called by:
 /// - Merge expansion (`pending_entries_from_events`) and map scanning.
 pub(super) fn collect_entries_from_map<'a>(
-    ev: &mut dyn Events<'a>,
+    ev: &mut ReplayEvents<'a>,
     reference_location: Location,
     cfg: Cfg,
 ) -> Result<Vec<PendingEntry<'a>>, Error> {
@@ -1010,7 +1010,6 @@ pub(super) fn collect_entries_from_map<'a>(
                 break;
             }
             Some(_) => {
-                let key_comments = ev.take_leading_comments_for_next_node()?;
                 let key = capture_key_node(ev, &cfg)?;
                 if is_merge_key(&key) {
                     match cfg.merge_keys {
@@ -1034,17 +1033,16 @@ pub(super) fn collect_entries_from_map<'a>(
                 if cfg.reject_tagged_field_names {
                     key.validate_field_name_tag()?;
                 }
-                let field_comments = key_comments;
-                let value_separator_comments = ev.take_separator_comments_before_mapping_value()?;
-                let value_comments = ev.take_leading_comments_for_next_node()?;
+                // Merge replay has no presentation metadata. Let capture_value_events
+                // peek under deferred alias resolution before recording the value.
                 let value = capture_value_events(ev)?;
                 fields.push(PendingEntry {
                     key,
                     value,
                     reference_location,
-                    field_comments,
-                    value_separator_comments,
-                    value_comments,
+                    field_comments: Vec::new(),
+                    value_separator_comments: Vec::new(),
+                    value_comments: Vec::new(),
                 });
             }
             None => {
