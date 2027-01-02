@@ -122,6 +122,18 @@ all-features = true
 name = "serde-saphyr"
 required-features = ["serialize", "deserialize", "include", "include_fs"]
 
+# Optimize the installed CLI. Downstream applications choose their own profiles.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+
+# Preserve Cargo's benchmark defaults for comparable CodSpeed measurements.
+[profile.bench]
+lto = false
+codegen-units = 16
+strip = "none"
+
 [[example]]
 name = "garde_validate"
 required-features = ["garde"]
