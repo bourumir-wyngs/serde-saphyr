@@ -2772,11 +2772,8 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     #[cfg(feature = "path_map")]
                     synthetic_key: matches!(de.map_kind, MapKind::Tagged(_) | MapKind::BufferedTag),
 
-                    seen: if !tagged && remembers_seen_keys(&child_cfg) {
-                        HashMap::with_capacity(8)
-                    } else {
-                        HashMap::new()
-                    },
+                    // Allocate on the first tracked key. Empty maps need no table.
+                    seen: HashMap::new(),
                     pending,
                     merge_stack: VecDeque::new(),
                     flushing_merges: false,
