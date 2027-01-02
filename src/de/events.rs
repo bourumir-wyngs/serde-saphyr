@@ -506,35 +506,21 @@ pub(crate) trait Events<'de> {
         }
     }
 
-    /// Take comments immediately above the next data node.
-    ///
-    /// Implementations may fill lookahead while doing this. The default is empty
-    /// for replay buffers that do not carry presentation metadata. If a caller
-    /// needs comments for a captured node, it must take them from the live stream
-    /// before capturing a node and carry them separately.
-    fn take_leading_comments_for_next_node(&mut self) -> Result<Vec<Cow<'de, str>>, Error> {
-        Ok(Vec::new())
+    /// Append comments for the node exposed by [`Self::peek`] without advancing the stream.
+    /// `leading` receives comments above the node. Only a mapping value supplies
+    /// `separator` to collect comments after the colon separately from its first child.
+    /// Callers keep replay comments separately, so the default does nothing.
+    fn append_peeked_comments(
+        &mut self,
+        _leading: &mut Vec<Cow<'de, str>>,
+        _separator: Option<&mut Vec<Cow<'de, str>>>,
+    ) {
     }
 
-    /// Take same-line comments after a mapping key/value separator.
-    ///
-    /// This is the `# comment` in `key: # comment`, separated from comments
-    /// immediately above the value node so nested containers do not treat the
-    /// separator comment as a child-key comment.
-    fn take_separator_comments_before_mapping_value(
-        &mut self,
-    ) -> Result<Vec<Cow<'de, str>>, Error> {
-        Ok(Vec::new())
-    }
-
-    /// Append comments before the item in source order, including any comment
-    /// on the dash, but excluding the previous item's trailing comment.
-    fn append_sequence_item_comments(
-        &mut self,
-        comments: &mut Vec<Cow<'de, str>>,
-    ) -> Result<(), Error> {
-        comments.extend(self.take_leading_comments_for_next_node()?);
-        Ok(())
+    /// Append comments for the peeked sequence item in source order, including
+    /// any comment on the dash but excluding the previous item's trailing comment.
+    fn append_sequence_item_comments(&mut self, comments: &mut Vec<Cow<'de, str>>) {
+        self.append_peeked_comments(comments, None);
     }
 
     /// Take same-line comments immediately after the node that was just deserialized.

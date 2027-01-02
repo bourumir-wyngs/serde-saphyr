@@ -428,6 +428,52 @@ third: # third separator
 }
 
 #[test]
+fn alias_comments_and_locations_survive_live_and_buffered_mapping_values() {
+    use serde_saphyr::{DuplicateKeyPolicy, from_str_with_options, options};
+
+    #[derive(Deserialize)]
+    struct Doc {
+        base: u8,
+        copy: Spanned<Commented<u8>>,
+        next: Commented<u8>,
+    }
+
+    let yaml = "base: &n 7\n# key\ncopy: # separator\n  # value\n  *n\nnext: 9\n";
+    for policy in [DuplicateKeyPolicy::Error, DuplicateKeyPolicy::LastWins] {
+        let opts = || options! { duplicate_keys: policy };
+        let direct: Doc = from_str_with_options(yaml, opts()).unwrap();
+        let reader: Doc = serde_saphyr::from_reader_with_options(yaml.as_bytes(), opts()).unwrap();
+        for doc in [direct, reader] {
+            assert_eq!(doc.base, 7);
+            assert_eq!(doc.copy.value, Commented(7, "key\nseparator\nvalue".into()));
+            assert_eq!(doc.copy.defined.line(), 1);
+            assert_eq!(doc.copy.referenced.line(), 5);
+            assert_eq!(doc.next, Commented(9, String::new()));
+        }
+    }
+}
+
+#[test]
+fn unwrapped_flow_map_appends_first_key_comments_to_inherited_comments() {
+    let yaml = "# above map\n{\n  # above key\n  a: 1, b: 2\n}\n";
+    let map: BTreeMap<String, Commented<u8>> = serde_saphyr::from_str(yaml).unwrap();
+    assert_eq!(map["a"], Commented(1, "above map\nabove key".into()));
+    assert_eq!(map["b"], Commented(2, String::new()));
+}
+
+#[test]
+fn skipping_a_duplicate_keeps_comments_after_implicit_collection_ends() {
+    use serde_saphyr::{DuplicateKeyPolicy, from_str_with_options, options};
+
+    let yaml = "a: 1\na: # skipped\n  - x: 2\n    # discarded\n    y: 3\n# keep\nb: 4\nc: 5\n";
+    let opts = options! { duplicate_keys: DuplicateKeyPolicy::FirstWins };
+    let map: BTreeMap<String, Commented<u8>> = from_str_with_options(yaml, opts).unwrap();
+    assert_eq!(map["a"], Commented(1, String::new()));
+    assert_eq!(map["b"], Commented(4, "keep".into()));
+    assert_eq!(map["c"], Commented(5, String::new()));
+}
+
+#[test]
 fn commented_deserialize_inside_spanned_preserves_field_comment() {
     #[derive(Debug, Deserialize)]
     struct Wrap {

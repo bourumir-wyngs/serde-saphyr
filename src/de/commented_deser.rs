@@ -31,11 +31,11 @@ where
         // If no parent has classified comments for us, live leading comments on
         // the container start belong to this wrapper.
         if de.pending_value_comments.is_empty() {
-            comments.extend(de.ev.take_leading_comments_for_next_node()?);
+            de.ev.append_peeked_comments(&mut comments, None);
         }
     } else {
         comments.extend(std::mem::take(&mut de.pending_value_comments));
-        comments.extend(de.ev.take_leading_comments_for_next_node()?);
+        de.ev.append_peeked_comments(&mut comments, None);
     }
 
     visitor.visit_seq(CommentedSeqAccess {

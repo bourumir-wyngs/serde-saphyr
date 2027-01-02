@@ -1986,10 +1986,10 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 {
                     return Ok(Self::Binary(de.take_binary_bytes()?.into_iter()));
                 }
+                let location = peek_location(de.ev)?;
                 // Comments from the parent slot or above an alias belong to the first item.
                 let mut comments = std::mem::take(&mut de.pending_value_comments);
-                comments.extend(de.ev.take_leading_comments_for_next_node()?);
-                let location = peek_location(de.ev)?;
+                de.ev.append_peeked_comments(&mut comments, None);
                 let cfg = de.cfg.enter_container(location)?;
                 de.expect_seq_start()?;
                 Ok(Self::Live(Stream {
@@ -2060,7 +2060,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                 let alias_reference_location = self.ev.alias_reference_location();
                 let guard = MissingFieldLocationGuard::new(reference_location);
                 let mut item_comments = std::mem::take(&mut self.pending_first_element_comments);
-                self.ev.append_sequence_item_comments(&mut item_comments)?;
+                self.ev.append_sequence_item_comments(&mut item_comments);
 
                 let mut de = YamlDeserializer::new(self.ev, self.cfg);
                 de.pending_comments = item_comments;
@@ -2209,7 +2209,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                             }
                             Some(_) => {
                                 let mut key_comments = std::mem::take(&mut first_key_comments);
-                                key_comments.extend(ev.take_leading_comments_for_next_node()?);
+                                ev.append_peeked_comments(&mut key_comments, None);
                                 let key = capture_key_node(ev, &cfg)?;
                                 (key, key_comments)
                             }
@@ -2220,13 +2220,15 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                     if process_merge_key(ev, &key, &cfg, &mut merge_batches)? {
                         continue;
                     }
-                    let value_separator_comments =
-                        ev.take_separator_comments_before_mapping_value()?;
-                    let value_comments = ev.take_leading_comments_for_next_node()?;
-                    // Comment hooks need not fill lookahead, so locate the value explicitly
-                    // before recording its use site for replay.
+                    // Fill lookahead once for both the use site and its comments.
                     let _ = ev.peek()?;
                     let reference_location = ev.reference_location();
+                    let mut value_comments = Vec::new();
+                    let mut value_separator_comments = Vec::new();
+                    ev.append_peeked_comments(
+                        &mut value_comments,
+                        Some(&mut value_separator_comments),
+                    );
                     let value = capture_value_events(ev)?;
                     explicit_entries.push(PendingEntry {
                         key,
@@ -2549,7 +2551,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         Some(_) => {
                             let mut key_comments =
                                 std::mem::take(&mut self.pending_first_key_comments);
-                            key_comments.extend(self.ev.take_leading_comments_for_next_node()?);
+                            self.ev.append_peeked_comments(&mut key_comments, None);
                             let mut key_node = capture_key_node(self.ev, &self.cfg)?;
                             let key_cfg = Cfg {
                                 reject_tagged_field_names: self.struct_mode
@@ -2629,20 +2631,19 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         );
                         (&mut replay, false, Some(fallback))
                     } else {
-                        let in_key = if let Some(entry) = &self.tag_entry {
-                            // A synthetic tag consumes no YAML event. Its payload
-                            // owns its leading comments and has no separator.
-                            entry.in_key
-                        } else {
-                            value_separator_comments
-                                .extend(self.ev.take_separator_comments_before_mapping_value()?);
-                            value_comments.extend(self.ev.take_leading_comments_for_next_node()?);
-                            false
-                        };
+                        let in_key = self.tag_entry.as_ref().is_some_and(|entry| entry.in_key);
                         (&mut *self.ev, in_key, None)
                     };
 
                 let defined_location = peek_location(events)?;
+                // Buffered values already have their comments. A synthetic tag
+                // has no separator and leaves leading comments for its payload.
+                if replay_location.is_none() && self.tag_entry.is_none() {
+                    events.append_peeked_comments(
+                        &mut value_comments,
+                        Some(&mut value_separator_comments),
+                    );
+                }
                 let alias_reference_location = events.alias_reference_location();
                 let mut de = YamlDeserializer::new(events, self.cfg);
                 de.in_key = in_key;
@@ -2727,7 +2728,7 @@ impl<'de> de::Deserializer<'de> for YamlDeserializer<'de, '_> {
                         // inside the map belong to its first key, including on an alias.
                         de.pending_value_separator_comments.clear();
                         map_start_comments = std::mem::take(&mut de.pending_value_comments);
-                        map_start_comments.extend(de.ev.take_leading_comments_for_next_node()?);
+                        de.ev.append_peeked_comments(&mut map_start_comments, None);
                         de.expect_map_start()?;
                         None
                     }
