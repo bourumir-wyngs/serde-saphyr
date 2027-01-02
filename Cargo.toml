@@ -10,7 +10,7 @@ repository = "https://github.com/bourumir-wyngs/serde-saphyr"
 readme = "README.md"
 categories = ["encoding", "parser-implementations", "config", "command-line-utilities"]
 keywords = ["yaml", "serde", "config", "ros", "wasm"]
-exclude = ["Cargo.lock", ".github/**", ".idea/**"]
+exclude = ["Cargo.lock", ".github/**", ".idea/**", "benches/pnpm/**"]
 
 [dependencies]
 granit-parser = { version = "3.1.1", optional = true, default-features = false, features = ["std", "error_messages"] }
@@ -254,6 +254,11 @@ required-features = ["serialize"]
 [[example]]
 name = "wrapper_function"
 required-features = ["serialize", "deserialize"]
+
+[[bench]]
+name = "pnpm"
+harness = false
+required-features = ["deserialize"]
 
 [[bench]]
 name = "spanned"
