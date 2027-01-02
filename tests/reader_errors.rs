@@ -284,6 +284,27 @@ fn read_preserves_raw_os_error_and_stops() {
     assert!(documents.next().is_none());
 }
 
+#[test]
+fn recovery_preserves_the_original_io_error_and_stops() {
+    const RAW_OS_ERROR: i32 = 12_345;
+    // Keep the I/O error past the scanner's lookahead so it occurs during
+    // recovery, after the first call has already reported the syntax error.
+    let mut reader = ErrorAfterPrefix::new(
+        b"@invalid\n# padding for ordinary scanner lookahead\n",
+        io::Error::from_raw_os_error(RAW_OS_ERROR),
+    );
+    let mut documents = serde_saphyr::read::<_, Simple>(&mut reader);
+    let syntax = documents.next().unwrap().unwrap_err();
+    assert_eq!(syntax.location().unwrap().line(), 1);
+
+    let error = documents.next().unwrap().unwrap_err();
+    assert_eq!(
+        assert_io_error_source(&error).raw_os_error(),
+        Some(RAW_OS_ERROR)
+    );
+    assert!(documents.next().is_none());
+}
+
 #[derive(Debug)]
 struct InjectedCause {
     marker: &'static str,

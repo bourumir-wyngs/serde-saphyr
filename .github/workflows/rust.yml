@@ -35,6 +35,52 @@ jobs:
           EOF
           cargo test --manifest-path "$dir/Cargo.toml" --test replay
 
+      - name: Check reader isolation in linked executables
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/serde-compat"
+          mkdir -p src/bin
+          cat > src/bin/strings.rs <<'EOF'
+          fn main() {
+              let mut docs = serde_saphyr::iter_from_str::<u32>("@invalid\n---\n7\n");
+              assert!(docs.next().unwrap().is_err());
+              assert_eq!(docs.next().unwrap().unwrap(), 7);
+          }
+          EOF
+          cat > src/bin/reader.rs <<'EOF'
+          fn main() {
+              assert_eq!(serde_saphyr::from_reader::<_, u32>("7".as_bytes()).unwrap(), 7);
+          }
+          EOF
+          cat > src/bin/reader_iterator.rs <<'EOF'
+          fn main() {
+              let mut input = "@invalid\n---\n7\n".as_bytes();
+              let mut docs = serde_saphyr::read::<_, u32>(&mut input);
+              assert!(docs.next().unwrap().is_err());
+              assert_eq!(docs.next().unwrap().unwrap(), 7);
+          }
+          EOF
+          cargo build --release --bins
+          # Check the reader as a positive control for the symbol pattern.
+          # Newer compilers name drop glue drop_glue instead of drop_in_place.
+          for bin in strings reader reader_iterator; do
+            "target/release/$bin"
+            nm -C "target/release/$bin" | grep -Ev 'drop_(in_place|glue)' > "$bin.symbols"
+          done
+          grep -q 'granit_parser.*scanner.*ChunkedChars' reader.symbols
+          if grep 'granit_parser.*scanner.*ChunkedChars' strings.symbols; then
+            echo "String-only iteration linked the reader scanner"
+            exit 1
+          fi
+          # A second copy means that the consumer's crate instantiated the scanner too.
+          for bin in reader reader_iterator; do
+            copies=$(grep -c 'granit_parser.*scanner.*ChunkedChars.*fetch_more_tokens' "$bin.symbols" || true)
+            if [ "$copies" -ne 1 ]; then
+              echo "$bin linked $copies copies of the reader scanner, expected 1"
+              exit 1
+            fi
+          done
+
   clippy:
     runs-on: ubuntu-latest
     steps:

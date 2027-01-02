@@ -1182,6 +1182,7 @@ where
     let cfg = crate::de::Cfg::from_options(&options);
     let scope = options.budget_scope.for_reader_iterator();
     let mut src = LiveEvents::from_decoded_reader(decode_reader(reader), options, scope);
+    src.enable_reader_recovery();
 
     std::iter::from_fn(move || next_document(&mut src, cfg).transpose())
 }
