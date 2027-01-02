@@ -454,6 +454,14 @@ fn alias_comments_and_locations_survive_live_and_buffered_mapping_values() {
 }
 
 #[test]
+fn unwrapped_flow_map_appends_first_key_comments_to_inherited_comments() {
+    let yaml = "# above map\n{\n  # above key\n  a: 1, b: 2\n}\n";
+    let map: BTreeMap<String, Commented<u8>> = serde_saphyr::from_str(yaml).unwrap();
+    assert_eq!(map["a"], Commented(1, "above map\nabove key".into()));
+    assert_eq!(map["b"], Commented(2, String::new()));
+}
+
+#[test]
 fn skipping_a_duplicate_keeps_comments_after_implicit_collection_ends() {
     use serde_saphyr::{DuplicateKeyPolicy, from_str_with_options, options};
 
