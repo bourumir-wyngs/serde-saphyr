@@ -29,7 +29,7 @@ use crate::buffered_input::ReaderInput;
 #[cfg(feature = "properties")]
 use super::events::PropertyInterpolation;
 use super::events::{NodeOrigin, attach_alias_locations_if_missing};
-use crate::buffered_input::{ReaderInputBytesRead, buffered_input_from_decoded_reader};
+use crate::buffered_input::{DynReader, ReaderInputBytesRead, buffered_input_from_decoded_reader};
 use crate::de::{AliasLimits, Error, Ev, Events, Location, Options};
 use crate::de_error::budget_error;
 #[cfg(feature = "include")]
@@ -43,7 +43,7 @@ use granit_parser::Placement;
 use granit_parser::{ErrorKind, Event, ScalarStyle, ScanError, Span, Tag};
 
 #[cfg(not(feature = "include"))]
-use granit_parser::StrInput;
+use granit_parser::BorrowedInput;
 use smallvec::SmallVec;
 use std::borrow::Cow;
 #[cfg(feature = "include")]
@@ -52,50 +52,45 @@ use std::rc::Rc;
 #[cfg(feature = "include")]
 type StreamParser<'a> = BaseParser<'a>;
 
+/// A parser behind a trait object, so that an application links only the
+/// scanners it constructs. A direct call from the shared event loop would keep
+/// both the string scanner and the reader scanner in every binary.
 #[cfg(not(feature = "include"))]
-type ReaderParser<'a> = BaseParser<'a, ReaderInput<'a>>;
-
-#[cfg(not(feature = "include"))]
-type ReaderRecovery<'a> = fn(&mut ReaderParser<'a>) -> Result<bool, ScanError>;
-
-/// Bind reader operations when constructing a reader. Direct calls from
-/// the shared event loop (including error recovery) would keep Granit's entire
-/// reader scanner linked even in applications that only parse strings.
-/// The string path stays direct and the reader still lives inline.
-#[cfg(not(feature = "include"))]
-struct StreamParser<'a> {
-    inner: ReaderParser<'a>,
-    next_event: fn(&mut ReaderParser<'a>) -> Option<granit_parser::ParseResult<'a>>,
-    recover: Option<ReaderRecovery<'a>>,
+trait EventSource<'a> {
+    fn next_event(&mut self) -> Option<granit_parser::ParseResult<'a>>;
+    fn proceed_next_document(&mut self) -> Result<bool, ScanError>;
 }
 
+/// Single-document and bulk reads stop on parser errors. Keep the recovery
+/// code out of applications that only use these entry points.
 #[cfg(not(feature = "include"))]
-impl<'a> StreamParser<'a> {
-    // Bind the method here, outside the generic reader constructor, so the
-    // parser is instantiated in this crate even for downstream reader types.
-    fn new(input: ReaderInput<'a>, options: granit_parser::Options) -> Self {
-        Self {
-            inner: ReaderParser::with_options(input, options),
-            next_event: ReaderParser::next_event,
-            recover: None,
-        }
-    }
+struct StopOnError<P>(P);
 
-    fn next(&mut self) -> Option<granit_parser::ParseResult<'a>> {
-        (self.next_event)(&mut self.inner)
+/// Lets iterators resume at the next document after an error.
+#[cfg(not(feature = "include"))]
+struct Recoverable<P>(P);
+
+#[cfg(not(feature = "include"))]
+impl<'a, I: BorrowedInput<'a>> EventSource<'a> for StopOnError<BaseParser<'a, I>> {
+    fn next_event(&mut self) -> Option<granit_parser::ParseResult<'a>> {
+        self.0.next_event()
     }
 
     fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
-        // Without recovery, iteration would end here without an error and the
-        // remaining documents would be lost.
-        debug_assert!(
-            self.recover.is_some(),
-            "reader iterators must call enable_reader_recovery"
-        );
-        match self.recover {
-            Some(recover) => recover(&mut self.inner),
-            None => Ok(false),
-        }
+        // Iteration would end here without an error and lose the remaining documents.
+        debug_assert!(false, "iterators must construct a recoverable source");
+        Ok(false)
+    }
+}
+
+#[cfg(not(feature = "include"))]
+impl<'a, I: BorrowedInput<'a>> EventSource<'a> for Recoverable<BaseParser<'a, I>> {
+    fn next_event(&mut self) -> Option<granit_parser::ParseResult<'a>> {
+        self.0.next_event()
+    }
+
+    fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
+        self.0.proceed_next_document()
     }
 }
 
@@ -262,47 +257,57 @@ enum TagContextFrame {
 }
 
 /// Handle input polymorphism
+#[cfg(feature = "include")]
 enum GranitParser<'a> {
-    #[cfg(feature = "include")]
     StringParser(BaseParser<'a>),
-
-    #[cfg(not(feature = "include"))]
-    StringParser(BaseParser<'a, StrInput<'a>>),
     StreamParser(StreamParser<'a>),
-    #[cfg(not(feature = "include"))]
-    Finished,
 }
 
+/// The active parser, or `None` after a source failed for good.
+#[cfg(not(feature = "include"))]
+struct GranitParser<'a>(Option<Box<dyn EventSource<'a> + 'a>>);
+
+#[cfg(not(feature = "include"))]
 impl<'input> GranitParser<'input> {
     fn next(&mut self) -> Option<Result<(Event<'input>, Span), ScanError>> {
-        let item = match self {
-            GranitParser::StringParser(parser) => parser.next(),
-            GranitParser::StreamParser(parser) => parser.next(),
-            #[cfg(not(feature = "include"))]
-            GranitParser::Finished => None,
-        };
-        #[cfg(not(feature = "include"))]
+        let item = self.0.as_mut()?.next_event();
         if matches!(&item, Some(Err(e)) if matches!(e.kind(), ErrorKind::InputIo { .. })) {
             // Release the cached copy so from_scan_error can return the original io::Error.
-            *self = GranitParser::Finished;
+            self.0 = None;
         }
         item
     }
 
     fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
-        let result = match self {
-            GranitParser::StringParser(parser) => parser.proceed_next_document(),
-            GranitParser::StreamParser(parser) => parser.proceed_next_document(),
-            #[cfg(not(feature = "include"))]
-            GranitParser::Finished => return Ok(false),
+        let Some(parser) = self.0.as_mut() else {
+            return Ok(false);
         };
-        #[cfg(not(feature = "include"))]
+        let result = parser.proceed_next_document();
         if result.is_err() {
-            *self = GranitParser::Finished;
+            self.0 = None;
         }
         result
     }
+}
 
+#[cfg(feature = "include")]
+impl<'input> GranitParser<'input> {
+    fn next(&mut self) -> Option<Result<(Event<'input>, Span), ScanError>> {
+        match self {
+            GranitParser::StringParser(parser) => parser.next(),
+            GranitParser::StreamParser(parser) => parser.next(),
+        }
+    }
+
+    fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
+        match self {
+            GranitParser::StringParser(parser) => parser.proceed_next_document(),
+            GranitParser::StreamParser(parser) => parser.proceed_next_document(),
+        }
+    }
+}
+
+impl<'input> GranitParser<'input> {
     #[cfg(feature = "include")]
     fn resolve(
         &mut self,
@@ -511,108 +516,84 @@ struct InjectFrame {
     reference_location: Location,
 }
 
+/// Parse `reader` directly, honoring the budget's input byte limit.
+#[cfg(not(feature = "include"))]
+fn reader_parser<'a>(reader: DynReader<'a>, options: &Options) -> BaseParser<'a, ReaderInput<'a>> {
+    let max_bytes = options
+        .budget
+        .as_ref()
+        .and_then(|b| b.max_reader_input_bytes);
+    let input =
+        buffered_input_from_decoded_reader(reader, max_bytes, ReaderInputBytesRead::default());
+    BaseParser::with_options(input, options.parser_options())
+}
+
+/// Parse `reader` as the root of an include stack.
+#[cfg(feature = "include")]
+fn include_reader_parser<'a>(reader: DynReader<'a>, options: &Options) -> StreamParser<'a> {
+    let default_budget = crate::Budget::default();
+    let max_bytes = options
+        .budget
+        .as_ref()
+        .and_then(|b| b.max_reader_input_bytes);
+    let bytes_read = ReaderInputBytesRead::default();
+    let input = buffered_input_from_decoded_reader(reader, max_bytes, bytes_read.clone());
+    create_parser_from_reader_input(
+        input,
+        bytes_read,
+        options.budget.as_ref().unwrap_or(&default_budget),
+        options.alias_limits,
+        options.parser_options(),
+        crate::resolver_from_options(options),
+    )
+}
+
 impl<'a> LiveEvents<'a> {
     /// Build an event stream from a decoded UTF-8 `reader` with the given parser
     /// `options` and budget `scope`. The reader can also supply snippet text.
     pub(crate) fn from_decoded_reader(
-        reader: crate::buffered_input::DynReader<'a>,
-        mut options: Options,
+        reader: DynReader<'a>,
+        options: Options,
         scope: EnforcingPolicy,
     ) -> Self {
-        let parser_options = options.parser_options();
-        let budget = options.budget.take();
-        let budget_report = options.budget_report.take();
-        let budget_report_cb = options.budget_report_cb.take();
-        let alias_limits = options.alias_limits;
-        let merge_keys = options.merge_keys;
-        let pending_error = options.validate().err();
-        let tag_policy = options.effective_tag_policy();
-        let preserve_original_tags = options.reject_tagged_field_names;
-        let angle_conversions = options.angle_conversions;
-        let require_indent = options.require_indent;
-        #[cfg(feature = "properties")]
-        let property_interpolation = PropertyInterpolation::new(
-            options.property_map.clone(),
-            options.property_syntax,
-            budget.as_ref(),
-        );
         #[cfg(feature = "include")]
-        let resolver = crate::resolver_from_options(&options);
-
-        // Build a streaming character iterator from the byte reader, honoring input byte cap if configured
-        let max_bytes = budget.as_ref().and_then(|b| b.max_reader_input_bytes);
-        #[cfg(feature = "include")]
-        let default_budget = crate::Budget::default();
-        #[cfg(feature = "include")]
-        let resolved_budget = budget.as_ref().unwrap_or(&default_budget);
-        let reader_bytes_read = ReaderInputBytesRead::default();
-        let input =
-            buffered_input_from_decoded_reader(reader, max_bytes, reader_bytes_read.clone());
-        #[cfg(feature = "include")]
-        let parser = create_parser_from_reader_input(
-            input,
-            reader_bytes_read,
-            resolved_budget,
-            alias_limits,
-            parser_options,
-            resolver,
-        );
+        let parser = GranitParser::StreamParser(include_reader_parser(reader, &options));
         #[cfg(not(feature = "include"))]
-        let parser = StreamParser::new(input, parser_options);
-        Self {
-            stream_state: StreamState::Reading,
-            skip_null_documents: options.skip_null_documents,
-            produced_any_in_doc: false,
-            synthesized_null_emitted: false,
-            parser: GranitParser::StreamParser(parser),
-            input: None, // Reader-based input cannot support zero-copy borrowing
-            look: None,
-            defer_recursive_aliases: false,
-            #[cfg(feature = "comments")]
-            look_leading_comments: Vec::new(),
-            #[cfg(feature = "comments")]
-            pending_leading_comments: Vec::new(),
-            #[cfg(feature = "comments")]
-            pending_trailing_comments: Vec::new(),
-            #[cfg(feature = "comments")]
-            produced_leading_comments: Vec::new(),
-            inject: Vec::new(),
-            anchors: Vec::new(),
-            rec_stack: Vec::new(),
-            budget: budget.map(|budget| BudgetEnforcer::new(budget, scope, merge_keys)),
+        let parser = GranitParser(Some(Box::new(StopOnError(reader_parser(reader, &options)))));
+        Self::with_parser(parser, None, options, scope)
+    }
 
-            budget_report,
-            budget_report_cb,
-
-            last_location: Location::UNKNOWN,
-            #[cfg(feature = "comments")]
-            last_consumed_event_location: Location::UNKNOWN,
-            #[cfg(feature = "comments")]
-            last_consumed_event_kind: None,
-
-            alias_limits,
-            total_replayed_events: 0,
-            #[cfg(feature = "properties")]
-            property_interpolation,
-            per_anchor_expansions: Vec::new(),
-
-            pending_error,
-            tag_policy,
-            preserve_original_tags,
-            angle_conversions,
-            tag_context: SmallVec::new(),
-
-            require_indent,
-            #[cfg(feature = "include")]
-            pending_include_anchor: 0,
+    /// Like [`Self::from_decoded_reader`], for iterators that resume after an error.
+    pub(crate) fn recoverable_from_decoded_reader(
+        reader: DynReader<'a>,
+        options: Options,
+        scope: EnforcingPolicy,
+    ) -> Self {
+        #[cfg(feature = "include")]
+        return Self::from_decoded_reader(reader, options, scope);
+        #[cfg(not(feature = "include"))]
+        {
+            let parser = Recoverable(reader_parser(reader, &options));
+            Self::with_parser(GranitParser(Some(Box::new(parser))), None, options, scope)
         }
     }
-}
 
-impl<'a> LiveEvents<'a> {
     /// Create an event source for a single document, including the trailing input check.
     pub(crate) fn from_str(input: &'a str, options: Options) -> Self {
         Self::from_str_with_scope(input, EnforcingPolicy::AllContent, options)
+    }
+
+    /// String iterators honor the stream budget scope and resume after parser errors.
+    pub(crate) fn recoverable_from_str(input: &'a str, options: Options) -> Self {
+        let scope = options.budget_scope;
+        #[cfg(feature = "include")]
+        return Self::from_str_with_scope(input, scope, options);
+        #[cfg(not(feature = "include"))]
+        {
+            let parser = Recoverable(create_parser_from_str(input, options.parser_options()));
+            let parser = GranitParser(Some(Box::new(parser)));
+            Self::with_parser(parser, Some(input), options, scope)
+        }
     }
 
     /// Return an event source borrowing `input`, using `scope` to enforce the
@@ -620,9 +601,35 @@ impl<'a> LiveEvents<'a> {
     pub(crate) fn from_str_with_scope(
         input: &'a str,
         scope: EnforcingPolicy,
-        mut options: Options,
+        options: Options,
     ) -> Self {
-        let parser_options = options.parser_options();
+        #[cfg(feature = "include")]
+        let parser = {
+            let default_budget = crate::Budget::default();
+            GranitParser::StringParser(create_parser_from_str(
+                input,
+                Rc::new(std::cell::Cell::new(0)),
+                options.budget.as_ref().unwrap_or(&default_budget),
+                options.alias_limits,
+                options.parser_options(),
+                crate::resolver_from_options(&options),
+            ))
+        };
+        #[cfg(not(feature = "include"))]
+        let parser = GranitParser(Some(Box::new(StopOnError(create_parser_from_str(
+            input,
+            options.parser_options(),
+        )))));
+        Self::with_parser(parser, Some(input), options, scope)
+    }
+
+    /// Wrap a parser. `input` is the text that scalars can borrow from, if any.
+    fn with_parser(
+        parser: GranitParser<'a>,
+        input: Option<&'a str>,
+        mut options: Options,
+        scope: EnforcingPolicy,
+    ) -> Self {
         let budget = options.budget.take();
         let budget_report = options.budget_report.take();
         let budget_report_cb = options.budget_report_cb.take();
@@ -639,33 +646,13 @@ impl<'a> LiveEvents<'a> {
             options.property_syntax,
             budget.as_ref(),
         );
-        #[cfg(feature = "include")]
-        let resolver = crate::resolver_from_options(&options);
-
-        #[cfg(feature = "include")]
-        let default_budget = crate::Budget::default();
-        #[cfg(feature = "include")]
-        let resolved_budget = budget.as_ref().unwrap_or(&default_budget);
-        #[cfg(feature = "include")]
-        let reader_bytes_read = Rc::new(std::cell::Cell::new(0));
-        #[cfg(feature = "include")]
-        let parser = create_parser_from_str(
-            input,
-            reader_bytes_read,
-            resolved_budget,
-            alias_limits,
-            parser_options,
-            resolver,
-        );
-        #[cfg(not(feature = "include"))]
-        let parser = create_parser_from_str(input, parser_options);
         Self {
             stream_state: StreamState::Reading,
             skip_null_documents: options.skip_null_documents,
             produced_any_in_doc: false,
             synthesized_null_emitted: false,
-            parser: GranitParser::StringParser(parser),
-            input: Some(input),
+            parser,
+            input,
             look: None,
             defer_recursive_aliases: false,
             #[cfg(feature = "comments")]
@@ -2015,18 +2002,6 @@ impl LiveEvents<'_> {
             }
         }
         Ok(())
-    }
-
-    /// Only iterators can resume after an error. Keep recovery out of binaries
-    /// that only use single-document readers. Include stacks handle it directly.
-    // rustc would otherwise inline this into the generic iterators, and the
-    // consumer's crate would instantiate the whole reader parser a second time.
-    #[inline(never)]
-    pub(crate) fn enable_reader_recovery(&mut self) {
-        #[cfg(not(feature = "include"))]
-        if let GranitParser::StreamParser(parser) = &mut self.parser {
-            parser.recover = Some(ReaderParser::proceed_next_document);
-        }
     }
 
     /// Position a streaming iterator at its next document. Recovery is deferred until the

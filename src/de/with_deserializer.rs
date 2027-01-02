@@ -251,8 +251,12 @@ where
 {
     options.validate()?;
     let cfg = Cfg::from_options(&options);
-    let (mut src, snippet_ctx) =
-        ReaderSnippetContext::from_reader(Box::new(reader), options, EnforcingPolicy::AllContent);
+    let (mut src, snippet_ctx) = ReaderSnippetContext::from_reader(
+        Box::new(reader),
+        options,
+        EnforcingPolicy::AllContent,
+        LiveEvents::from_decoded_reader,
+    );
 
     let wrap_err = |e, src: &LiveEvents<'_>| snippet_ctx.attach_snippet(e, src);
 

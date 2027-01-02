@@ -201,22 +201,20 @@ impl<'r> ReaderSnippetContext<'r> {
         reader: DynReader<'r>,
         options: Options,
         scope: EnforcingPolicy,
+        open: fn(DynReader<'r>, Options, EnforcingPolicy) -> LiveEvents<'r>,
     ) -> (LiveEvents<'r>, Self) {
         let crop_radius = options.crop_radius;
         // Diagnostics and the parser must see the same decoded bytes. In UTF-16
         // even an ordinary character such as č can contain a raw CR byte.
         let reader = DecodedReader::new(reader);
         if !options.with_snippet || crop_radius == 0 {
-            return (
-                LiveEvents::from_decoded_reader(Box::new(reader), options, scope),
-                Self::Disabled,
-            );
+            return (open(Box::new(reader), options, scope), Self::Disabled);
         }
 
         let shared_ring = ring_reader::SharedRingReader::new(reader);
         let ring_handle = ring_reader::SharedRingReaderHandle::new(&shared_ring);
         (
-            LiveEvents::from_decoded_reader(Box::new(ring_handle), options, scope),
+            open(Box::new(ring_handle), options, scope),
             Self::Enabled {
                 shared_ring,
                 crop_radius,
@@ -397,7 +395,7 @@ where
 {
     let mut snippets = StrSnippetContext::new(input, options.with_snippet, options.crop_radius);
     let cfg = crate::de::Cfg::from_options(&options);
-    let mut src = LiveEvents::from_str_with_scope(input, options.budget_scope, options);
+    let mut src = LiveEvents::recoverable_from_str(input, options);
 
     std::iter::from_fn(move || {
         next_document(&mut src, cfg)
@@ -1181,8 +1179,7 @@ where
     let cfg = crate::de::Cfg::from_options(&options);
     let scope = options.budget_scope.for_reader_iterator();
     let reader = DecodedReader::new(Box::new(reader));
-    let mut src = LiveEvents::from_decoded_reader(Box::new(reader), options, scope);
-    src.enable_reader_recovery();
+    let mut src = LiveEvents::recoverable_from_decoded_reader(Box::new(reader), options, scope);
 
     std::iter::from_fn(move || next_document(&mut src, cfg).transpose())
 }
