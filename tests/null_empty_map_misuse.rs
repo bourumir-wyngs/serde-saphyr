@@ -1,7 +1,7 @@
 #![cfg(feature = "deserialize")]
 
-use serde::Deserialize;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use std::fmt;
 
 #[derive(Debug)]
@@ -37,6 +37,35 @@ impl<'de> Visitor<'de> for ValueBeforeKeyVisitor {
 #[test]
 fn empty_stream_map_visitor_misuse_returns_an_error() {
     assert!(serde_saphyr::from_str::<ValueBeforeKey>("").is_err());
+}
+
+#[test]
+fn only_an_explicit_mapping_has_a_known_size_after_its_end() {
+    struct EmptyMapHint;
+
+    impl<'de> Visitor<'de> for EmptyMapHint {
+        type Value = Option<usize>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("an empty mapping")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            assert_eq!(map.size_hint(), None);
+            assert!(map.next_key::<IgnoredAny>()?.is_none());
+            assert!(map.next_value::<IgnoredAny>().is_err());
+            Ok(map.size_hint())
+        }
+    }
+
+    for (yaml, expected) in [("", None), ("---\n", None), ("{}", Some(0))] {
+        let options = serde_saphyr::options! { null_as_string: true };
+        let hint = serde_saphyr::with_deserializer_from_str_with_options(yaml, options, |de| {
+            de.deserialize_map(EmptyMapHint)
+        })
+        .unwrap();
+        assert_eq!(hint, expected, "{yaml:?}");
+    }
 }
 
 #[test]

@@ -571,6 +571,14 @@ pub(super) fn with_deferred_recursive_aliases<'de, T>(
     result
 }
 
+/// Locate the next event without consuming it. At EOF keep the last known location.
+pub(super) fn peek_location(events: &mut dyn Events<'_>) -> Result<Location, Error> {
+    Ok(match events.peek()? {
+        Some(event) => event.location(),
+        None => events.last_location(),
+    })
+}
+
 #[cold]
 pub(super) fn eof_with_loc(events: &dyn Events<'_>) -> Error {
     Error::eof().with_location(events.last_location())

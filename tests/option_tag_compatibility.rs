@@ -18,6 +18,16 @@ enum Choice {
     List(Vec<u8>),
 }
 
+#[test]
+fn optional_newtypes_and_units_consume_only_their_own_input() {
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Name(String);
+
+    type Fields = (Option<Name>, (), Option<u8>, Option<Name>);
+    let fields: Fields = from_str("[null, ~, 42, 'null']").unwrap();
+    assert_eq!(fields, (None, (), Some(42), Some(Name("null".into()))));
+}
+
 /// `yaml` supplies the tagged node, `expected` its enum value, and `no_schema` the mode.
 /// Returns normally when outer options preserve both the selector and payload semantics.
 #[rstest]

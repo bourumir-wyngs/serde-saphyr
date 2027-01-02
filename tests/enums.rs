@@ -53,6 +53,22 @@ fn explicit_variant_payload_preserves_the_next_element(#[case] yaml: &str) {
     assert_eq!(commands, [Command::Count(7), Command::End]);
 }
 
+#[test]
+fn enum_payload_shapes_can_alternate_in_one_sequence() {
+    let yaml = "[End, !Pair [1, 2], {Set: {value: 3}}, !Count 4, End]";
+    let commands = serde_saphyr::from_str::<Vec<Command>>(yaml).unwrap();
+    assert_eq!(
+        commands,
+        [
+            Command::End,
+            Command::Pair(1, 2),
+            Command::Set { value: 3 },
+            Command::Count(4),
+            Command::End,
+        ]
+    );
+}
+
 #[derive(Debug, Deserialize, PartialEq)]
 enum Status {
     Ok(u32),

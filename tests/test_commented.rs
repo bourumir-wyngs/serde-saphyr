@@ -399,6 +399,8 @@ fn emit_comments_false_disables_capture_for_string_and_reader_inputs() {
 
 #[test]
 fn commented_deserialize_captures_comments_around_mapping_fields() {
+    use serde_saphyr::{DuplicateKeyPolicy, from_str_with_options, options};
+
     #[derive(Debug, Deserialize, PartialEq)]
     struct Wrap {
         first: Commented<i32>,
@@ -415,11 +417,14 @@ second:
 third: # third separator
   3
 ";
-    let value: Wrap = serde_saphyr::from_str(input).unwrap();
-
-    assert_eq!(value.first, Commented(1, "first field".to_string()));
-    assert_eq!(value.second, Commented(2, "second value".to_string()));
-    assert_eq!(value.third, Commented(3, "third separator".to_string()));
+    // LastWins replays struct fields instead of reading their values live.
+    for policy in [DuplicateKeyPolicy::Error, DuplicateKeyPolicy::LastWins] {
+        let value: Wrap =
+            from_str_with_options(input, options! { duplicate_keys: policy }).unwrap();
+        assert_eq!(value.first, Commented(1, "first field".to_string()));
+        assert_eq!(value.second, Commented(2, "second value".to_string()));
+        assert_eq!(value.third, Commented(3, "third separator".to_string()));
+    }
 }
 
 #[test]

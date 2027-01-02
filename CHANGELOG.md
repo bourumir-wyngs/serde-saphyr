@@ -25,6 +25,11 @@
 
 ### Deserialization
 
+- Reduced Serde monomorphization by sharing deserialization code across
+  target types. In the [16-struct example from PR #369](https://github.com/bourumir-wyngs/serde-saphyr/pull/369),
+  the stripped release binary on x86_64 Linux shrank from 1,840,176 to
+  1,524,248 bytes, saving **315,928 bytes (17.17%)**. Savings depend on
+  the types used and the build profile.
 - Applications that parse only strings or UTF-8 slices can now omit Granit's
   reader scanner from the linked binary when `include` is disabled.
 - Fixed `Spanned<T>` rejecting numeric, borrowed or compound map keys, options

@@ -112,84 +112,6 @@ fn parse_digits_u128(digits: &str, radix: u32) -> Option<u128> {
     if saw { Some(val) } else { None }
 }
 
-#[cfg(feature = "deserialize")]
-fn parse_decimal_unsigned_u128(digits: &str) -> Option<u128> {
-    let mut val: u128 = 0;
-    let mut saw = false;
-    let bytes = digits.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        match b {
-            b'_' => {
-                let prev_ok = i > 0 && bytes[i - 1] != b'_';
-                let next_ok = i + 1 < bytes.len() && bytes[i + 1] != b'_';
-                if !prev_ok || !next_ok {
-                    return None;
-                }
-            }
-            b'0'..=b'9' => {
-                let d = u128::from(b - b'0');
-                val = val.checked_mul(10)?;
-                val = val.checked_add(d)?;
-                saw = true;
-            }
-            _ => return None,
-        }
-    }
-    if saw { Some(val) } else { None }
-}
-
-#[cfg(feature = "deserialize")]
-fn parse_decimal_signed_i128(digits: &str, neg: bool) -> Option<i128> {
-    if neg {
-        // Accumulate as negative to allow i128::MIN
-        let mut val: i128 = 0;
-        let mut saw = false;
-        let bytes = digits.as_bytes();
-        for (i, &b) in bytes.iter().enumerate() {
-            match b {
-                b'_' => {
-                    let prev_ok = i > 0 && bytes[i - 1] != b'_';
-                    let next_ok = i + 1 < bytes.len() && bytes[i + 1] != b'_';
-                    if !prev_ok || !next_ok {
-                        return None;
-                    }
-                }
-                b'0'..=b'9' => {
-                    let d = i128::from(b - b'0');
-                    val = val.checked_mul(10)?;
-                    val = val.checked_sub(d)?;
-                    saw = true;
-                }
-                _ => return None,
-            }
-        }
-        if saw { Some(val) } else { None }
-    } else {
-        let mut val: i128 = 0;
-        let mut saw = false;
-        let bytes = digits.as_bytes();
-        for (i, &b) in bytes.iter().enumerate() {
-            match b {
-                b'_' => {
-                    let prev_ok = i > 0 && bytes[i - 1] != b'_';
-                    let next_ok = i + 1 < bytes.len() && bytes[i + 1] != b'_';
-                    if !prev_ok || !next_ok {
-                        return None;
-                    }
-                }
-                b'0'..=b'9' => {
-                    let d = i128::from(b - b'0');
-                    val = val.checked_mul(10)?;
-                    val = val.checked_add(d)?;
-                    saw = true;
-                }
-                _ => return None,
-            }
-        }
-        if saw { Some(val) } else { None }
-    }
-}
-
 /// Numeric syntax shared by scalar parsing and mapping-key fingerprints.
 #[cfg(feature = "deserialize")]
 #[derive(Clone, Copy)]
@@ -255,50 +177,75 @@ impl NumericSyntax {
 
 /// Enforce the underscore policy after a successful numeric conversion.
 ///
-/// - `value`: successfully parsed numeric value, including target-range validation.
-/// - `s`: scalar text, including any sign or radix prefix.
-/// - `location`: source location for a rejected scalar.
-/// - `allow_underscores`: whether numeric syntax may contain digit separators.
-///
-/// Returns `value`, or [`Error::NumericUnderscoresDisabled`] if underscores are
-/// disabled and present. Callers retain parsing errors without invoking this check.
+/// Check the spelling in `s` at `location` against `allow_underscores`. Return
+/// [`Error::NumericUnderscoresDisabled`] only when the parsed number uses a disabled separator.
 #[cfg(feature = "deserialize")]
 #[inline]
-fn check_numeric_underscores<T>(
-    value: T,
+fn check_numeric_underscores(
     s: &str,
     location: Location,
     allow_underscores: bool,
-) -> Result<T, Error> {
+) -> Result<(), Error> {
     if !allow_underscores && s.contains('_') {
         return Err(Error::NumericUnderscoresDisabled { location });
     }
-    Ok(value)
+    Ok(())
 }
 
-/// Enforce integer syntax policies after a successful numeric conversion.
-///
-/// - `value`: parsed integer after target-range validation.
-/// - `unsigned`: trimmed scalar text with its optional sign removed.
-/// - `location`: source location for a rejected scalar.
-/// - `syntax`: configured underscore and radix-prefix restrictions.
-///
-/// Returns `value`, or the configuration error for a disallowed spelling.
+/// The magnitude and original unsigned spelling, independent of the target width.
 #[cfg(feature = "deserialize")]
-#[inline]
-fn check_integer_syntax<T>(
-    value: T,
-    unsigned: &str,
-    location: Location,
-    syntax: NumericSyntax,
-) -> Result<T, Error> {
-    let value = check_numeric_underscores(value, unsigned, location, syntax.allow_underscores)?;
-    if syntax.lowercase_radix_prefixes_only
-        && matches!(unsigned.as_bytes(), [b'0', b'X' | b'O' | b'B', ..])
-    {
-        return Err(Error::UppercaseRadixPrefixDisabled { location });
+struct IntegerMagnitude<'a> {
+    unsigned: &'a str,
+    negative: bool,
+    value: u128,
+}
+
+#[cfg(feature = "deserialize")]
+impl<'a> IntegerMagnitude<'a> {
+    /// Parse `s` once for all integer widths. Reject a minus sign early unless
+    /// `signed` is set. Use `syntax` for radix and leading-zero rules, retaining
+    /// the unsigned spelling for policy checks after target-range validation.
+    fn parse(s: &'a str, signed: bool, syntax: NumericSyntax) -> Option<Self> {
+        let t = yaml_trim(s);
+        if syntax.leading_zero_numbers_as_strings && leading_zero_decimal(t) {
+            return None;
+        }
+        let negative = t.starts_with('-');
+        if negative && !signed {
+            return None;
+        }
+        let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
+        let (radix, digits) = radix_and_digits(syntax.legacy_octal, unsigned);
+        if radix == 10 && digits.starts_with('0') && digits != "0" {
+            return None;
+        }
+        let value = parse_digits_u128(digits, radix)?;
+        Some(Self {
+            unsigned,
+            negative,
+            value,
+        })
     }
-    Ok(value)
+
+    fn signed_value(&self) -> Option<i128> {
+        if self.negative && self.value == i128::MIN.unsigned_abs() {
+            return Some(i128::MIN);
+        }
+        let value = i128::try_from(self.value).ok()?;
+        Some(if self.negative { -value } else { value })
+    }
+
+    /// Check the spelling against `syntax` after conversion to the target width.
+    /// Report a disallowed separator or radix prefix at `location`.
+    fn check_syntax(&self, location: Location, syntax: NumericSyntax) -> Result<(), Error> {
+        check_numeric_underscores(self.unsigned, location, syntax.allow_underscores)?;
+        if syntax.lowercase_radix_prefixes_only
+            && matches!(self.unsigned.as_bytes(), [b'0', b'X' | b'O' | b'B', ..])
+        {
+            return Err(Error::UppercaseRadixPrefixDisabled { location });
+        }
+        Ok(())
+    }
 }
 
 /// Parse a signed integer using the configured numeric syntax.
@@ -320,43 +267,10 @@ where
     T: TryFrom<i128>,
 {
     let invalid = || Error::InvalidScalar { ty, location };
-
-    let t = yaml_trim(s);
-    if syntax.leading_zero_numbers_as_strings && leading_zero_decimal(t) {
-        return Err(invalid());
-    }
-    let (neg, rest) = match t.strip_prefix('+') {
-        Some(r) => (false, r),
-        None => match t.strip_prefix('-') {
-            Some(r) => (true, r),
-            None => (false, t),
-        },
-    };
-
-    let (radix, digits) = radix_and_digits(syntax.legacy_octal, rest);
-    if radix == 10 {
-        // Keep zero-prefixed integer spellings opt-in through legacy octal parsing.
-        if digits.starts_with('0') && digits != "0" {
-            return Err(invalid());
-        }
-        let val_i128 = parse_decimal_signed_i128(digits, neg).ok_or_else(invalid)?;
-        let value = T::try_from(val_i128).map_err(|_| invalid())?;
-        return check_integer_syntax(value, rest, location, syntax);
-    }
-
-    let mag = parse_digits_u128(digits, radix).ok_or_else(invalid)?;
-    let val_i128: i128 = if neg {
-        if mag == (i128::MAX as u128) + 1 {
-            i128::MIN
-        } else {
-            let mag_i128: i128 = mag.try_into().map_err(|_| invalid())?;
-            mag_i128.checked_neg().ok_or_else(invalid)?
-        }
-    } else {
-        mag.try_into().map_err(|_| invalid())?
-    };
-    let value = T::try_from(val_i128).map_err(|_| invalid())?;
-    check_integer_syntax(value, rest, location, syntax)
+    let parsed = IntegerMagnitude::parse(s, true, syntax).ok_or_else(invalid)?;
+    let value = T::try_from(parsed.signed_value().ok_or_else(invalid)?).map_err(|_| invalid())?;
+    parsed.check_syntax(location, syntax)?;
+    Ok(value)
 }
 
 /// Parse an unsigned integer with the same arguments and syntax as [`parse_int_signed`].
@@ -372,30 +286,10 @@ where
     T: TryFrom<u128>,
 {
     let invalid = || Error::InvalidScalar { ty, location };
-
-    let t = yaml_trim(s);
-    if syntax.leading_zero_numbers_as_strings && leading_zero_decimal(t) {
-        return Err(invalid());
-    }
-    if t.starts_with('-') {
-        return Err(invalid());
-    }
-    let rest = t.strip_prefix('+').unwrap_or(t);
-    let (radix, digits) = radix_and_digits(syntax.legacy_octal, rest);
-
-    if radix == 10 {
-        // Keep zero-prefixed integer spellings opt-in through legacy octal parsing.
-        if digits.starts_with('0') && digits != "0" {
-            return Err(invalid());
-        }
-        let val_u128 = parse_decimal_unsigned_u128(digits).ok_or_else(invalid)?;
-        let value = T::try_from(val_u128).map_err(|_| invalid())?;
-        return check_integer_syntax(value, rest, location, syntax);
-    }
-
-    let mag = parse_digits_u128(digits, radix).ok_or_else(invalid)?;
-    let value = T::try_from(mag).map_err(|_| invalid())?;
-    check_integer_syntax(value, rest, location, syntax)
+    let parsed = IntegerMagnitude::parse(s, false, syntax).ok_or_else(invalid)?;
+    let value = T::try_from(parsed.value).map_err(|_| invalid())?;
+    parsed.check_syntax(location, syntax)?;
+    Ok(value)
 }
 
 #[cfg(feature = "deserialize")]
@@ -575,7 +469,8 @@ where
                 location,
             });
         }
-        return check_numeric_underscores(converted, s, location, syntax.allow_underscores);
+        check_numeric_underscores(s, location, syntax.allow_underscores)?;
+        return Ok(converted);
     }
     if let Some(value) = parse_yaml12_non_finite_float(t) {
         return Ok(value);
@@ -591,7 +486,8 @@ where
         });
     }
     let value = parse_yaml12_finite_float_fallback(t, location)?;
-    check_numeric_underscores(value, s, location, syntax.allow_underscores)
+    check_numeric_underscores(s, location, syntax.allow_underscores)?;
+    Ok(value)
 }
 
 /// Parse the same float syntax as [`parse_yaml12_float`], retaining numeric overflow.
@@ -637,7 +533,8 @@ pub(crate) fn try_parse_float_incl_overflow(
 
     match t.parse::<f64>() {
         Ok(v) if v.is_infinite() => {
-            check_numeric_underscores(v, s, location, syntax.allow_underscores)
+            check_numeric_underscores(s, location, syntax.allow_underscores)?;
+            Ok(v)
         }
         _ => Err(error),
     }
@@ -939,6 +836,32 @@ mod tests {
             Error::InvalidScalar { location, .. } => assert_eq!(location, loc),
             other => panic!("unexpected error variant: {:?}", other),
         }
+    }
+
+    #[test]
+    fn integer_overflow_precedes_syntax_policy_errors() {
+        let loc = sample_location();
+        let syntax = NumericSyntax {
+            allow_underscores: false,
+            lowercase_radix_prefixes_only: true,
+            ..NumericSyntax::default()
+        };
+        assert!(matches!(
+            parse_int_signed::<i8>("-1_29", "i8", loc, syntax),
+            Err(Error::InvalidScalar { ty: "i8", .. })
+        ));
+        assert!(matches!(
+            parse_int_unsigned::<u8>("0X100", "u8", loc, syntax),
+            Err(Error::InvalidScalar { ty: "u8", .. })
+        ));
+        assert!(matches!(
+            parse_int_signed::<i8>("-1_28", "i8", loc, syntax),
+            Err(Error::NumericUnderscoresDisabled { .. })
+        ));
+        assert!(matches!(
+            parse_int_unsigned::<u8>("0Xff", "u8", loc, syntax),
+            Err(Error::UppercaseRadixPrefixDisabled { .. })
+        ));
     }
 
     #[test]

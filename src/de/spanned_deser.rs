@@ -5,6 +5,7 @@
 
 use serde_core::de::{self, IntoDeserializer, Visitor};
 
+use super::events::peek_location;
 use super::{Error, Location};
 use crate::Deserializer;
 use crate::spanned::INTERNAL_SPANNED_MARKER;
@@ -27,11 +28,7 @@ where
     V: Visitor<'de>,
 {
     // Capture the location of the next node *without consuming it*.
-    let loc = match de.ev.peek()? {
-        Some(ev) => ev.location(),
-        None => de.ev.last_location(),
-    };
-    let defined: Location = loc;
+    let defined = peek_location(de.ev)?;
     let referenced: Location = de.ev.reference_location();
 
     // Deliver the synthetic fields directly. The Spanned visitor reserves
