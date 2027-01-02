@@ -66,6 +66,8 @@ pub(crate) mod safe_resolver;
 pub(crate) mod snippet;
 #[cfg(feature = "deserialize")]
 pub(crate) mod tags;
+#[cfg(feature = "deserialize")]
+pub(crate) mod window;
 
 pub(crate) mod api;
 mod cfg;

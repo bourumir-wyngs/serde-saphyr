@@ -27,17 +27,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "annotate-snippets"
-version = "0.12.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0258346f92c78dbc5b336b9a5b27c64447aa10643bc64e651db2edb145361564"
-dependencies = [
- "anstyle",
- "memchr",
- "unicode-width 0.2.3",
-]
-
-[[package]]
 name = "anstyle"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1125,7 +1114,6 @@ dependencies = [
 name = "serde-saphyr"
 version = "3.3.0"
 dependencies = [
- "annotate-snippets",
  "anyhow",
  "base64",
  "bincode",
@@ -1155,6 +1143,7 @@ dependencies = [
  "tempfile",
  "trybuild",
  "typetag",
+ "unicode-width 0.2.3",
  "validator",
  "zmij",
 ]
