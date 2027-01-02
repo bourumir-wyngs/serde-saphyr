@@ -2,17 +2,17 @@
 //!
 //! This module provides a small adapter to turn any `std::io::Read` into a
 //! streaming iterator of UTF-8 `char`s without loading the entire input into
-//! memory. It is used to feed `granit_parser` incrementally, while allowing the
-//! upstream `encoding_rs_io` to auto-detect and decode common Unicode encodings
-//! (BOM-aware), then buffering via `BufReader`.
+//! memory. It is used to feed `granit_parser` incrementally. `DecodedReader`
+//! detects BOM-marked UTF-16 and UTF-8 first, and `BufReader` buffers its output.
 
-use encoding_rs_io::{DecodeReaderBytes, DecodeReaderBytesBuilder};
+#[cfg(any(feature = "include", test))]
+use super::decode::DecodedReader;
 use granit_parser::{ErrorKind as ParserErrorKind, FallibleBufferedInput, InputIoError};
 use std::cell::Cell;
 use std::io::{self, BufRead, BufReader, Read};
 use std::rc::Rc;
 
-type DynReader<'a> = Box<dyn Read + 'a>;
+pub(crate) type DynReader<'a> = Box<dyn Read + 'a>;
 
 /// Streaming YAML input backed by a reader.
 ///
@@ -31,25 +31,6 @@ pub(super) fn read_chunk<'a>(reader: &mut impl Read, buf: &'a mut [u8]) -> io::R
             "reader returned more bytes than the supplied buffer can hold",
         )
     })
-}
-
-/// Validate byte counts before the BOM detector or transcoder uses them.
-pub(crate) struct CheckedReader<R>(R);
-
-impl<R: Read> Read for CheckedReader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        Ok(read_chunk(&mut self.0, buf)?.len())
-    }
-}
-
-pub(crate) type DecodedReader<R> = DecodeReaderBytes<CheckedReader<R>, Vec<u8>>;
-
-/// Decode BOM-marked input once, before any snippet buffering or line counting.
-pub(super) fn decode_reader<R: Read>(reader: R) -> DecodedReader<R> {
-    DecodeReaderBytesBuilder::new()
-        .encoding(None)
-        .bom_override(true)
-        .build(CheckedReader(reader))
 }
 
 pub struct ChunkedChars<R: Read> {
@@ -193,17 +174,18 @@ pub fn buffered_input_from_reader_with_limit_shared<'a, R: Read + 'a>(
     max_bytes: Option<usize>,
     bytes_read: ReaderInputBytesRead,
 ) -> ReaderInput<'a> {
-    buffered_input_from_decoded_reader(decode_reader(reader), max_bytes, bytes_read)
+    let decoded = DecodedReader::new(Box::new(reader));
+    buffered_input_from_decoded_reader(Box::new(decoded), max_bytes, bytes_read)
 }
 
 /// Return parser input for an already decoded UTF-8 `reader`. Charge only bytes
 /// consumed as characters to `bytes_read`, subject to the optional `max_bytes` limit.
-pub(super) fn buffered_input_from_decoded_reader<'a, R: Read + 'a>(
-    reader: R,
+pub(super) fn buffered_input_from_decoded_reader(
+    reader: DynReader<'_>,
     max_bytes: Option<usize>,
     bytes_read: ReaderInputBytesRead,
-) -> ReaderInput<'a> {
-    let char_iter = ChunkedChars::new(Box::new(reader) as DynReader<'a>, max_bytes, bytes_read);
+) -> ReaderInput<'_> {
+    let char_iter = ChunkedChars::new(reader, max_bytes, bytes_read);
     ReaderInput::new(char_iter)
 }
 

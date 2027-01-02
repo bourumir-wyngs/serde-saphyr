@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BinaryHeap, HashSet};
 use std::mem;
 
 use granit_parser::ScalarStyle;
@@ -528,7 +528,9 @@ fn capture_node_inner<'a>(ev: &mut dyn Events<'a>, cfg: &Cfg) -> Result<KeyNode<
                         // 1.2.2 3.2.1.1): `{a: 1, b: 2}` and `{b: 2, a: 1}` are the same key.
                         // Sort the entries into a canonical order so the fingerprint does not
                         // depend on how the entries were written.
-                        entries.sort();
+                        // Equal entries are identical, so stability does not matter. A heap
+                        // sort keeps the worst case bounded with little code for this rare key.
+                        entries = BinaryHeap::from(entries).into_sorted_vec();
                         break;
                     }
                     Some(_) => {

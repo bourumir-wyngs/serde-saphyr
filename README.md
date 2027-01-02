@@ -113,6 +113,46 @@ The default features are `serialize` for writing YAML, `deserialize` for reading
 - `huge_documents` tracks byte spans in YAML inputs larger than 4 GiB.
 - `serde_derived_types` adds Serde support to the crate’s configuration, budget, and report types.
 
+### Reducing binary size
+
+If you only read YAML and do not capture comments, enable just `deserialize`.
+
+```toml
+[dependencies]
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
+```
+
+With `include` disabled, applications that only use strings or slices can omit
+the reader scanner. Applications that only use readers can omit the string
+scanner. An include resolver can return either kind of input, so enabling
+`include` keeps both scanners available.
+
+Cargo takes [profile settings](https://doc.rust-lang.org/cargo/reference/profiles.html)
+from the workspace root. To trade longer builds for smaller executables, try
+these settings in your application's root `Cargo.toml`.
+
+```toml
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+```
+
+For example, the [16-struct application from PR #369](https://github.com/bourumir-wyngs/serde-saphyr/pull/369)
+produced the following executable sizes in bytes with default crate features,
+Rust 1.100.1 and Serde 1.0.230 on x86_64 Linux. Both builds were stripped.
+
+| Input | Default release | Release with settings above |
+|---|---:|---:|
+| `from_str(&source)` | 1,169,688 | 1,002,640 |
+| `from_reader(source.as_bytes())` | 1,191,872 | 1,017,656 |
+
+Measure your own workload before adding `opt-level = "s"` or `"z"`. Both can
+reduce size further at the cost of parsing speed. The settings above keep
+panic unwinding. Adding `panic = "abort"` can save more space, but a panic then
+terminates the process without running stack destructors or allowing
+`catch_unwind` to recover.
+
 ### Migrating from serde_yaml
 
 Use `serde_saphyr::serde_yaml!()` to start with deserialization settings close
@@ -670,6 +710,7 @@ The `serde-saphyr` CLI checks a YAML file against its budget and reports validat
 with a line number, column, and excerpt. It uses `include_fs` for filesystem-backed includes.
 
 ```bash
+cargo install serde-saphyr --features include_fs
 serde-saphyr path/to/file.yaml
 ```
 
@@ -1332,8 +1373,9 @@ assert_eq!(data.name, "hello");
 
 Reader-based entry points (`from_reader`, `from_reader_with_options`,
 `read`, and `read_with_options`) accept BOM-marked UTF-8, UTF-16LE, and
-UTF-16BE. If no recognized BOM is present, reader input is treated as UTF-8. String- and slice-based entry 
-points take UTF-8 only.
+UTF-16BE. Malformed sequences in BOM-marked input are replaced with U+FFFD.
+Without a recognized BOM, the reader requires valid UTF-8. String and slice
+entry points take UTF-8 only.
 
 ## YAML composition, comments, and external values
 

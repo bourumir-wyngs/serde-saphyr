@@ -1,5 +1,6 @@
 use crate::Location;
 use crate::budget::BudgetBreach;
+use crate::de::window::Level;
 use crate::input_source::IncludeResolveError;
 use crate::localizer::{DEFAULT_ENGLISH_LOCALIZER, ExternalMessageSource, Localizer};
 use crate::location::{Locations, location_from_scan_mark};
@@ -14,7 +15,6 @@ use crate::{
     localizer::ExternalMessage,
     path_map::{PathKey, PathMap},
 };
-use annotate_snippets::Level;
 use granit_parser::{ErrorKind, ScalarStyle, ScanError};
 use serde_core::de::{self};
 use std::borrow::Cow;
@@ -472,7 +472,7 @@ impl CroppedRegion {
         self.snippet(crop_radius, options)
             .fmt_annotated(
                 f,
-                Level::NOTE,
+                Level::Note,
                 l10n,
                 None,
                 (&self.location, &l10n.included_from_here()),
@@ -2265,7 +2265,7 @@ fn fmt_alias_windows(
         });
         let combined = used.snippet(crop_radius, options).fmt_annotated(
             f,
-            Level::ERROR,
+            Level::Error,
             l10n,
             Some(msg),
             (&use_loc, &l10n.value_used_here()),
@@ -2290,7 +2290,7 @@ fn fmt_alias_windows(
                 .with_secondary_origin()
                 .fmt_annotated(
                     f,
-                    Level::NOTE,
+                    Level::Note,
                     l10n,
                     None,
                     (&def_loc, &l10n.defined_window()),
@@ -2456,7 +2456,7 @@ fn fmt_error_rendered(
                 )?;
             } else if let Some(region) = region {
                 let ctx = region.snippet(*crop_radius, options);
-                ctx.fmt_or_fallback(f, Level::ERROR, l10n, msg.as_ref(), &location)?;
+                ctx.fmt_or_fallback(f, Level::Error, l10n, msg.as_ref(), &location)?;
             } else {
                 // A reader-backed include may only have text for the include sites.
                 fmt_error_plain_with_formatter(f, error, options.formatter, options.line_offset)?;
@@ -2467,7 +2467,7 @@ fn fmt_error_rendered(
                 let label = l10n.error_here();
                 if let Some(region) = pick_cropped_region(regions, &location) {
                     let ctx = region.snippet(*crop_radius, options);
-                    ctx.fmt_or_fallback(f, Level::NOTE, l10n, label.as_ref(), &location)?;
+                    ctx.fmt_or_fallback(f, Level::Note, l10n, label.as_ref(), &location)?;
                 } else {
                     fmt_with_location(
                         f,
@@ -2548,7 +2548,7 @@ fn fmt_validation_error_with_snippets_offset(
             (r, d) if r != Location::UNKNOWN && (d == Location::UNKNOWN || d == r) => {
                 if let Some(region) = pick_cropped_region(regions, &r) {
                     let ctx = region.snippet(crop_radius, options);
-                    ctx.fmt_or_fallback(f, Level::ERROR, l10n, &base_msg, &r)?;
+                    ctx.fmt_or_fallback(f, Level::Error, l10n, &base_msg, &r)?;
                 } else {
                     fmt_with_location(f, l10n, &base_msg, &display_location(r, line_offset))?;
                 }
@@ -2556,7 +2556,7 @@ fn fmt_validation_error_with_snippets_offset(
             (r, d) if r == Location::UNKNOWN && d != Location::UNKNOWN => {
                 if let Some(region) = pick_cropped_region(regions, &d) {
                     let ctx = region.snippet(crop_radius, options);
-                    ctx.fmt_or_fallback(f, Level::ERROR, l10n, &base_msg, &d)?;
+                    ctx.fmt_or_fallback(f, Level::Error, l10n, &base_msg, &d)?;
                 } else {
                     fmt_with_location(f, l10n, &base_msg, &display_location(d, line_offset))?;
                 }
@@ -2641,7 +2641,7 @@ fn fmt_error_with_snippets_offset(
     let ctx = region.snippet(crop_radius, options);
     ctx.fmt_or_fallback(
         f,
-        Level::ERROR,
+        Level::Error,
         formatter.localizer(),
         msg.as_ref(),
         &location,

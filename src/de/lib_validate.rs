@@ -326,8 +326,12 @@ where
 {
     options.validate()?;
     let cfg = crate::de::Cfg::from_options(&options);
-    let (mut src, snippet_ctx) =
-        ReaderSnippetContext::from_reader(reader, options, EnforcingPolicy::AllContent);
+    let (mut src, snippet_ctx) = ReaderSnippetContext::from_reader(
+        Box::new(reader),
+        options,
+        EnforcingPolicy::AllContent,
+        LiveEvents::from_decoded_reader,
+    );
 
     let wrap_err = |e, src: &LiveEvents<'_>| snippet_ctx.attach_snippet(e, src);
 
@@ -404,8 +408,8 @@ where
     T: DeserializeOwned + 'a,
     F: Fn(&T, PathMap) -> Result<(), Error> + 'a,
 {
-    struct ReadValidatedIter<'a, R, T, F> {
-        snippet_ctx: ReaderSnippetContext<&'a mut R>,
+    struct ReadValidatedIter<'a, T, F> {
+        snippet_ctx: ReaderSnippetContext<'a>,
         src: LiveEvents<'a>, // borrows from `reader`
         cfg: crate::de::Cfg,
         source: ValidationSource,
@@ -413,9 +417,8 @@ where
         _marker: std::marker::PhantomData<T>,
     }
 
-    impl<'a, R, T, F> Iterator for ReadValidatedIter<'a, R, T, F>
+    impl<'a, T, F> Iterator for ReadValidatedIter<'a, T, F>
     where
-        R: Read + 'a,
         T: DeserializeOwned + 'a,
         F: Fn(&T, PathMap) -> Result<(), Error> + 'a,
     {
@@ -461,10 +464,14 @@ where
 
     let cfg = crate::de::Cfg::from_options(&options);
     let scope = options.budget_scope.for_reader_iterator();
-    let (mut src, snippet_ctx) = ReaderSnippetContext::from_reader(reader, options, scope);
-    src.enable_reader_recovery();
+    let (src, snippet_ctx) = ReaderSnippetContext::from_reader(
+        Box::new(reader),
+        options,
+        scope,
+        LiveEvents::recoverable_from_decoded_reader,
+    );
 
-    ReadValidatedIter::<R, T, F> {
+    ReadValidatedIter::<T, F> {
         snippet_ctx,
         src,
         cfg,

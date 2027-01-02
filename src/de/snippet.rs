@@ -2,11 +2,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 
-use annotate_snippets::{
-    Annotation, AnnotationKind, Group, Level, Renderer, Snippet as AnnotateSnippet,
-    renderer::DecorStyle,
-};
-
+use super::window::{Level, Mark, render_title, render_window};
 use crate::Location;
 use crate::de_error::{display_location, sanitize_message_text};
 use crate::localizer::Localizer;
@@ -443,14 +439,11 @@ impl<'a> Snippet<'a> {
             .rows
             .window_start_absolute_row
             .saturating_add(line_offset);
-        let body = render_snippet_body(
-            Level::NOTE,
-            &cropped.text,
-            start_line,
-            cropped.primary,
-            label.as_ref(),
-            None,
-        );
+        let mark = Mark {
+            span: cropped.primary,
+            label: label.as_ref(),
+        };
+        let body = render_window(&cropped.text, start_line, &[mark]);
         f.write_str(&body)?;
         if body.lines().next_back().map(str::trim_start) != Some("|") {
             write!(f, "\n{prefix}")?;
@@ -497,12 +490,9 @@ impl<'a> Snippet<'a> {
         // Very short context lines that would otherwise crop to empty are left intact to
         // preserve useful context.
         let cropped = crop_window_text(&window, self.crop_radius, definition);
-        let combined = cropped.definition.is_some();
-        let context = cropped.definition.map(|span| {
-            AnnotationKind::Primary
-                .span(span)
-                .label(sanitize_message_text(l10n.defined_window()))
-        });
+        let definition = cropped
+            .definition
+            .map(|span| (span, sanitize_message_text(l10n.defined_window())));
         let line_offset = (displayed_location.line - location.line) as usize;
 
         let start_line = window
@@ -517,57 +507,41 @@ impl<'a> Snippet<'a> {
         if let Some(msg) = title_message {
             let loc_prefix =
                 sanitize_message_text(Cow::Owned(l10n.snippet_location_prefix(displayed_location)));
-            let severity = if level == Level::NOTE {
-                l10n.snippet_note_label()
-            } else {
-                l10n.snippet_error_label()
-            };
-            let title = Group::with_title(
-                level
-                    .clone()
-                    .with_name(sanitize_message_text(severity))
-                    .primary_title(format!("{loc_prefix}: {msg}")),
-            );
-            writeln!(f, "{}", SNIPPET_RENDERER.render(&[title]))?;
+            let severity = sanitize_message_text(match level {
+                Level::Note => l10n.snippet_note_label(),
+                Level::Error => l10n.snippet_error_label(),
+            });
+            writeln!(
+                f,
+                "{}",
+                render_title(&severity, &format!("{loc_prefix}: {msg}"))
+            )?;
         }
-        // A snippet path makes annotate-snippets derive the origin column from the
-        // cropped span. Write the original location separately, leaving the rebased
-        // span solely responsible for caret placement in the pathless snippet.
+        // The header shows the original source column. Only the caret moves when
+        // the window is cropped horizontally.
         let marker = if self.secondary_origin { ":::" } else { "-->" };
         writeln!(
             f,
             "{:>gutter_width$}{marker} {source_path}:{}:{}",
             "", displayed_location.line, displayed_location.column,
         )?;
-        f.write_str(&render_snippet_body(
-            level,
-            &cropped.text,
-            start_line,
-            cropped.primary,
-            label.as_ref(),
-            context,
-        ))?;
+        let primary = Mark {
+            span: cropped.primary,
+            label: label.as_ref(),
+        };
+        let combined = definition.is_some();
+        let body = if let Some((span, label)) = definition {
+            let context = Mark {
+                span,
+                label: &label,
+            };
+            render_window(&cropped.text, start_line, &[primary, context])
+        } else {
+            render_window(&cropped.text, start_line, &[primary])
+        };
+        f.write_str(&body)?;
         Ok(combined)
     }
-}
-
-// Keep Display output free of ANSI escapes and use rustc-like caret markers.
-const SNIPPET_RENDERER: Renderer = Renderer::plain().decor_style(DecorStyle::Ascii);
-
-fn render_snippet_body(
-    level: Level,
-    text: &str,
-    start_line: usize,
-    span: Range<usize>,
-    label: &str,
-    context: Option<Annotation<'_>>,
-) -> String {
-    let snippet = AnnotateSnippet::source(text)
-        .line_start(start_line)
-        .fold(false)
-        .annotation(AnnotationKind::Primary.span(span).label(label))
-        .annotations(context);
-    SNIPPET_RENDERER.render(&[Group::with_level(level).element(snippet)])
 }
 
 fn snippet_window_frame_prefix(gutter_width: usize) -> String {
@@ -1133,7 +1107,7 @@ mod tests {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             Snippet::new(self.text, "<test>", 8).fmt_or_fallback(
                 f,
-                Level::ERROR,
+                Level::Error,
                 &DefaultEnglishLocalizer,
                 self.msg,
                 &self.location,
@@ -1429,7 +1403,7 @@ mod tests {
                         .with_line_offset(9_999)
                         .fmt_or_fallback(
                             f,
-                            Level::ERROR,
+                            Level::Error,
                             &DefaultEnglishLocalizer,
                             "invalid number",
                             &self.location,
